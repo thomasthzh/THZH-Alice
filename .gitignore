@@ -1,0 +1,13 @@
+# 运行时状态、IPC 令牌、统计与视觉审计截图（绝不入库）
+state/
+logs/
+dist/
+node_modules/
+
+# 系统与编辑器缓存
+.DS_Store
+Thumbs.db
+*.log
+*.bak
+*.thzh-alice-bak
+.env

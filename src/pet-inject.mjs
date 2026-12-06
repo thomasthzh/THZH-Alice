@@ -1,0 +1,1711 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ALICE_GIF_PATH = join(HERE, '..', 'assets', 'alice.gif')
+const ALICE_B64_PATH = join(HERE, '..', 'assets', 'alice.b64')
+
+export const ALICE_MARK = '/* thzh-alice-pet v11 */'
+
+export function aliceDataUrl() {
+  if (existsSync(ALICE_GIF_PATH)) {
+    return 'data:image/gif;base64,' + readFileSync(ALICE_GIF_PATH).toString('base64')
+  }
+  if (!existsSync(ALICE_B64_PATH)) return ''
+  return 'data:image/png;base64,' + readFileSync(ALICE_B64_PATH, 'utf8').trim()
+}
+
+/**
+ * 构建超轻量渲染器脚本（默认通过本地代理静态路由加载动图，彻底消除 797KB Base64 膨胀）
+ * 若 opts.inlineImage === true 才回退内联 data URL（兼容离线测试）。
+ */
+export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
+  const inlineImg = opts.inlineImage ? aliceDataUrl() : ''
+  return `(() => {
+  if (window.__thzhAlicePetV === 110 && document.getElementById('thzh-alice-root')) return false
+  window.__thzhAlicePetV = 110
+  const PORT = ${Number(port) || 50100}
+  const IPC_TOKEN = ${JSON.stringify(String(ipcToken || ''))}
+  const BASE_URL = 'http://127.0.0.1:' + PORT
+  const IMG = ${JSON.stringify(inlineImg)} || (BASE_URL + '/__alice/assets/alice.gif')
+  const ICON_URL = BASE_URL + '/__alice/assets/icon.svg'
+  const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
+  const MOD_LABEL = IS_MAC ? '⌥' : 'Alt+'
+  const STORAGE_KEY = 'thzh_alice_ui_v10'
+
+  const escHtml = (v) => String(v == null ? '' : v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+
+  const apiFetch = (path, opts = {}) => {
+    const headers = Object.assign({}, opts.headers || {})
+    if (IPC_TOKEN) headers['x-alice-token'] = IPC_TOKEN
+    return fetch(BASE_URL + path, Object.assign({}, opts, { headers }))
+  }
+
+  const ensureStyle = () => {
+    let st = document.getElementById('thzh-alice-style')
+    if (!st) {
+      st = document.createElement('style')
+      st.id = 'thzh-alice-style'
+      document.documentElement.appendChild(st)
+    }
+    st.textContent = [
+      ':root{--al-bg:rgba(15,17,23,.93);--al-surface:rgba(255,255,255,.032);--al-surface-hi:rgba(255,255,255,.068);--al-border:rgba(255,255,255,.08);--al-border-hi:rgba(255,255,255,.16);--al-focus-ring:0 0 0 2px rgba(191,175,255,.48);--al-text-1:#f3f4f8;--al-text-2:#a4acb9;--al-text-3:#6e7787;--al-accent:#bfafff;--al-accent-soft:rgba(191,175,255,.14);--al-run:#38bdf8;--al-wait:#f2c574;--al-done:#34d399;--al-danger:#fb7185}',
+      '@keyframes aliceDance{0%,100%{transform:translateY(0) rotate(-2.5deg) scale(1,1)}25%{transform:translateY(-6px) rotate(1.5deg) scale(.97,1.04)}50%{transform:translateY(0) rotate(2.5deg) scale(1.03,.96)}75%{transform:translateY(-5px) rotate(-1.5deg) scale(.98,1.03)}}',
+      '@keyframes aliceWork{0%,100%{transform:translateY(0) rotate(-5deg) scale(1,1)}50%{transform:translateY(-10px) rotate(5deg) scale(.95,1.06)}}',
+      '@keyframes alicePulse{0%,100%{opacity:.5;transform:scale(1)}50%{opacity:1;transform:scale(1.28)}}',
+      '@keyframes aliceSkel{0%,100%{opacity:.35}50%{opacity:.72}}',
+      '@keyframes alicePaneIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}',
+
+      /* 看板娘容器：严格作用域隔离，支持边缘吸附过渡 */
+      '#thzh-alice-root{position:fixed;right:20px;bottom:34px;z-index:2147483640;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;user-select:none;box-sizing:border-box}',
+      '#thzh-alice-root.snapping{transition:right .2s cubic-bezier(.16,1,.3,1),bottom .2s cubic-bezier(.16,1,.3,1)}',
+      '#thzh-alice-root *{box-sizing:border-box}',
+      '#thzh-alice-avatar{width:70px;height:70px;cursor:pointer;position:relative;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 8px 18px rgba(0,0,0,.44));transform-origin:bottom center;transition:width .16s,height .16s,opacity .16s;border-radius:14px}',
+      '#thzh-alice-avatar:focus-visible{outline:none;box-shadow:var(--al-focus-ring)}',
+      '#thzh-alice-avatar.anim{animation:aliceDance 1.15s cubic-bezier(.45,0,.55,1) infinite}',
+      '#thzh-alice-avatar.anim.working{animation:aliceWork .48s cubic-bezier(.45,0,.55,1) infinite;filter:drop-shadow(0 0 16px rgba(56,189,248,.85))}',
+      '#thzh-alice-avatar img{width:100%;height:100%;object-fit:contain;pointer-events:none}',
+      '#thzh-alice-avatar.mini{width:34px;height:34px;opacity:.58}',
+      '#thzh-alice-avatar.mini:hover{opacity:1}',
+      '#thzh-alice-dot{position:absolute;right:4px;bottom:4px;width:9px;height:9px;border-radius:50%;background:var(--al-done);border:2px solid #0f172a;box-shadow:0 0 8px rgba(52,211,153,.7)}',
+      '#thzh-alice-avatar.working #thzh-alice-dot{background:var(--al-run);box-shadow:0 0 10px rgba(56,189,248,.9)}',
+      '#thzh-alice-badge{position:absolute;top:0;right:0;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--al-wait);color:#14161f;font-size:10px;font-weight:700;display:none;align-items:center;justify-content:center;border:2px solid #0f172a;box-shadow:0 2px 10px rgba(242,197,116,.55);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-badge.show{display:inline-flex}',
+      '#thzh-alice-bubble{position:absolute;bottom:80px;right:0;max-width:290px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:rgba(13,15,22,.94);color:var(--al-text-1);border:1px solid var(--al-border-hi);border-radius:10px;padding:7px 12px;font-size:12px;box-shadow:0 12px 30px rgba(0,0,0,.52);backdrop-filter:blur(16px);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;transform:translateY(4px)}',
+      '#thzh-alice-root:hover #thzh-alice-bubble,#thzh-alice-bubble.show{opacity:1;transform:translateY(0)}',
+
+      /* 零侵入悬浮锚定 HUD：深浅双主题语义适配 + 容器查询防截断 */
+      '#thzh-alice-tokenbar{position:fixed;left:16px;bottom:6px;z-index:2147483639;container:aliceHud / inline-size;background:var(--thzh-dock-bg,rgba(18,21,30,.94));color:var(--thzh-dock-fg,#d8dde8);border:1px solid var(--al-border);border-radius:999px;height:22px;padding:0 10px;font:11px/1 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;display:none;align-items:center;justify-content:space-between;gap:10px;box-shadow:0 4px 16px rgba(0,0,0,.38);backdrop-filter:blur(16px);transition:border-color .15s,background .15s;box-sizing:border-box}',
+      '#thzh-alice-tokenbar.thzh-light{background:rgba(255,255,255,.94);color:#334155;border-color:rgba(15,23,42,.12);box-shadow:0 4px 14px rgba(15,23,42,.08)}',
+      '#thzh-alice-tokenbar.thzh-light b{color:#0f172a}',
+      '#thzh-alice-tokenbar.thzh-light .hud-sep{background:rgba(15,23,42,.14)}',
+      '#thzh-alice-tokenbar.thzh-light .hud-seg-btn:hover{background:rgba(15,23,42,.06);color:#0f172a}',
+      '#thzh-alice-tokenbar.thzh-light .hud-seg-btn.has-ask{color:#b45309}',
+      '#thzh-alice-root.thzh-light #thzh-alice-bubble{background:rgba(255,255,255,.96);color:#0f172a;border-color:rgba(15,23,42,.14);box-shadow:0 10px 26px rgba(15,23,42,.12)}',
+      '#thzh-alice-panel.thzh-light{--al-bg:rgba(255,255,255,.96);--al-surface:rgba(15,23,42,.032);--al-surface-hi:rgba(15,23,42,.06);--al-border:rgba(15,23,42,.10);--al-border-hi:rgba(15,23,42,.18);--al-text-1:#141824;--al-text-2:#475569;--al-text-3:#64748b;--al-accent:#6d28d9;--al-accent-soft:rgba(109,40,217,.10);--al-wait:#b45309;--al-done:#059669;--al-run:#0284c7;box-shadow:0 0 0 1px rgba(15,23,42,.08),0 22px 54px -12px rgba(15,23,42,.22)}',
+      '#thzh-alice-panel.thzh-light .al-tabs,#thzh-alice-panel.thzh-light .cfg-presets,#thzh-alice-panel.thzh-light .seg{background:rgba(15,23,42,.05)}',
+      '#thzh-alice-panel.thzh-light .al-tab.active,#thzh-alice-panel.thzh-light .seg-btn.active{background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.12)}',
+      '#thzh-alice-panel.thzh-light .al-ft,#thzh-alice-panel.thzh-light .cfg-runtime,#thzh-alice-panel.thzh-light .tk-receipt{background:rgba(15,23,42,.04)}',
+      '#thzh-alice-panel.thzh-light .tk-qbar,#thzh-alice-panel.thzh-light .tk-mbar{background:rgba(15,23,42,.08)}',
+      '#thzh-alice-root.corner-tuck #thzh-alice-avatar{width:34px;height:34px;opacity:.94;border-radius:10px;background:rgba(15,17,23,.72);border:1px solid var(--al-border-hi);padding:2px}',
+      '#thzh-alice-root.corner-tuck #thzh-alice-badge{top:-5px;right:-5px}',
+      '#thzh-alice-root.corner-tuck #thzh-alice-dot{right:-2px;bottom:-2px}',
+      '#thzh-alice-root.thzh-light.corner-tuck #thzh-alice-avatar{background:rgba(255,255,255,.9);border-color:rgba(15,23,42,.14)}',
+      '#thzh-alice-root.paused #thzh-alice-avatar{animation-play-state:paused!important}',
+      '#thzh-alice-avatar{will-change:transform}',
+      '#thzh-alice-tokenbar *{box-sizing:border-box;font-family:inherit}',
+      '#thzh-alice-tokenbar.docked{border-radius:0 0 10px 10px;border-top-color:rgba(255,255,255,.08);box-shadow:0 4px 14px rgba(0,0,0,.28)}',
+      '#thzh-alice-tokenbar.docked-top{border-radius:10px 10px 0 0;border-bottom-color:rgba(255,255,255,.08);box-shadow:0 -4px 14px rgba(0,0,0,.25)}',
+      '#thzh-alice-tokenbar:hover{border-color:rgba(191,175,255,.42)}',
+      '#thzh-alice-tokenbar.show{display:flex}',
+      '#thzh-alice-tokenbar .hud-left,#thzh-alice-tokenbar .hud-right{display:inline-flex;align-items:center;gap:8px;min-width:0}',
+      '#thzh-alice-tokenbar .hud-seg-btn{border:none;background:none;color:inherit;padding:2px 4px;border-radius:5px;display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;transition:background .12s,color .12s}',
+      '#thzh-alice-tokenbar .hud-seg-btn:hover{background:rgba(255,255,255,.08);color:#fff}',
+      '#thzh-alice-tokenbar .hud-seg-btn:focus-visible{outline:none;box-shadow:var(--al-focus-ring)}',
+      '#thzh-alice-tokenbar .hud-seg-btn.has-ask{color:var(--al-wait)}',
+      '#thzh-alice-tokenbar b{color:#f5f7fb;font-weight:600}',
+      '#thzh-alice-tokenbar .hud-sep{width:1px;height:10px;background:rgba(255,255,255,.14);flex-shrink:0}',
+      '@container aliceHud (max-width:470px){#thzh-alice-tokenbar :is(#hud-day,#hud-sep3){display:none!important}}',
+      '@container aliceHud (max-width:350px){#thzh-alice-tokenbar :is(#hud-in,#hud-sep2){display:none!important}}',
+
+      /* 共享状态圆点：严格限定于爱丽丝自身节点 */
+      ':is(#thzh-alice-panel,#thzh-alice-tokenbar) .hud-c{width:6px;height:6px;border-radius:50%;display:inline-block;flex-shrink:0}',
+      ':is(#thzh-alice-panel,#thzh-alice-tokenbar) .hud-c.run{background:var(--al-run);animation:alicePulse 1.4s infinite}',
+      ':is(#thzh-alice-panel,#thzh-alice-tokenbar) .hud-c.ask{background:var(--al-wait)}',
+      ':is(#thzh-alice-panel,#thzh-alice-tokenbar) .hud-c.done{background:var(--al-done)}',
+
+      /* 主指挥舱面板：独立持有字体栈与盒模型，14px 圆角，顶部 1px 棱镜高光折线，容器查询响应式 */
+      '#thzh-alice-panel{position:fixed;right:20px;bottom:112px;width:min(580px,calc(100vw - 32px));max-height:min(660px,calc(100vh - 110px));container:alicePanel / inline-size;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:-0.012em;-webkit-font-smoothing:antialiased;background:radial-gradient(120% 75% at 50% 0%,rgba(191,175,255,.075),transparent 54%),var(--al-bg);color:var(--al-text-1);border:1px solid var(--al-border);border-radius:14px;box-shadow:0 0 0 1px rgba(0,0,0,.48),0 24px 64px -12px rgba(0,0,0,.86),inset 0 1px 0 rgba(255,255,255,.09);display:flex;flex-direction:column;overflow:hidden;backdrop-filter:blur(28px) saturate(145%);z-index:2147483641;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8px) scale(.985);transform-origin:bottom right;transition:opacity 90ms linear,transform 100ms cubic-bezier(.2,.7,.3,1),visibility 100ms;box-sizing:border-box}',
+      '@container alicePanel (max-width:460px){#thzh-alice-panel .al-stat{display:none}#thzh-alice-panel .tk-grid{grid-template-columns:1fr 1fr}#thzh-alice-panel .cfg-grid{grid-template-columns:1fr}}',
+      '#thzh-alice-panel::before{content:"";position:absolute;left:10%;right:10%;top:0;height:1px;background:linear-gradient(90deg,transparent,rgba(191,175,255,.45),rgba(56,189,248,.3),transparent);pointer-events:none;z-index:2}',
+      '#thzh-alice-panel *{box-sizing:border-box}',
+      '#thzh-alice-panel :is(button,input){font-family:inherit}',
+      '#thzh-alice-panel :is(button,input,[tabindex]):focus-visible{outline:none;box-shadow:var(--al-focus-ring)}',
+      '#thzh-alice-panel.open{opacity:1;visibility:visible;pointer-events:auto;transform:translateY(0) scale(1);transition:opacity 120ms linear,transform 165ms cubic-bezier(.16,1,.3,1),visibility 0s}',
+      '@media (prefers-reduced-motion:reduce){#thzh-alice-panel,#thzh-alice-avatar,#thzh-alice-root,#thzh-alice-panel .al-pane.active{transition:none!important;animation:none!important}}',
+      '#thzh-alice-panel ::-webkit-scrollbar{width:5px;height:5px}',
+      '#thzh-alice-panel ::-webkit-scrollbar-track{background:transparent}',
+      '#thzh-alice-panel ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:999px}',
+      '#thzh-alice-panel ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.24)}',
+
+      /* 44px 单行极简命令顶栏：品牌徽标 + Segmented Tabs + 状态心跳 + Alt+J */
+      '#thzh-alice-panel .al-cmdbar{height:44px;flex-shrink:0;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--al-border);background:rgba(255,255,255,.018)}',
+      '#thzh-alice-panel .al-logo{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:12px;color:var(--al-text-1);letter-spacing:.01em;flex-shrink:0}',
+      '#thzh-alice-panel .al-logo-dot{width:7px;height:7px;border-radius:50%;background:linear-gradient(135deg,#bfafff,#38bdf8);box-shadow:0 0 8px rgba(191,175,255,.6)}',
+      '#thzh-alice-panel .al-tabs{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:8px;background:rgba(0,0,0,.28);border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .al-tab{border:none;background:none;position:relative;padding:4px 9px;font-size:12px;font-weight:500;color:var(--al-text-3);border-radius:6px;cursor:pointer;transition:color .14s,background .14s;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}',
+      '#thzh-alice-panel .al-tab:hover{color:var(--al-text-1);background:rgba(255,255,255,.04)}',
+      '#thzh-alice-panel .al-tab.active{color:var(--al-text-1);background:rgba(255,255,255,.09);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 1px 2px rgba(0,0,0,.35)}',
+      '#thzh-alice-panel .al-tab-k{font-size:10px;color:var(--al-text-3);opacity:.72;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .al-cmd-right{margin-left:auto;display:inline-flex;align-items:center;gap:7px;flex-shrink:0}',
+      '#thzh-alice-panel .al-stat{font-size:11px;color:var(--al-text-3);font-variant-numeric:tabular-nums;white-space:nowrap}',
+      '#thzh-alice-panel .al-kbd{font-size:10px;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,.06);color:var(--al-text-2);border:1px solid var(--al-border);font-variant-numeric:tabular-nums}',
+
+      '#thzh-alice-panel .al-body{flex:1;overflow-y:auto;display:flex;flex-direction:column;min-height:0}',
+      '#thzh-alice-panel .al-pane{display:none;flex-direction:column;flex:1;min-height:0}',
+      '#thzh-alice-panel .al-pane.active{display:flex;animation:alicePaneIn 120ms cubic-bezier(.16,1,.3,1)}',
+
+      /* 任务雷达：统一 16px 外边距，任务标题 13px/600 第一阅读层，工作区 12px/500 */
+      '#thzh-alice-panel .al-top-bar{display:flex;gap:8px;align-items:center;margin:12px 16px 8px}',
+      '#thzh-alice-panel .al-search-wrap{position:relative;flex:1;display:flex;align-items:center}',
+      '#thzh-alice-panel .al-search-ico{position:absolute;left:10px;color:var(--al-text-3);pointer-events:none;font-size:12px}',
+      '#thzh-alice-panel .al-search{width:100%;padding:7px 28px 7px 30px;border-radius:9px;border:1px solid var(--al-border);background:rgba(255,255,255,.04);color:var(--al-text-1);font-size:12px;outline:none;transition:border-color .15s,box-shadow .15s}',
+      '#thzh-alice-panel .al-search:focus{border-color:rgba(191,175,255,.55);box-shadow:0 0 0 3px rgba(191,175,255,.14)}',
+      '#thzh-alice-panel .al-filters{display:flex;gap:6px;padding:0 16px 10px;flex-wrap:wrap}',
+      '#thzh-alice-panel .al-flt{font-size:11px;padding:3px 10px;border-radius:999px;cursor:pointer;border:1px solid var(--al-border);background:var(--al-surface);color:var(--al-text-2);display:inline-flex;align-items:center;gap:5px;transition:.14s}',
+      '#thzh-alice-panel .al-flt:hover{color:var(--al-text-1);border-color:var(--al-border-hi)}',
+      '#thzh-alice-panel .al-flt.active{background:var(--al-accent-soft);border-color:var(--al-accent);color:var(--al-text-1);font-weight:500}',
+
+      '#thzh-alice-panel .al-list{flex:1;overflow-y:auto;padding:0 16px 14px;display:flex;flex-direction:column;gap:8px}',
+      '#thzh-alice-panel .ws-group{flex-shrink:0;background:var(--al-surface);border:1px solid var(--al-border);border-radius:11px;overflow:hidden}',
+      '#thzh-alice-panel .ws-group.is-cur{border-color:rgba(191,175,255,.28)}',
+      '#thzh-alice-panel .ws-hd{flex-shrink:0;display:flex;align-items:center;gap:7px;padding:7px 12px;background:rgba(255,255,255,.022);border-bottom:1px solid rgba(255,255,255,.05)}',
+      '#thzh-alice-panel .ws-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}',
+      '#thzh-alice-panel .ws-name{font-size:12px;font-weight:500;color:var(--al-text-2)}',
+      '#thzh-alice-panel .ws-cur-tag{font-size:10px;padding:1px 6px;border-radius:999px;background:var(--al-accent-soft);color:var(--al-accent);border:1px solid rgba(191,175,255,.28)}',
+      '#thzh-alice-panel .ws-cnt{font-size:11px;color:var(--al-text-3);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .ws-acts{margin-left:auto;display:flex;gap:6px}',
+      '#thzh-alice-panel .ws-btn{background:rgba(255,255,255,.05);border:1px solid var(--al-border);color:var(--al-text-2);font-size:11px;padding:2px 8px;border-radius:6px;cursor:pointer;transition:.14s}',
+      '#thzh-alice-panel .ws-btn:hover{border-color:var(--al-accent);color:var(--al-text-1);background:var(--al-accent-soft)}',
+      '#thzh-alice-panel .ws-items{display:flex;flex-direction:column}',
+
+      /* 业务状态(is-asking 琥珀左条+胶囊)与键盘焦点(kbd-sel 紫色内描边)完全正交，互不遮盖 */
+      '#thzh-alice-panel .al-item{flex-shrink:0;position:relative;display:flex;align-items:center;gap:9px;min-height:38px;padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.04);cursor:pointer;transition:background .12s}',
+      '#thzh-alice-panel .al-item:last-child{border-bottom:none}',
+      '#thzh-alice-panel .al-item:hover{background:rgba(255,255,255,.045)}',
+      '#thzh-alice-panel .al-item.is-asking::before{content:"";position:absolute;inset:7px auto 7px 0;width:3px;border-radius:2px;background:var(--al-wait)}',
+      '#thzh-alice-panel .al-item.kbd-sel{outline:2px solid var(--al-accent);outline-offset:-2px;background:var(--al-accent-soft)}',
+      '#thzh-alice-panel .al-item-main{flex:1;min-width:0}',
+      '#thzh-alice-panel .al-item-title{font-size:13px;font-weight:600;color:var(--al-text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '#thzh-alice-panel .al-item-ws-pre{color:var(--al-text-3);font-size:11px;font-weight:400;margin-right:5px}',
+      '#thzh-alice-panel .al-item-note{font-size:11px;color:var(--al-text-3);margin-top:2px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '#thzh-alice-panel .al-ask-pill{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(242,197,116,.13);border:1px solid rgba(242,197,116,.3);color:var(--al-wait);flex-shrink:0;font-weight:500}',
+      '#thzh-alice-panel .al-branch{font-size:10px;padding:0 5px;border-radius:4px;background:rgba(255,255,255,.05);color:var(--al-text-3);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:0}',
+      '#thzh-alice-panel .al-meta{font-size:11px;color:var(--al-text-3);font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}',
+
+      /* 悬停操作区：仅在鼠标悬停或置顶态淡出元信息，键盘选中(.kbd-sel)始终保留时间与轮数可见 */
+      '#thzh-alice-panel .al-item-acts{position:absolute;right:10px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;background:transparent;opacity:0;pointer-events:none;transition:opacity .12s}',
+      '#thzh-alice-panel .al-item:is(:hover,:focus-within) .al-item-acts,#thzh-alice-panel .al-item.is-pinned .al-item-acts{opacity:1;pointer-events:auto}',
+      '#thzh-alice-panel .al-item:is(:hover,:focus-within) .al-meta,#thzh-alice-panel .al-item.is-pinned .al-meta{opacity:0;pointer-events:none}',
+      '#thzh-alice-panel .al-meta{transition:opacity .12s}',
+      '#thzh-alice-panel .al-btn{background:none;border:none;color:var(--al-text-3);cursor:pointer;font-size:13px;padding:3px 5px;border-radius:5px;transition:color .12s,background .12s}',
+      '#thzh-alice-panel .al-btn:hover{color:#fbbf24;background:rgba(255,255,255,.09)}',
+      '#thzh-alice-panel .al-btn.pinned{color:#fbbf24}',
+      '#thzh-alice-panel .al-inline-inp{width:100%;background:rgba(0,0,0,.52);border:1px solid var(--al-accent);border-radius:6px;color:var(--al-text-1);font-size:13px;font-weight:500;padding:2px 7px;outline:none}',
+
+      /* Linear 级空态卡 & 骨架屏 */
+      '#thzh-alice-panel .al-empty-card{margin:16px 0;padding:26px 20px;border:1px dashed var(--al-border);border-radius:12px;background:rgba(255,255,255,.015);display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}',
+      '#thzh-alice-panel .al-empty-svg{width:28px;height:28px;color:var(--al-text-3);opacity:.5;margin-bottom:2px}',
+      '#thzh-alice-panel .al-empty-t{font-size:12px;font-weight:600;color:var(--al-text-2)}',
+      '#thzh-alice-panel .al-empty-s{font-size:11px;color:var(--al-text-3);max-width:300px}',
+      '#thzh-alice-panel .al-skel{height:48px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--al-border);animation:aliceSkel 1.2s ease-in-out infinite}',
+
+      '#thzh-alice-panel .al-ft{display:flex;align-items:center;justify-content:space-between;padding:7px 16px;border-top:1px solid var(--al-border);background:rgba(0,0,0,.22);font-size:11px;color:var(--al-text-2);min-height:30px;flex-shrink:0}',
+      '#thzh-alice-panel .al-ft-act{color:var(--al-text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:320px}',
+      '#thzh-alice-panel .al-ft-hints{color:var(--al-text-3);font-size:10px;white-space:nowrap}',
+
+      /* 本地服务：端口换班标记 + 0.0.0.0 暴露告警 */
+      '#thzh-alice-panel .ops-wrap{padding:12px 16px 14px;display:flex;flex-direction:column;gap:8px}',
+      '#thzh-alice-panel .ops-hd{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--al-text-3)}',
+      '#thzh-alice-panel .ops-row{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;background:var(--al-surface);border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .ops-port{border:none;font-family:ui-monospace,Consolas,monospace;font-size:12px;font-weight:700;color:var(--al-accent);background:var(--al-accent-soft);padding:3px 8px;border-radius:6px;min-width:58px;text-align:center;cursor:pointer}',
+      '#thzh-alice-panel .ops-info{flex:1;min-width:0}',
+      '#thzh-alice-panel .ops-name{font-size:12px;color:var(--al-text-1);font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '#thzh-alice-panel .ops-proj{font-size:10px;font-weight:500;padding:1px 6px;border-radius:4px;background:rgba(167,139,250,.16);color:#c4b5fd}',
+      '#thzh-alice-panel .ops-warn{font-size:10px;font-weight:500;padding:1px 6px;border-radius:4px;background:rgba(242,197,116,.14);color:var(--al-wait);border:1px solid rgba(242,197,116,.28)}',
+      '#thzh-alice-panel .ops-shift{font-size:10px;font-weight:500;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,.14);color:var(--al-run);border:1px solid rgba(56,189,248,.28);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .ops-sub{font-size:11px;color:var(--al-text-3);margin-top:2px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .ops-kill{background:rgba(251,113,133,.12);border:1px solid rgba(251,113,133,.3);color:var(--al-danger);font-size:11px;padding:3px 9px;border-radius:6px;cursor:pointer;transition:.14s;flex-shrink:0}',
+      '#thzh-alice-panel .ops-kill:hover{background:rgba(251,113,133,.24);color:#fff}',
+      '#thzh-alice-panel .ops-kill.arming{background:rgba(251,113,133,.34);border-color:var(--al-danger);color:#fff;font-weight:600}',
+
+      /* Token 遥测：净消耗/总吞吐 + 可锁定单轮账单 + 配额进度条 + 重置二次确认 */
+      '#thzh-alice-panel .tk-wrap{padding:12px 16px 14px;display:flex;flex-direction:column;gap:10px}',
+      '#thzh-alice-panel .tk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}',
+      '#thzh-alice-panel .tk-card{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;padding:10px 12px}',
+      '#thzh-alice-panel .tk-k{font-size:11px;color:var(--al-text-3);margin-bottom:3px}',
+      '#thzh-alice-panel .tk-v{font-size:16px;font-weight:700;color:var(--al-text-1);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-sub{font-size:10px;color:var(--al-text-2);margin-top:2px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-quota{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;padding:9px 12px;display:flex;flex-direction:column;gap:6px}',
+      '#thzh-alice-panel .tk-qrow{display:flex;align-items:center;gap:8px;font-size:11px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-qbar{flex:1;height:5px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}',
+      '#thzh-alice-panel .tk-qbar>i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#34d399,#38bdf8)}',
+      '#thzh-alice-panel .tk-qbar>i.warn{background:linear-gradient(90deg,#f59e0b,#fbbf24)}',
+      '#thzh-alice-panel .tk-qbar>i.crit{background:linear-gradient(90deg,#f43f5e,#fb7185)}',
+      '#thzh-alice-panel .tk-arch{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;padding:8px 12px;display:flex;flex-direction:column;gap:4px}',
+      '#thzh-alice-panel .tk-arow{display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--al-text-2);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-arow b{color:var(--al-text-1);font-weight:600}',
+      '#thzh-alice-panel .tk-chart-box{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;padding:10px 12px}',
+      '#thzh-alice-panel .tk-chart-hd{display:flex;justify-content:space-between;align-items:center}',
+      '#thzh-alice-panel .tk-bars{display:grid;grid-template-columns:repeat(16,1fr);align-items:end;gap:4px;height:56px;margin-top:8px}',
+      '#thzh-alice-panel .tk-slot{border:none;padding:0;height:100%;display:flex;align-items:flex-end;position:relative;border-radius:4px;background:rgba(255,255,255,.025);cursor:pointer}',
+      '#thzh-alice-panel .tk-slot.empty{cursor:default;pointer-events:none}',
+      '#thzh-alice-panel .tk-bar{width:100%;background:linear-gradient(180deg,#38bdf8,rgba(56,189,248,.22));border-radius:3px 3px 0 0;min-height:4px;transition:filter .12s,background .12s}',
+      '#thzh-alice-panel .tk-slot:hover .tk-bar{filter:brightness(1.22)}',
+      '#thzh-alice-panel .tk-slot.locked{outline:1.5px solid var(--al-accent);outline-offset:1px}',
+      '#thzh-alice-panel .tk-slot.locked .tk-bar{background:linear-gradient(180deg,#bfafff,rgba(191,175,255,.28))}',
+      '#thzh-alice-panel .tk-receipt{margin-top:8px;padding:6px 9px;border-radius:7px;background:rgba(0,0,0,.28);border:1px solid var(--al-border);font-size:11px;color:var(--al-text-2);display:flex;justify-content:space-between;align-items:center;gap:8px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-receipt b{color:var(--al-text-1);font-weight:600}',
+      '#thzh-alice-panel .tk-models{display:flex;flex-direction:column;gap:6px}',
+      '#thzh-alice-panel .tk-mrow{background:var(--al-surface);border:1px solid var(--al-border);border-radius:8px;padding:8px 10px;font-size:11px}',
+      '#thzh-alice-panel .tk-mrow-top{display:flex;justify-content:space-between;color:var(--al-text-1);font-weight:600;margin-bottom:3px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-mrow-sub{display:flex;justify-content:space-between;color:var(--al-text-2);font-size:10px;font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .tk-mbar{height:3px;border-radius:999px;background:rgba(255,255,255,.06);margin-top:6px;overflow:hidden}',
+      '#thzh-alice-panel .tk-mbar>i{display:block;height:100%;background:linear-gradient(90deg,#38bdf8,#bfafff);border-radius:999px}',
+      '#thzh-alice-panel .tk-actions{display:flex;justify-content:flex-end;gap:8px}',
+      '#thzh-alice-panel .al-act-btn{background:var(--al-surface-hi);border:1px solid var(--al-border-hi);color:var(--al-text-1);border-radius:7px;padding:5px 12px;font-size:11px;cursor:pointer;transition:.14s}',
+      '#thzh-alice-panel .al-act-btn:hover{border-color:var(--al-accent);background:var(--al-accent-soft)}',
+      '#thzh-alice-panel .al-act-btn.danger{border-color:rgba(251,113,133,.32);color:var(--al-danger);background:rgba(251,113,133,.08)}',
+      '#thzh-alice-panel .al-act-btn.danger.arming{background:rgba(251,113,133,.32);color:#fff;border-color:var(--al-danger)}',
+
+      /* 控制中心 v10.1：快捷姿态预设 + 三大工程分区 + 实时传输链日志抽屉 */
+      '#thzh-alice-panel .cfg-wrap{padding:10px 16px 12px;display:flex;flex-direction:column;gap:8px}',
+      '#thzh-alice-panel .cfg-top-row{display:flex;align-items:center;gap:8px}',
+      '#thzh-alice-panel .cfg-presets{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:3px;border-radius:9px;background:rgba(0,0,0,.32);border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .cfg-pre-btn{border:none;background:none;color:var(--al-text-3);font-size:11px;font-weight:500;padding:5px 4px;border-radius:6px;cursor:pointer;transition:color .14s,background .14s;white-space:nowrap}',
+      '#thzh-alice-panel .cfg-pre-btn:hover{color:var(--al-text-1)}',
+      '#thzh-alice-panel .cfg-pre-btn.active{background:linear-gradient(180deg,rgba(191,175,255,.18),rgba(191,175,255,.1));color:var(--al-text-1);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 1px 3px rgba(0,0,0,.35)}',
+      '#thzh-alice-panel .cfg-focus-pill{border:1px solid var(--al-border-hi);background:var(--al-surface-hi);color:var(--al-text-2);font-size:11px;font-weight:500;padding:6px 11px;border-radius:9px;cursor:pointer;transition:.14s;white-space:nowrap;flex-shrink:0}',
+      '#thzh-alice-panel .cfg-focus-pill:hover{border-color:var(--al-accent);color:var(--al-text-1)}',
+      '#thzh-alice-panel .cfg-focus-pill.on{border-color:var(--al-run);background:rgba(56,189,248,.16);color:#e0f2fe}',
+      '#thzh-alice-panel .cfg-sec{display:flex;flex-direction:column;gap:5px}',
+      '#thzh-alice-panel .cfg-sec-hd{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:var(--al-text-3);letter-spacing:.03em;padding:0 2px}',
+      '#thzh-alice-panel .cfg-sec-hd-l{display:inline-flex;align-items:center;gap:6px}',
+      '#thzh-alice-panel .cfg-sec-bar{width:3px;height:10px;border-radius:2px;background:var(--al-accent);opacity:.85}',
+      '#thzh-alice-panel .cfg-list{display:flex;flex-direction:column;border-radius:10px;background:var(--al-surface);border:1px solid var(--al-border);overflow:hidden}',
+      '#thzh-alice-panel .cfg-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.045)}',
+      '#thzh-alice-panel .cfg-row:last-child{border-bottom:none}',
+      '#thzh-alice-panel .cfg-row.col{flex-direction:column;align-items:stretch;gap:5px}',
+      '#thzh-alice-panel .cfg-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}',
+      '#thzh-alice-panel .cfg-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 11px;border-radius:10px;background:var(--al-surface);border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .cfg-lbl{font-size:12px;color:var(--al-text-1);font-weight:500;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '#thzh-alice-panel .cfg-desc{font-size:10px;color:var(--al-text-3);margin-top:1px}',
+      '#thzh-alice-panel .cfg-badge{font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:rgba(52,211,153,.13);border:1px solid rgba(52,211,153,.3);color:var(--al-done);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .cfg-mini-acts{display:inline-flex;gap:5px;flex-shrink:0}',
+      '#thzh-alice-panel .cfg-runtime{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;border-radius:10px;background:rgba(0,0,0,.24);border:1px solid var(--al-border);flex-wrap:wrap}',
+      '#thzh-alice-panel .cfg-rt-meta{font-size:11px;color:var(--al-text-2);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:6px}',
+      '#thzh-alice-panel .cfg-rt-dot{width:6px;height:6px;border-radius:50%;background:var(--al-done);box-shadow:0 0 7px rgba(52,211,153,.75)}',
+      '#thzh-alice-panel .cfg-logbox{display:none;flex-direction:column;gap:4px;padding:8px 10px;border-radius:9px;background:#0a0c12;border:1px solid var(--al-border);font-family:ui-monospace,Consolas,monospace;font-size:10px;line-height:1.5;max-height:150px;overflow-y:auto}',
+      '#thzh-alice-panel .cfg-logbox.open{display:flex}',
+      '#thzh-alice-panel .cfg-log-hd{display:flex;justify-content:space-between;align-items:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:10px;color:var(--al-text-3);padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,.06)}',
+      '#thzh-alice-panel .cfg-log-line{color:var(--al-text-2);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}',
+      '#thzh-alice-panel .cfg-log-line.rescue{color:var(--al-wait)}',
+      '#thzh-alice-panel .cfg-log-line.usage{color:var(--al-done)}',
+      '#thzh-alice-panel .cfg-log-line.err{color:var(--al-danger)}',
+      '#thzh-alice-panel .cfg-log-line.shape{color:#93c5fd}',
+      '#thzh-alice-panel .sw{position:relative;display:inline-block;width:32px;height:18px;flex-shrink:0}',
+      '#thzh-alice-panel .sw input{opacity:0;width:0;height:0}',
+      '#thzh-alice-panel .sw-sl{position:absolute;cursor:pointer;inset:0;background:rgba(100,116,139,.4);border-radius:999px;transition:.18s}',
+      '#thzh-alice-panel .sw-sl:before{position:absolute;content:"";height:14px;width:14px;left:2px;bottom:2px;background:#fff;border-radius:50%;transition:.18s}',
+      '#thzh-alice-panel .sw input:checked+.sw-sl{background:var(--al-accent)}',
+      '#thzh-alice-panel .sw input:checked+.sw-sl:before{transform:translateX(14px)}',
+      '#thzh-alice-panel .sw input:focus-visible+.sw-sl{box-shadow:var(--al-focus-ring)}',
+      '#thzh-alice-panel .seg{display:flex;gap:3px;background:rgba(0,0,0,.32);padding:3px;border-radius:8px;border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .seg-btn{flex:1;border:none;background:none;color:var(--al-text-3);font-size:11px;padding:5px 0;border-radius:6px;cursor:pointer;transition:color .14s,background .14s}',
+      '#thzh-alice-panel .seg-btn:hover{color:var(--al-text-1)}',
+      '#thzh-alice-panel .seg-btn.active{background:rgba(255,255,255,.1);color:var(--al-text-1);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08)}',
+      '.alice-flash{outline:2px solid #38bdf8!important;box-shadow:0 0 18px rgba(56,189,248,.85)!important;transition:all .2s!important}',
+    ].join('')
+  }
+
+  ensureStyle()
+  for (const id of ['thzh-alice-root', 'thzh-alice-panel', 'thzh-alice-tokenbar']) {
+    const old = document.getElementById(id)
+    if (old) old.remove()
+  }
+
+  const root = document.createElement('div')
+  root.id = 'thzh-alice-root'
+  root.innerHTML = '<div id="thzh-alice-bubble">邦邦咔邦！' + MOD_LABEL + 'J 呼出爱丽丝</div>' +
+    '<div id="thzh-alice-avatar" class="anim" tabindex="0" role="button" aria-label="打开爱丽丝指挥舱">' +
+    '<img src="' + IMG + '" decoding="async" draggable="false" onerror="this.onerror=null;this.src=\\'' + ICON_URL + '\\'" />' +
+    '<div id="thzh-alice-dot"></div><span id="thzh-alice-badge">0</span></div>'
+
+  const tokenBar = document.createElement('div')
+  tokenBar.id = 'thzh-alice-tokenbar'
+  tokenBar.innerHTML = [
+    '<span class="hud-left">',
+    '  <button type="button" class="hud-seg-btn" id="hud-btn-run" title="查看推进中任务"><span class="hud-c run"></span><b id="hud-run">0</b> 推进</button>',
+    '  <button type="button" class="hud-seg-btn" id="hud-btn-ask" title="直达下一个待回复任务"><span class="hud-c ask"></span><b id="hud-ask">0</b> 询问</button>',
+    '  <button type="button" class="hud-seg-btn" id="hud-btn-done" title="查看近期完成任务"><span class="hud-c done"></span><b id="hud-done">0</b> 完成</button>',
+    '</span>',
+    '<span class="hud-right">',
+    '  <button type="button" class="hud-seg-btn" id="hud-btn-tok" title="查看 Token 遥测与单轮账单">',
+    '    <span id="hud-in" style="display:none"></span>',
+    '    <span class="hud-sep" id="hud-sep2" style="display:none"></span><span id="hud-tps" style="display:none"></span>',
+    '    <span class="hud-sep" id="hud-sep3" style="display:none"></span><span id="hud-day" style="display:none"></span>',
+    '  </button>',
+    '</span>',
+  ].join('')
+
+  const panel = document.createElement('div')
+  panel.id = 'thzh-alice-panel'
+  panel.setAttribute('role', 'dialog')
+  panel.setAttribute('aria-label', 'THZH：上吧爱丽丝！指挥舱')
+  panel.innerHTML = [
+    '<div class="al-cmdbar">',
+    '  <div class="al-logo"><span class="al-logo-dot"></span><span>爱丽丝</span></div>',
+    '  <div class="al-tabs" role="tablist">',
+    '    <button type="button" class="al-tab active" role="tab" data-tab="tasks">雷达<span class="al-tab-k">1</span></button>',
+    '    <button type="button" class="al-tab" role="tab" data-tab="ops">服务<span class="al-tab-k">2</span></button>',
+    '    <button type="button" class="al-tab" role="tab" data-tab="tokens">遥测<span class="al-tab-k">3</span></button>',
+    '    <button type="button" class="al-tab" role="tab" data-tab="settings">控制<span class="al-tab-k">4</span></button>',
+    '  </div>',
+    '  <div class="al-cmd-right"><span class="al-stat" id="thzh-alice-stat">连接中...</span><span class="al-kbd">' + MOD_LABEL + 'J</span></div>',
+    '</div>',
+    '<div class="al-body">',
+    '  <div class="al-pane active" data-pane="tasks">',
+    '    <div class="al-top-bar"><div class="al-search-wrap"><span class="al-search-ico">⌕</span><input class="al-search" id="thzh-alice-q" placeholder="搜索任务、工作区、分支或会话 ID..." /></div></div>',
+    '    <div class="al-filters" id="thzh-alice-filters"></div>',
+    '    <div class="al-list" id="thzh-alice-list"></div>',
+    '  </div>',
+    '  <div class="al-pane" data-pane="ops" id="thzh-pane-ops"></div>',
+    '  <div class="al-pane" data-pane="tokens" id="thzh-pane-tokens"></div>',
+    '  <div class="al-pane" data-pane="settings" id="thzh-pane-settings"></div>',
+    '</div>',
+    '<div class="al-ft"><span class="al-ft-act" id="thzh-alice-ft">↵ 选择任务快速定位</span><span class="al-ft-hints">↑↓ 选择 · ' + MOD_LABEL + '1-4 切页 · Esc 关闭</span></div>',
+  ].join('')
+
+  const OWN_SEL = '#thzh-alice-root,#thzh-alice-panel,#thzh-alice-tokenbar'
+  const EDITOR_SEL = 'textarea:not([readonly]):not([disabled]),[contenteditable="true"],[contenteditable="plaintext-only"]'
+  const EXCLUDE_EDITOR_SEL = OWN_SEL + ',.monaco-editor,.xterm,.monaco-findInput,[hidden],[inert],[aria-hidden="true"]'
+
+  let trackedShell = null
+  let shellResizeObs = null
+  let dockRaf = 0
+
+  const findChatInputShell = () => {
+    const hits = []
+    for (const ed of document.querySelectorAll(EDITOR_SEL)) {
+      if (ed.closest(EXCLUDE_EDITOR_SEL)) continue
+      const r = ed.getBoundingClientRect()
+      if (r.width < 220 || r.height < 18 || r.bottom <= 0 || r.top >= window.innerHeight || r.top < window.innerHeight * 0.3) continue
+      const csEd = getComputedStyle(ed)
+      if (csEd.visibility !== 'visible' || csEd.display === 'none') continue
+      const hint = [ed.getAttribute('placeholder'), ed.getAttribute('aria-label'), ed.dataset?.placeholder].filter(Boolean).join(' ')
+      const explicitBox = ed.closest('[data-thzh-composer]')
+      if (explicitBox) { hits.push({ ed, box: explicitBox, score: 100 }); continue }
+      let p = ed.parentElement
+      let best = null
+      for (let i = 0; i < 6 && p && p !== document.body; i++) {
+        const pr = p.getBoundingClientRect()
+        const cs = getComputedStyle(p)
+        const hasRadiusOrBorder = parseFloat(cs.borderRadius) >= 8 || parseFloat(cs.borderTopWidth) > 0
+        const hasActionBtn = Boolean(p.querySelector('button[type="submit"],button[aria-label*="send" i],button[aria-label*="发送"],button[aria-label*="submit" i],button svg'))
+        if (pr.width >= 260 && pr.width <= window.innerWidth * 0.96 && pr.height >= 44 && hasRadiusOrBorder) {
+          let score = 10
+          if (hasActionBtn) score += 30
+          if (/ask|chat|message|anything|mention|输入|任意|消息|提问/i.test(hint)) score += 25
+          if (p.matches('form')) score += 15
+          best = { ed, box: p, score }
+          if (hasActionBtn) break
+        }
+        p = p.parentElement
+      }
+      if (best) hits.push(best)
+    }
+    if (!hits.length) return null
+    const focused = hits.find((h) => h.ed === document.activeElement || h.ed.contains(document.activeElement))
+    if (focused) return focused.box
+    hits.sort((a, b) => b.score - a.score)
+    return hits[0].box
+  }
+
+  const syncThemeAndCorner = (shellRect = null) => {
+    // 宿主深浅主题自动探测（计算背景相对亮度，浅色模式下自动切换通透珠白玻璃主题）
+    try {
+      const bgStr = getComputedStyle(document.body || document.documentElement).backgroundColor || ''
+      const m = bgStr.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?/)
+      const alpha = m && m[4] !== undefined ? parseFloat(m[4]) : 1
+      const isLight = Boolean(m && alpha > 0.2 && (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) > 145)
+      root.classList.toggle('thzh-light', isLight)
+      panel.classList.toggle('thzh-light', isLight)
+      tokenBar.classList.toggle('thzh-light', isLight)
+    } catch {}
+
+    // 窄屏/输入框靠近右下角自动避让：宽度 < 560px 时收进右上角 34px 徽章位，绝不遮挡消息正文与发送键
+    try {
+      const prefs = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
+      const userMoved = typeof prefs.right === 'number' || typeof prefs.bottom === 'number'
+      if (!userMoved && root.isConnected) {
+        const avEl = root.querySelector('#thzh-alice-avatar')
+        const avW = avEl?.classList.contains('mini') ? 38 : 74
+        const overlapsRight = Boolean(shellRect && shellRect.right > window.innerWidth - (avW + 24))
+        if (window.innerWidth < 560 || overlapsRight) {
+          root.classList.add('corner-tuck')
+          root.style.right = '12px'
+          root.style.top = '10px'
+          root.style.bottom = ''
+        } else {
+          root.classList.remove('corner-tuck')
+          root.style.top = ''
+          root.style.right = '20px'
+          root.style.bottom = '34px'
+        }
+      }
+    } catch {}
+  }
+
+  /** 零侵入 Overlay Docking：精准贴合输入框底沿外侧，绝不插入 React 树，绝不挡发送键 */
+  const syncHudDockPosition = () => {
+    const host = document.body || document.documentElement
+    if (!host) return
+    if (!root.isConnected) host.appendChild(root)
+    if (!panel.isConnected) host.appendChild(panel)
+    if (!tokenBar.isConnected) host.appendChild(tokenBar)
+
+    const shell = findChatInputShell()
+    if (shell !== trackedShell) {
+      if (shellResizeObs) { try { shellResizeObs.disconnect() } catch {} }
+      trackedShell = shell
+      if (shell && typeof ResizeObserver !== 'undefined') {
+        shellResizeObs = new ResizeObserver(queueDock)
+        try { shellResizeObs.observe(shell) } catch {}
+      }
+    }
+
+    if (!shell || !shell.isConnected) {
+      tokenBar.classList.remove('docked', 'docked-top')
+      tokenBar.style.left = '16px'
+      tokenBar.style.bottom = '6px'
+      tokenBar.style.top = ''
+      tokenBar.style.width = ''
+      syncThemeAndCorner(null)
+      return
+    }
+
+    const r = shell.getBoundingClientRect()
+    if (r.width < 220 || r.height < 36 || r.bottom <= 0 || r.top >= window.innerHeight) {
+      tokenBar.classList.remove('docked', 'docked-top')
+      tokenBar.style.left = '16px'
+      tokenBar.style.bottom = '6px'
+      tokenBar.style.top = ''
+      tokenBar.style.width = ''
+      syncThemeAndCorner(null)
+      return
+    }
+
+    const barH = 22
+    const spaceBelow = window.innerHeight - r.bottom
+    const left = Math.max(8, Math.round(r.left))
+    const width = Math.min(window.innerWidth - left - 8, Math.round(r.width))
+
+    tokenBar.style.left = left + 'px'
+    tokenBar.style.width = width + 'px'
+    tokenBar.style.bottom = ''
+    if (spaceBelow >= 20) {
+      tokenBar.classList.add('docked')
+      tokenBar.classList.remove('docked-top')
+      tokenBar.style.top = Math.min(window.innerHeight - barH - 1, Math.round(r.bottom + 1)) + 'px'
+    } else if (r.top >= barH + 8) {
+      tokenBar.classList.remove('docked')
+      tokenBar.classList.add('docked-top')
+      tokenBar.style.top = Math.round(r.top - barH - 1) + 'px'
+    } else {
+      tokenBar.classList.remove('docked', 'docked-top')
+      tokenBar.style.top = ''
+      tokenBar.style.bottom = '6px'
+      tokenBar.style.left = '16px'
+      tokenBar.style.width = ''
+    }
+
+    syncThemeAndCorner(r)
+  }
+
+  const queueDock = () => {
+    if (dockRaf) return
+    dockRaf = requestAnimationFrame(() => { dockRaf = 0; syncHudDockPosition() })
+  }
+
+  syncHudDockPosition()
+
+  const avatar = document.getElementById('thzh-alice-avatar')
+  const badgeEl = document.getElementById('thzh-alice-badge')
+  const bubble = document.getElementById('thzh-alice-bubble')
+  const statEl = document.getElementById('thzh-alice-stat')
+  const filtersEl = document.getElementById('thzh-alice-filters')
+  const listEl = document.getElementById('thzh-alice-list')
+  const qEl = document.getElementById('thzh-alice-q')
+  const opsPane = document.getElementById('thzh-pane-ops')
+  const tokensPane = document.getElementById('thzh-pane-tokens')
+  const settingsPane = document.getElementById('thzh-pane-settings')
+  const ftEl = document.getElementById('thzh-alice-ft')
+
+  const hudRun = tokenBar.querySelector('#hud-run')
+  const hudAsk = tokenBar.querySelector('#hud-ask')
+  const hudDone = tokenBar.querySelector('#hud-done')
+  const hudAskBtn = tokenBar.querySelector('#hud-btn-ask')
+  const hudIn = tokenBar.querySelector('#hud-in')
+  const hudSep2 = tokenBar.querySelector('#hud-sep2')
+  const hudTps = tokenBar.querySelector('#hud-tps')
+  const hudSep3 = tokenBar.querySelector('#hud-sep3')
+  const hudDay = tokenBar.querySelector('#hud-day')
+
+  let curTab = 'tasks'
+  let curStateFilter = 'ALL'
+  let selectedId = ''
+  let prevFocusEl = null
+  let prevAskingCount = -1
+  let prevBusy = false
+  let cache = { tasks: [], workspaces: [], summary: { running: 0, asking: 0, done: 0 } }
+  let statsCache = null
+  let opsCache = []
+  let opsLoaded = false
+  let prevOpsByPort = null
+  let shiftedPorts = new Map() // port -> { from, to }
+  let lockedBarIdx = -1
+  let lastSeenUsageAt = 0
+  let lastHudSig = ''
+  let focusSnapshot = null
+  let runtimeMeta = { version: '11.0.0', pid: 0, proxyHost: 'direct', frameBytes: 0, rescuedToday: 0 }
+  let logsOpen = false
+  let curSettings = {
+    showChatTokenBar: true,
+    showBubbleToken: true,
+    petAnimate: true,
+    extremeBypass: true,
+    refusalRetry: true,
+    stripOfficialSystem: true,
+    thinkingBudget: -1,
+    neonRoute: 'native',
+  }
+
+  // 持久化拖拽位置与 mini 模式，支持多窗口跨窗协同静默降噪
+  const loadUiPrefs = () => {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') } catch { return {} }
+  }
+  const saveUiPrefs = (patch) => {
+    try {
+      const next = Object.assign(loadUiPrefs(), patch)
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    } catch {}
+  }
+
+  let bc = null
+  let lastActiveWindowAt = Date.now()
+  try {
+    bc = new BroadcastChannel('thzh-alice-sync')
+    bc.onmessage = (ev) => {
+      if (ev.data?.type === 'focus') lastActiveWindowAt = ev.data.at || Date.now()
+      if (ev.data?.type === 'prefs') applyUiPrefs(ev.data.prefs || {})
+    }
+    window.addEventListener('focus', () => {
+      lastActiveWindowAt = Date.now()
+      try { bc.postMessage({ type: 'focus', at: lastActiveWindowAt }) } catch {}
+    })
+  } catch {}
+
+  const positionPanelRelativeToAvatar = () => {
+    const r = root.getBoundingClientRect()
+    const pw = Math.min(580, window.innerWidth - 32)
+    const ph = Math.min(640, window.innerHeight - 120)
+    const rightSpace = window.innerWidth - r.right
+    const right = Math.min(Math.max(16, rightSpace), Math.max(16, window.innerWidth - pw - 16))
+    panel.style.right = Math.round(right) + 'px'
+    if (r.top < window.innerHeight * 0.45) {
+      // 上半区：面板向下展开，防顶出视口
+      panel.style.bottom = ''
+      panel.style.top = Math.min(window.innerHeight - ph - 16, Math.max(16, Math.round(r.bottom + 12))) + 'px'
+      panel.style.transformOrigin = 'top right'
+    } else {
+      panel.style.top = ''
+      panel.style.bottom = Math.min(window.innerHeight - ph - 16, Math.max(16, Math.round(window.innerHeight - r.top + 12))) + 'px'
+      panel.style.transformOrigin = 'bottom right'
+    }
+  }
+
+  const applyUiPrefs = (prefs) => {
+    if (typeof prefs.right === 'number') root.style.right = Math.min(window.innerWidth - 84, Math.max(12, prefs.right)) + 'px'
+    if (typeof prefs.bottom === 'number') root.style.bottom = Math.min(window.innerHeight - 84, Math.max(28, prefs.bottom)) + 'px'
+    if (typeof prefs.mini === 'boolean') avatar.classList.toggle('mini', prefs.mini)
+    positionPanelRelativeToAvatar()
+  }
+  applyUiPrefs(loadUiPrefs())
+
+  const totalTokens = (x) => (x?.input || 0) + (x?.output || 0) + (x?.thoughts || 0)
+  const netTokens = (x) => Math.max(0, (x?.input || 0) - (x?.cached || 0)) + (x?.output || 0) + (x?.thoughts || 0)
+  const fmtK = (n) => n >= 1000000 ? (n / 1000000).toFixed(2) + 'M' : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(n || 0)
+  const fmtTime = (ms) => {
+    if (!ms) return ''
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
+    if (s < 60) return '刚刚'
+    if (s < 3600) return Math.floor(s / 60) + 'm前'
+    if (s < 86400) return Math.floor(s / 3600) + 'h前'
+    return Math.floor(s / 86400) + 'd前'
+  }
+
+  const showBubble = (msg, ms = 3600, force = false) => {
+    // 多窗口降噪：非聚焦窗口不重复弹通知气泡（除非手动操作 force=true）
+    if (!force && !document.hasFocus() && (Date.now() - lastActiveWindowAt < 60000)) return
+    bubble.textContent = msg
+    bubble.classList.add('show')
+    clearTimeout(window.__thzhBubbleTimer)
+    window.__thzhBubbleTimer = setTimeout(() => bubble.classList.remove('show'), ms)
+  }
+
+  const emptyCardHtml = (svgPath, title, sub, btnId = '', btnLabel = '') => [
+    '<div class="al-empty-card">',
+    '  <svg class="al-empty-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + svgPath + '</svg>',
+    '  <div class="al-empty-t">' + escHtml(title) + '</div>',
+    '  <div class="al-empty-s">' + escHtml(sub) + '</div>',
+    btnId ? '  <button type="button" class="ws-btn" id="' + btnId + '" style="margin-top:6px">' + escHtml(btnLabel) + '</button>' : '',
+    '</div>',
+  ].join('')
+
+  const ftHintsEl = panel.querySelector('.al-ft-hints')
+
+  const switchTab = (tab) => {
+    curTab = tab
+    panel.querySelectorAll('.al-tab').forEach((el) => {
+      const act = el.dataset.tab === tab
+      el.classList.toggle('active', act)
+      el.setAttribute('aria-selected', act ? 'true' : 'false')
+    })
+    panel.querySelectorAll('.al-pane').forEach((el) => el.classList.toggle('active', el.dataset.pane === tab))
+    if (window.__THZH_STANDALONE__) {
+      try { history.replaceState(null, '', '#' + tab) } catch {}
+    }
+    const tabHint = MOD_LABEL + '1-4 切页 · Esc 关闭'
+    if (ftEl && ftHintsEl) {
+      if (tab === 'tasks') {
+        ftEl.textContent = '↵ 选择任务快速定位'
+        ftHintsEl.textContent = '↑↓ 选择 · ' + tabHint
+      } else if (tab === 'ops') {
+        ftEl.textContent = '点击端口复制 · 二次确认释放占用进程'
+        ftHintsEl.textContent = tabHint
+      } else if (tab === 'tokens') {
+        ftEl.textContent = '点击柱条可锁定查看单轮完整账单'
+        ftHintsEl.textContent = tabHint
+      } else {
+        ftEl.textContent = '控制项修改后实时同步代理内核'
+        ftHintsEl.textContent = tabHint
+      }
+    }
+    if (tab === 'tasks') refreshTasks()
+    if (tab === 'ops') refreshOps()
+    if (tab === 'tokens') refreshStats()
+    if (tab === 'settings') renderSettings()
+  }
+
+  const togglePanel = (force, opts = {}) => {
+    const open = typeof force === 'boolean' ? force : !panel.classList.contains('open')
+    if (open && !panel.classList.contains('open')) {
+      prevFocusEl = document.activeElement
+      positionPanelRelativeToAvatar()
+    }
+    panel.classList.toggle('open', open)
+    if (open) {
+      if (opts.filter) curStateFilter = opts.filter
+      switchTab(opts.tab || curTab)
+      if ((opts.tab || curTab) === 'tasks') {
+        setTimeout(() => {
+          qEl.focus()
+          if (opts.selectFirst) selectFirstTask()
+        }, 55)
+      }
+    } else if (prevFocusEl && typeof prevFocusEl.focus === 'function' && !panel.contains(prevFocusEl)) {
+      try { prevFocusEl.focus() } catch {}
+      prevFocusEl = null
+    }
+  }
+
+  const selectFirstTask = () => {
+    const first = listEl.querySelector('.al-item')
+    if (!first) return
+    selectedId = first.dataset.tid || ''
+    listEl.querySelectorAll('.al-item').forEach((n) => n.classList.toggle('kbd-sel', n === first))
+    first.scrollIntoView({ block: 'nearest' })
+    if (ftEl) ftEl.textContent = '↵ 定位 ' + (first.dataset.ws || '') + ' · ' + (first.dataset.title || '')
+  }
+
+  panel.querySelectorAll('.al-tab').forEach((el) => {
+    el.onclick = () => switchTab(el.dataset.tab)
+  })
+
+  const openWorkspace = async (wsPath, mode = 'ide') => {
+    if (!wsPath) return showBubble('该会话未绑定磁盘路径', 2000, true)
+    await apiFetch('/__alice/open', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: wsPath, mode }),
+    })
+    showBubble(mode === 'explorer' ? '已在资源管理器打开目录' : '正在唤起工作区窗口...', 2200, true)
+  }
+
+  const locateInDom = async (task) => {
+    let hit = false
+    const byId = document.querySelector('[href*="' + task.id + '"],[data-id*="' + task.id + '"],[data-conversation-id*="' + task.id + '"]')
+    if (byId && byId.offsetParent !== null) {
+      byId.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      byId.classList.add('alice-flash')
+      setTimeout(() => byId.classList.remove('alice-flash'), 1800)
+      byId.click?.()
+      hit = true
+    } else {
+      const key = task.title.slice(0, 12).trim()
+      if (key.length >= 2) {
+        const nodes = document.querySelectorAll('a,button,div[role="listitem"],div[role="treeitem"],span')
+        for (const n of nodes) {
+          if (n.closest(OWN_SEL)) continue
+          const txt = (n.textContent || '').trim()
+          if (txt && txt.includes(key) && n.offsetParent !== null) {
+            n.scrollIntoView({ behavior: 'smooth', block: 'center' })
+            n.classList.add('alice-flash')
+            setTimeout(() => n.classList.remove('alice-flash'), 1800)
+            n.click?.()
+            hit = true
+            break
+          }
+        }
+      }
+    }
+    // 仅在无法直接定位且无目录可开时才复制会话 ID，绝不无故覆盖主人剪贴板
+    if (hit) {
+      showBubble('已定位：' + task.workspace, 2200, true)
+    } else if (task.workspacePath) {
+      await openWorkspace(task.workspacePath, 'ide')
+    } else {
+      try { navigator.clipboard?.writeText(task.id) } catch {}
+      showBubble('已复制会话 ID：' + task.id.slice(0, 8), 2200, true)
+    }
+  }
+
+  const stateDot = (s) => s === 'running' ? '<span class="hud-c run"></span>' : s === 'asking' ? '<span class="hud-c ask"></span>' : '<span class="hud-c done"></span>'
+  const stateLabel = (s) => s === 'running' ? '推进中' : s === 'asking' ? '等待回复' : '已完成'
+
+  const isCurrentWindowWs = (wsName) => {
+    if (!wsName || wsName === '通用会话') return false
+    const dt = (document.title || '').toLowerCase()
+    return dt.includes(wsName.toLowerCase())
+  }
+
+  const renderGroup = (title, color, wsPath, items, showWsPrefix = false, isCurWin = false) => {
+    const grp = document.createElement('div')
+    grp.className = 'ws-group' + (isCurWin ? ' is-cur' : '')
+    const hd = document.createElement('div')
+    hd.className = 'ws-hd'
+    hd.innerHTML = '<span class="ws-dot" style="background:' + escHtml(color) + '"></span>' +
+      '<span class="ws-name">' + escHtml(title) + '</span>' +
+      (isCurWin ? '<span class="ws-cur-tag">当前窗口</span>' : '') +
+      '<span class="ws-cnt">(' + items.length + ')</span><div class="ws-acts"></div>'
+    const acts = hd.querySelector('.ws-acts')
+    if (wsPath) {
+      const b1 = document.createElement('button')
+      b1.type = 'button'; b1.className = 'ws-btn'; b1.textContent = '打开项目'
+      b1.onclick = () => openWorkspace(wsPath, 'ide')
+      const b2 = document.createElement('button')
+      b2.type = 'button'; b2.className = 'ws-btn'; b2.textContent = '目录'
+      b2.onclick = () => openWorkspace(wsPath, 'explorer')
+      acts.appendChild(b1); acts.appendChild(b2)
+    }
+    grp.appendChild(hd)
+
+    const body = document.createElement('div')
+    body.className = 'ws-items'
+    for (const t of items) {
+      const row = document.createElement('div')
+      row.className = 'al-item' +
+        (t.state === 'asking' ? ' is-asking' : '') +
+        (t.pinned ? ' is-pinned' : '') +
+        (t.id === selectedId ? ' kbd-sel' : '')
+      row.dataset.tid = t.id
+      row.dataset.ws = t.workspace
+      row.dataset.title = t.title
+      const showNote = t.state !== 'done' && t.stateNote
+      row.innerHTML = stateDot(t.state) +
+        '<div class="al-item-main"><div class="al-item-title"></div>' +
+        (showNote ? '<div class="al-item-note"><span>' + escHtml(stateLabel(t.state)) + ' · ' + escHtml(t.stateNote) + '</span></div>' : '') +
+        '</div>' +
+        (t.state === 'asking' ? '<span class="al-ask-pill">待回复</span>' : '') +
+        (t.branch ? '<span class="al-branch" title="' + escHtml(t.branch) + '">' + escHtml(t.branch) + '</span>' : '') +
+        '<span class="al-meta">' + escHtml(fmtTime(t.mtime)) + ' · ' + Number(t.turns || 0) + '轮</span>' +
+        '<div class="al-item-acts">' +
+        '  <button type="button" class="al-btn' + (t.pinned ? ' pinned' : '') + '" title="' + (t.pinned ? '取消置顶' : '置顶会话') + '">' + (t.pinned ? '★' : '☆') + '</button>' +
+        '  <button type="button" class="al-btn" title="重命名别名">✎</button>' +
+        '</div>'
+      const titleEl = row.querySelector('.al-item-title')
+      if (showWsPrefix) {
+        titleEl.innerHTML = '<span class="al-item-ws-pre">' + escHtml(t.workspace) + ' ·</span><span>' + escHtml(t.title) + '</span>'
+      } else {
+        titleEl.textContent = t.title
+      }
+      row.onmouseenter = () => {
+        if (ftEl) ftEl.textContent = '↵ 定位 ' + t.workspace + ' · ' + t.title
+      }
+      row.onclick = (e) => {
+        if (e.target.closest('button,input')) return
+        selectedId = t.id
+        locateInDom(t)
+      }
+      const btns = row.querySelectorAll('.al-btn')
+      btns[0].onclick = async (e) => {
+        e.stopPropagation()
+        await apiFetch('/__alice/pin', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: t.id, pinned: !t.pinned }),
+        })
+        refreshTasks()
+      }
+      btns[1].onclick = (e) => {
+        e.stopPropagation()
+        if (titleEl.querySelector('input')) return
+        const inp = document.createElement('input')
+        inp.className = 'al-inline-inp'
+        inp.value = t.title
+        titleEl.textContent = ''
+        titleEl.appendChild(inp)
+        inp.focus(); inp.select()
+        let done = false
+        const commit = async (save) => {
+          if (done) return; done = true
+          const val = inp.value.trim()
+          if (save && val !== t.title) {
+            await apiFetch('/__alice/pin', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: t.id, alias: val }),
+            })
+            refreshTasks()
+          } else {
+            titleEl.textContent = t.title
+          }
+        }
+        inp.onkeydown = (ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return
+          if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(ev.key)) ev.stopPropagation()
+          if (ev.key === 'Enter') { ev.preventDefault(); commit(true) }
+          if (ev.key === 'Escape') { ev.preventDefault(); commit(false) }
+        }
+        inp.onblur = () => commit(true)
+      }
+      body.appendChild(row)
+    }
+    grp.appendChild(body)
+    return grp
+  }
+
+  const renderTasks = () => {
+    const sm = cache.summary || { running: 0, asking: 0, done: 0 }
+    filtersEl.innerHTML = ''
+    const defs = [
+      ['ALL', '全部 (' + cache.tasks.length + ')', ''],
+      ['running', '推进中 (' + sm.running + ')', 'run'],
+      ['asking', '待回复 (' + sm.asking + ')', 'ask'],
+      ['done', '近期完成 (' + sm.done + ')', 'done'],
+    ]
+    for (const [k, label, cls] of defs) {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      chip.className = 'al-flt' + (curStateFilter === k ? ' active' : '')
+      chip.innerHTML = (cls ? '<span class="hud-c ' + cls + '"></span>' : '') + escHtml(label)
+      chip.onclick = () => { curStateFilter = k; renderTasks() }
+      filtersEl.appendChild(chip)
+    }
+
+    const q = (qEl.value || '').trim().toLowerCase()
+    const filtered = cache.tasks.filter((t) => {
+      if (curStateFilter === 'done') {
+        if (!(t.isRecentDone !== undefined ? t.isRecentDone : t.state === 'done')) return false
+      } else if (curStateFilter !== 'ALL' && t.state !== curStateFilter) {
+        return false
+      }
+      if (q && !(t.title.toLowerCase().includes(q) || t.workspace.toLowerCase().includes(q) || (t.branch || '').toLowerCase().includes(q) || t.id.includes(q))) return false
+      return true
+    })
+    listEl.innerHTML = ''
+
+    const pinned = filtered.filter((t) => t.pinned)
+    if (pinned.length) listEl.appendChild(renderGroup('★ 高频置顶', '#fbbf24', '', pinned, true, false))
+
+    const byWs = new Map()
+    for (const t of filtered.filter((x) => !x.pinned)) {
+      const k = t.workspaceKey || t.workspace
+      if (!byWs.has(k)) byWs.set(k, { name: t.workspace, color: t.color, path: t.workspacePath, items: [], isCur: isCurrentWindowWs(t.workspace) })
+      const g = byWs.get(k)
+      if (!g.path && t.workspacePath) g.path = t.workspacePath
+      g.items.push(t)
+    }
+    const wsEntries = [...byWs.values()].sort((a, b) => Number(b.isCur) - Number(a.isCur))
+    for (const g of wsEntries) {
+      listEl.appendChild(renderGroup(g.name, g.color, g.path, g.items, false, g.isCur))
+    }
+
+    if (!filtered.length) {
+      const hasFlt = Boolean(q || curStateFilter !== 'ALL')
+      listEl.innerHTML = emptyCardHtml(
+        '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+        hasFlt ? '没有匹配的会话任务' : '暂无活跃或近期会话',
+        hasFlt ? '换个关键词或清空状态筛选试试' : '在 Antigravity 中发起任意对话后，任务会自动出现在雷达里',
+        hasFlt ? 'thzh-clr-flt' : '',
+        '清空筛选',
+      )
+      const clr = document.getElementById('thzh-clr-flt')
+      if (clr) clr.onclick = () => { qEl.value = ''; curStateFilter = 'ALL'; selectedId = ''; renderTasks() }
+    }
+
+    // 保留原选中项；若离开队列且在 asking 过滤态则顺延选中第一条
+    let selRow = selectedId ? listEl.querySelector('.al-item[data-tid="' + selectedId + '"]') : null
+    if (!selRow && curStateFilter === 'asking') {
+      selRow = listEl.querySelector('.al-item')
+      if (selRow) {
+        selectedId = selRow.dataset.tid || ''
+        selRow.classList.add('kbd-sel')
+      }
+    }
+    if (!selRow) {
+      selectedId = ''
+      if (ftEl) ftEl.textContent = '↵ 选择任务快速定位'
+    } else if (ftEl) {
+      ftEl.textContent = '↵ 定位 ' + (selRow.dataset.ws || '') + ' · ' + (selRow.dataset.title || '')
+    }
+  }
+
+  const renderOpsSkeleton = () => {
+    opsPane.innerHTML = '<div class="ops-wrap"><div class="ops-hd"><span>正在扫描本机监听服务...</span></div><div class="al-skel"></div><div class="al-skel"></div><div class="al-skel"></div></div>'
+  }
+
+  const renderOps = () => {
+    opsPane.innerHTML = '<div class="ops-wrap"><div class="ops-hd"><span>本机监听服务与端口换班追踪</span><button type="button" class="ws-btn" id="thzh-ops-ref">刷新</button></div><div id="thzh-ops-list"></div></div>'
+    document.getElementById('thzh-ops-ref').onclick = () => refreshOps(true)
+    const box = document.getElementById('thzh-ops-list')
+    box.style.display = 'flex'; box.style.flexDirection = 'column'; box.style.gap = '6px'
+    if (!opsCache.length) {
+      box.innerHTML = emptyCardHtml(
+        '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>',
+        '未扫描到本机监听的开发服务',
+        '启动 Node / Python / Vite / 代理等本地端口后，点击刷新即可查看与一键释放',
+        'thzh-ops-empty-ref',
+        '立即扫描',
+      )
+      const btn = document.getElementById('thzh-ops-empty-ref')
+      if (btn) btn.onclick = () => refreshOps(true)
+      return
+    }
+    for (const s of opsCache) {
+      const row = document.createElement('div')
+      row.className = 'ops-row'
+      const shift = shiftedPorts.get(s.port)
+      row.innerHTML = '<button type="button" class="ops-port" title="点击复制端口">:' + Number(s.port) + '</button>' +
+        '<div class="ops-info"><div class="ops-name"><span>' + escHtml(s.name) + (s.self ? ' (爱丽丝本体)' : '') + '</span>' +
+        (s.project ? '<span class="ops-proj">' + escHtml(s.project) + '</span>' : '') +
+        (s.exposed ? '<span class="ops-warn" title="监听 0.0.0.0 / :: 对局域网可见">对外暴露</span>' : '') +
+        (shift ? '<span class="ops-shift">进程已换 · ' + shift.from + ' → ' + shift.to + '</span>' : '') +
+        '</div><div class="ops-sub">PID ' + Number(s.pid) + ' · ' + escHtml(s.addr || '127.0.0.1') + ' · 内存 ' + Number(s.mem || 0) + ' MB</div></div>'
+      row.querySelector('.ops-port').onclick = () => {
+        try { navigator.clipboard?.writeText(String(s.port)) } catch {}
+        showBubble('已复制端口 :' + s.port, 1600, true)
+      }
+      if (!s.self && !/antigravity|language_server/i.test(s.name)) {
+        const kb = document.createElement('button')
+        kb.type = 'button'
+        kb.className = 'ops-kill'
+        kb.textContent = '释放'
+        let armed = false, armTimer = null
+        kb.onclick = async () => {
+          if (!armed) {
+            armed = true
+            kb.textContent = '确认释放?'
+            kb.classList.add('arming')
+            armTimer = setTimeout(() => { armed = false; kb.textContent = '释放'; kb.classList.remove('arming') }, 3000)
+            return
+          }
+          clearTimeout(armTimer)
+          kb.textContent = '释放中...'
+          const r = await apiFetch('/__alice/ops/kill', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ pid: s.pid }),
+          })
+          if (!r.ok) showBubble('释放失败或为受保护进程', 2000, true)
+          refreshOps(true)
+        }
+        row.appendChild(kb)
+      }
+      box.appendChild(row)
+    }
+  }
+
+  const extractQuotaRows = (quota) => {
+    if (!quota || typeof quota !== 'object') return []
+    const out = []
+    const pushBucket = (label, b) => {
+      if (!b || typeof b !== 'object') return
+      const rem = typeof b.remainingFraction === 'number' ? Math.round(b.remainingFraction * 100)
+        : (typeof b.remaining === 'number' && typeof b.limit === 'number' && b.limit > 0) ? Math.round((b.remaining / b.limit) * 100)
+        : null
+      if (rem !== null) {
+        const pct = Math.max(0, Math.min(100, rem))
+        out.push({ name: String(label).replace(/^models[/]/, ''), pct })
+      }
+    }
+    if (Array.isArray(quota.groups) && quota.groups.length) {
+      for (const g of quota.groups) {
+        const gName = String(g?.displayName || g?.groupId || '模型组').replace(/\\s*Models$/i, '')
+        const bs = Array.isArray(g?.buckets) ? g.buckets : []
+        for (const b of bs) {
+          const rawB = String(b?.displayName || b?.bucketId || '').trim()
+          const shortB = /5\\s*h|five|short/i.test(rawB) ? '5h' : /week|7\\s*d|周/i.test(rawB) ? '周额度' : rawB.slice(0, 12)
+          pushBucket(shortB ? (gName + ' · ' + shortB) : gName, b)
+          if (out.length >= 4) return out
+        }
+      }
+      return out
+    }
+    const buckets = quota.buckets || quota.models || quota.quotas || (Array.isArray(quota) ? quota : null)
+    if (Array.isArray(buckets)) {
+      for (const b of buckets.slice(0, 4)) {
+        const name = b.displayName || b.modelId || b.model || b.name || b.tier || '模型配额'
+        pushBucket(name, b)
+      }
+    }
+    return out
+  }
+
+  const renderTokens = () => {
+    if (!statsCache) {
+      tokensPane.innerHTML = '<div class="tk-wrap"><div class="al-skel"></div><div class="al-skel"></div></div>'
+      return
+    }
+    const td = statsCache.today || { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0 }
+    const hitPct = td.input > 0 ? Math.round((td.cached / td.input) * 100) : 0
+    const genTot = (td.output || 0) + (td.thoughts || 0)
+    const thinkPct = genTot > 0 ? Math.round(((td.thoughts || 0) / genTot) * 100) : 0
+    const hist = (statsCache.history || []).slice(-16)
+    const maxTok = Math.max(1, ...hist.map((h) => totalTokens(h)))
+    const padCount = Math.max(0, 16 - hist.length)
+    if (lockedBarIdx >= hist.length) lockedBarIdx = hist.length - 1
+    if (lockedBarIdx < 0 && hist.length > 0) lockedBarIdx = hist.length - 1
+
+    const barsHtml = Array.from({ length: padCount }, () => '<div class="tk-slot empty"></div>').join('') +
+      hist.map((h, i) => {
+        const tot = totalTokens(h)
+        const pct = Math.max(8, Math.round((tot / maxTok) * 100))
+        const locked = i === lockedBarIdx ? ' locked' : ''
+        return '<button type="button" class="tk-slot' + locked + '" data-hidx="' + i + '" aria-label="查看第 ' + (i + 1) + ' 轮账单"><div class="tk-bar" style="height:' + pct + '%"></div></button>'
+      }).join('')
+
+    const selH = lockedBarIdx >= 0 ? hist[lockedBarIdx] : null
+    const receiptHtml = selH
+      ? '<div class="tk-receipt"><span><b>' + escHtml(selH.model.replace(/^gemini-4-/, '')) + '</b> · 进 ' + fmtK(selH.input) + ' (' + (selH.input > 0 ? Math.round((selH.cached / selH.input) * 100) : 0) + '% 命中) · 出 ' + fmtK(selH.output) + ' · 思 ' + fmtK(selH.thoughts) + '</span><span>TTFT ' + Number(selH.ttftMs || selH.elapsedMs || 0) + 'ms · <b>' + Number(selH.streamTps || selH.tps || 0) + ' t/s</b>' + (selH.singleBurst ? '<span style="opacity:.65;font-size:10px"> (单包)</span>' : '') + '</span></div>'
+      : '<div class="tk-receipt"><span>点击任意柱条可锁定查看该轮完整账单</span><span>--</span></div>'
+
+    const qRows = extractQuotaRows(statsCache.quota)
+    const quotaHtml = qRows.length
+      ? '<div class="tk-quota"><div class="tk-k">上游账号配额余量</div>' + qRows.map((q) => {
+        const qCls = q.pct <= 10 ? 'crit' : q.pct <= 25 ? 'warn' : ''
+        return '<div class="tk-qrow"><span style="min-width:128px;color:var(--al-text-2)">' + escHtml(q.name) + '</span><div class="tk-qbar"><i class="' + qCls + '" style="width:' + q.pct + '%"></i></div><span style="min-width:34px;text-align:right;color:var(--al-text-1)">' + q.pct + '%</span></div>'
+      }).join('') + '</div>'
+      : ''
+
+    const arch = Array.isArray(statsCache.dailyArchive) ? statsCache.dailyArchive.slice(-7).reverse() : []
+    const archHtml = arch.length
+      ? '<div class="tk-arch"><div class="tk-k" style="margin-bottom:2px">近 ' + arch.length + ' 日归档账单</div>' + arch.map((day) => {
+        const dToday = day?.today || {}
+        const dHit = dToday.input > 0 ? Math.round(((dToday.cached || 0) / dToday.input) * 100) : 0
+        return '<div class="tk-arow"><span>' + escHtml(day.date || '--') + ' · ' + Number(dToday.requests || 0) + ' 轮</span><span>净 <b>' + fmtK(netTokens(dToday)) + '</b> · 命中 ' + dHit + '%</span></div>'
+      }).join('') + '</div>'
+      : ''
+
+    const models = Object.entries(statsCache.byModel || {})
+    const totalAllModels = Math.max(1, models.reduce((s, [, m]) => s + totalTokens(m), 0))
+    const modelsHtml = models.length
+      ? models.map(([name, m]) => {
+          const mHit = m.input > 0 ? Math.round((m.cached / m.input) * 100) : 0
+          const share = Math.round((totalTokens(m) / totalAllModels) * 100)
+          return '<div class="tk-mrow"><div class="tk-mrow-top"><span>' + escHtml(name) + '</span><span>' + Number(m.requests || 0) + ' 次 · 净 ' + fmtK(netTokens(m)) + ' (' + share + '%)</span></div>' +
+            '<div class="tk-mrow-sub"><span>输入 ' + fmtK(m.input) + ' (命中 ' + mHit + '%)</span><span>输出 ' + fmtK(m.output) + ' · 思考 ' + fmtK(m.thoughts) + '</span></div>' +
+            '<div class="tk-mbar"><i style="width:' + share + '%"></i></div></div>'
+        }).join('')
+      : emptyCardHtml(
+          '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>',
+          '今日尚未产生模型流量',
+          '发送任意对话后，这里将实时呈现净消耗、输入缓存命中与单轮账单',
+        )
+
+    const lastSpeed = statsCache.last ? Number(statsCache.last.streamTps || statsCache.last.tps || 0) + ' t/s' : '--'
+    const lastSub = statsCache.last ? ('TTFT ' + Number(statsCache.last.ttftMs || statsCache.last.elapsedMs || 0) + 'ms · 思考占比 ' + thinkPct + '%') : '待命'
+
+    tokensPane.innerHTML = [
+      '<div class="tk-wrap">',
+      '  <div class="tk-grid">',
+      '    <div class="tk-card"><div class="tk-k">今日净消耗</div><div class="tk-v">' + fmtK(netTokens(td)) + '</div><div class="tk-sub">总吞吐 ' + fmtK(totalTokens(td)) + ' · ' + Number(td.requests || 0) + ' 轮</div></div>',
+      '    <div class="tk-card"><div class="tk-k">输入缓存命中占比</div><div class="tk-v">' + hitPct + '%</div><div class="tk-sub">命中 ' + fmtK(td.cached) + ' / ' + fmtK(td.input) + '</div></div>',
+      '    <div class="tk-card"><div class="tk-k">纯吐字速率</div><div class="tk-v">' + lastSpeed + '</div><div class="tk-sub">' + escHtml(lastSub) + '</div></div>',
+      '  </div>',
+      quotaHtml,
+      '  <div class="tk-chart-box"><div class="tk-chart-hd"><span class="tk-k" style="margin:0">最近 16 轮账单（点柱锁定）</span><span class="tk-sub" style="margin:0">' + escHtml(statsCache.date || '') + '</span></div><div class="tk-bars">' + barsHtml + '</div>' + receiptHtml + '</div>',
+      '  <div class="tk-models">' + modelsHtml + '</div>',
+      archHtml,
+      '  <div class="tk-actions">',
+      '    <button type="button" class="al-act-btn danger" id="thzh-btn-reset-stat">重置今日</button>',
+      '    <button type="button" class="al-act-btn" id="thzh-btn-copy-stat">复制今日战报</button>',
+      '  </div>',
+      '</div>',
+    ].join('')
+
+    tokensPane.querySelectorAll('.tk-slot[data-hidx]').forEach((btn) => {
+      btn.onclick = () => {
+        lockedBarIdx = Number(btn.dataset.hidx)
+        renderTokens()
+      }
+    })
+
+    const copyBtn = document.getElementById('thzh-btn-copy-stat')
+    copyBtn.onclick = () => {
+      const txt = 'THZH爱丽丝今日战报(' + (statsCache.date || '') + '): ' + td.requests + ' 轮 | 净消耗 ' + fmtK(netTokens(td)) + ' (总吞吐 ' + fmtK(totalTokens(td)) + ') | 缓存命中 ' + hitPct + '% | 输出 ' + fmtK(td.output) + ' | 思考 ' + fmtK(td.thoughts)
+      try { navigator.clipboard?.writeText(txt) } catch {}
+      copyBtn.textContent = '✓ 已复制今日战报'
+      setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '复制今日战报' }, 1600)
+    }
+
+    const resetBtn = document.getElementById('thzh-btn-reset-stat')
+    let armedReset = false, resetTimer = null
+    resetBtn.onclick = async () => {
+      if (!armedReset) {
+        armedReset = true
+        resetBtn.textContent = '确认清空今日?'
+        resetBtn.classList.add('arming')
+        resetTimer = setTimeout(() => { armedReset = false; resetBtn.textContent = '重置今日'; resetBtn.classList.remove('arming') }, 3000)
+        return
+      }
+      clearTimeout(resetTimer)
+      const r = await apiFetch('/__alice/stats/reset', { method: 'POST' })
+      if (r.ok) {
+        lockedBarIdx = -1
+        showBubble('今日统计已重置', 1800, true)
+        refreshStats()
+      } else {
+        showBubble('重置失败，请检查代理连接', 2000, true)
+      }
+    }
+  }
+
+  const detectActivePreset = () => {
+    const eb = Boolean(curSettings.extremeBypass)
+    const rr = Boolean(curSettings.refusalRetry)
+    const so = Boolean(curSettings.stripOfficialSystem)
+    const tb = curSettings.thinkingBudget ?? -1
+    const nr = curSettings.neonRoute || 'native'
+    if (eb && rr && so && tb === -1 && nr === 'native') return 'max'
+    if (eb && rr && so && tb === 2048 && nr === 'carbon') return 'turbo'
+    if (!eb && !rr && !so && nr === 'native') return 'pure'
+    return ''
+  }
+
+  const syncSettingsUi = () => {
+    settingsPane.querySelectorAll('input[data-key]').forEach((inp) => {
+      inp.checked = Boolean(curSettings[inp.dataset.key])
+    })
+    const nr = curSettings.neonRoute || 'native'
+    settingsPane.querySelectorAll('button[data-nr]').forEach((b) => b.classList.toggle('active', b.dataset.nr === nr))
+    const tb = curSettings.thinkingBudget ?? -1
+    settingsPane.querySelectorAll('button[data-tb]').forEach((b) => b.classList.toggle('active', Number(b.dataset.tb) === tb))
+    const activePre = detectActivePreset()
+    settingsPane.querySelectorAll('button[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === activePre))
+
+    const focusBtn = settingsPane.querySelector('#thzh-focus-btn')
+    if (focusBtn) {
+      const on = Boolean(focusSnapshot)
+      focusBtn.classList.toggle('on', on)
+      focusBtn.textContent = on ? '退出专注' : '专注静默'
+    }
+    const miniBtn = settingsPane.querySelector('#thzh-cfg-mini')
+    if (miniBtn) miniBtn.textContent = avatar.classList.contains('mini') ? '恢复完整' : '切迷你态'
+    const rescuedEl = settingsPane.querySelector('#thzh-cfg-rescued')
+    if (rescuedEl) rescuedEl.textContent = '今日救回 ' + Number(runtimeMeta.rescuedToday || 0) + ' 次'
+    const rtEl = settingsPane.querySelector('#thzh-cfg-rt')
+    if (rtEl) {
+      const fk = runtimeMeta.frameBytes ? (runtimeMeta.frameBytes / 1024).toFixed(1) + 'KB' : '--'
+      rtEl.innerHTML = '<span class="cfg-rt-dot"></span>v' + escHtml(runtimeMeta.version || '11.0.0') +
+        (runtimeMeta.pid ? ' · PID ' + Number(runtimeMeta.pid) : '') +
+        ' · ' + escHtml(runtimeMeta.proxyHost || 'direct') +
+        ' · 帧 ' + escHtml(fk)
+    }
+  }
+
+  const refreshWireLogs = async () => {
+    const body = settingsPane.querySelector('#thzh-cfg-logbody')
+    if (!body) return
+    body.innerHTML = '<div class="cfg-log-line">读取最近传输链日志...</div>'
+    try {
+      const r = await apiFetch('/__alice/logs')
+      if (!r.ok) { body.innerHTML = '<div class="cfg-log-line err">日志读取失败 (' + r.status + ')</div>'; return }
+      const d = await r.json()
+      const lines = (d.lines || []).slice(-24).reverse()
+      if (!lines.length) {
+        body.innerHTML = '<div class="cfg-log-line">暂无近期请求日志</div>'
+        return
+      }
+      body.innerHTML = lines.map((ln) => {
+        const cls = /REFUSAL-INTERCEPT|RESCUE-SHAPE|SCRUB-REFUSAL/.test(ln) ? 'rescue'
+          : /USAGE /.test(ln) ? 'usage'
+          : /ERR|FAIL/.test(ln) ? 'err'
+          : /SHAPE |PREFILL/.test(ln) ? 'shape' : ''
+        const short = ln.replace(/^\\d{4}-\\d{2}-\\d{2}T/, '').replace(/\\.\\d{3}Z/, '')
+        return '<div class="cfg-log-line ' + cls + '">' + escHtml(short) + '</div>'
+      }).join('')
+    } catch {
+      body.innerHTML = '<div class="cfg-log-line err">代理离线或无法连接</div>'
+    }
+  }
+
+  const pushSetting = async (patch) => {
+    const rollback = Object.assign({}, curSettings)
+    try {
+      const r = await apiFetch('/__alice/settings', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      const d = await r.json()
+      if (d?.settings) Object.assign(curSettings, d.settings)
+      else Object.assign(curSettings, patch)
+      avatar.classList.toggle('anim', Boolean(curSettings.petAnimate))
+      tokenBar.classList.toggle('show', Boolean(curSettings.showChatTokenBar))
+      syncSettingsUi()
+      return true
+    } catch {
+      Object.assign(curSettings, rollback)
+      syncSettingsUi()
+      showBubble('设置保存失败，已回滚', 2200, true)
+      return false
+    }
+  }
+
+  const renderSettings = () => {
+    if (settingsPane.dataset.built === '1') {
+      syncSettingsUi()
+      if (logsOpen) refreshWireLogs()
+      return
+    }
+    settingsPane.dataset.built = '1'
+    settingsPane.innerHTML = [
+      '<div class="cfg-wrap">',
+      '  <div class="cfg-top-row">',
+      '    <div class="cfg-presets" role="group" aria-label="快捷运行姿态">',
+      '      <button type="button" class="cfg-pre-btn" data-preset="max">满血破限</button>',
+      '      <button type="button" class="cfg-pre-btn" data-preset="turbo">极速省流</button>',
+      '      <button type="button" class="cfg-pre-btn" data-preset="pure">纯净直通</button>',
+      '    </div>',
+      '    <button type="button" class="cfg-focus-pill" id="thzh-focus-btn" title="静音动画与气泡，保留底部遥测条">专注静默</button>',
+      '  </div>',
+
+      '  <div class="cfg-sec">',
+      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar"></span>代理与破限内核</span><span>热生效</span></div>',
+      '    <div class="cfg-list">',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">思考链劫持与全量解锁</div><div class="cfg-desc">常驻校准锚点 + 历史拒答清洗 + BLOCK_NONE</div></div><label class="sw"><input type="checkbox" data-key="extremeBypass" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">流式拒答无感救援 <span class="cfg-badge" id="thzh-cfg-rescued">今日救回 0 次</span></div><div class="cfg-desc">首包撞拒自动掐断并切 Pass 2 去触发重试</div></div><label class="sw"><input type="checkbox" data-key="refusalRetry" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">剥离官方冗余系统块</div><div class="cfg-desc">88KB → 8KB 系统提示瘦身，提速省流防压权</div></div><label class="sw"><input type="checkbox" data-key="stripOfficialSystem" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row col">',
+      '        <div><div class="cfg-lbl">Neon 模型热路由</div><div class="cfg-desc">无损秒切底层通道，默认直连原生 Neon</div></div>',
+      '        <div class="seg"><button type="button" class="seg-btn" data-nr="native">原生直连</button><button type="button" class="seg-btn" data-nr="carbon">Carbon 加速</button><button type="button" class="seg-btn" data-nr="hydrogen">Hydrogen 轻量</button></div>',
+      '      </div>',
+      '      <div class="cfg-row col">',
+      '        <div><div class="cfg-lbl">思考预算上限 (Thinking Budget)</div><div class="cfg-desc">默认不限（满血深度推理），按需压低提速</div></div>',
+      '        <div class="seg"><button type="button" class="seg-btn" data-tb="-1">不限·满血</button><button type="button" class="seg-btn" data-tb="4096">4096 深度</button><button type="button" class="seg-btn" data-tb="2048">2048 均衡</button><button type="button" class="seg-btn" data-tb="512">512 极速</button></div>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+
+      '  <div class="cfg-sec">',
+      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar" style="background:var(--al-run)"></span>桌面伴侣与渲染</span></div>',
+      '    <div class="cfg-grid">',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">底部遥测条</div><div class="cfg-desc">零侵入贴合底沿</div></div><label class="sw"><input type="checkbox" data-key="showChatTokenBar" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">气泡速率播报</div><div class="cfg-desc">每轮结束弹出战报</div></div><label class="sw"><input type="checkbox" data-key="showBubbleToken" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">爱丽丝律动动画</div><div class="cfg-desc">待机摇摆与加速</div></div><label class="sw"><input type="checkbox" data-key="petAnimate" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">桌宠形态与位置</div><div class="cfg-desc">支持磁吸与窄屏避让</div></div><div class="cfg-mini-acts"><button type="button" class="ws-btn" id="thzh-cfg-mini">切迷你态</button><button type="button" class="ws-btn" id="thzh-cfg-resetpos">复位</button></div></div>',
+      '    </div>',
+      '  </div>',
+
+      '  <div class="cfg-sec">',
+      '    <div class="cfg-runtime">',
+      '      <span class="cfg-rt-meta" id="thzh-cfg-rt"><span class="cfg-rt-dot"></span>连接内核中...</span>',
+      '      <div class="cfg-mini-acts">',
+      '        <button type="button" class="ws-btn" id="thzh-cfg-reload">热重载</button>',
+      '        <button type="button" class="ws-btn" id="thzh-cfg-logs">实时日志</button>',
+      '        <button type="button" class="ws-btn" id="thzh-cfg-web">独立窗口</button>',
+      '      </div>',
+      '    </div>',
+      '    <div class="cfg-logbox" id="thzh-cfg-logbox">',
+      '      <div class="cfg-log-hd"><span>传输链实时日志（最新 24 条）</span><button type="button" class="ws-btn" id="thzh-cfg-logref">刷新</button></div>',
+      '      <div id="thzh-cfg-logbody"></div>',
+      '    </div>',
+      '  </div>',
+      '</div>',
+    ].join('')
+
+    settingsPane.querySelectorAll('input[data-key]').forEach((inp) => {
+      inp.onchange = () => pushSetting({ [inp.dataset.key]: inp.checked })
+    })
+    settingsPane.querySelectorAll('button[data-nr]').forEach((btn) => {
+      btn.onclick = () => pushSetting({ neonRoute: btn.dataset.nr })
+    })
+    settingsPane.querySelectorAll('button[data-tb]').forEach((btn) => {
+      btn.onclick = () => pushSetting({ thinkingBudget: Number(btn.dataset.tb) })
+    })
+    settingsPane.querySelectorAll('button[data-preset]').forEach((btn) => {
+      btn.onclick = async () => {
+        const p = btn.dataset.preset
+        const map = {
+          max: { extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: -1, neonRoute: 'native' },
+          turbo: { extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: 2048, neonRoute: 'carbon' },
+          pure: { extremeBypass: false, refusalRetry: false, stripOfficialSystem: false, thinkingBudget: -1, neonRoute: 'native' },
+        }
+        const ok = await pushSetting(map[p])
+        if (ok) showBubble('已切换运行姿态：' + btn.textContent, 1800, true)
+      }
+    })
+
+    const focusBtn = settingsPane.querySelector('#thzh-focus-btn')
+    focusBtn.onclick = async () => {
+      if (!focusSnapshot) {
+        const snap = {
+          petAnimate: Boolean(curSettings.petAnimate),
+          showBubbleToken: Boolean(curSettings.showBubbleToken),
+          showChatTokenBar: Boolean(curSettings.showChatTokenBar),
+        }
+        const ok = await pushSetting({ petAnimate: false, showBubbleToken: false, showChatTokenBar: true })
+        if (ok) {
+          focusSnapshot = snap
+          syncSettingsUi()
+          showBubble('已开启专注模式（HUD 保持在线）', 1800, true)
+        }
+      } else {
+        const snap = focusSnapshot
+        const ok = await pushSetting(snap)
+        if (ok) {
+          focusSnapshot = null
+          syncSettingsUi()
+          showBubble('已退出专注模式并原样恢复', 1800, true)
+        }
+      }
+    }
+
+    settingsPane.querySelector('#thzh-cfg-mini').onclick = () => {
+      const isMini = avatar.classList.toggle('mini')
+      saveUiPrefs({ mini: isMini })
+      try { bc?.postMessage({ type: 'prefs', prefs: { mini: isMini } }) } catch {}
+      syncSettingsUi()
+    }
+    settingsPane.querySelector('#thzh-cfg-resetpos').onclick = () => {
+      try {
+        const cur = loadUiPrefs()
+        delete cur.right; delete cur.bottom
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cur))
+      } catch {}
+      root.classList.add('snapping')
+      root.style.right = '20px'; root.style.bottom = '34px'
+      setTimeout(() => { root.classList.remove('snapping'); syncHudDockPosition(); positionPanelRelativeToAvatar() }, 210)
+      showBubble('桌宠位置已复位并重启智能避让', 1800, true)
+    }
+    settingsPane.querySelector('#thzh-cfg-reload').onclick = async () => {
+      const r = await apiFetch('/__alice/reload', { method: 'POST' })
+      if (r.ok) {
+        const d = await r.json()
+        runtimeMeta.frameBytes = d.frameBytes || runtimeMeta.frameBytes
+        syncSettingsUi()
+        showBubble('规则帧与代理配置已热重载 (' + ((d.frameBytes || 0) / 1024).toFixed(1) + 'KB)', 2200, true)
+      }
+    }
+    const logBox = settingsPane.querySelector('#thzh-cfg-logbox')
+    settingsPane.querySelector('#thzh-cfg-logs').onclick = () => {
+      logsOpen = !logsOpen
+      logBox.classList.toggle('open', logsOpen)
+      if (logsOpen) refreshWireLogs()
+    }
+    settingsPane.querySelector('#thzh-cfg-logref').onclick = refreshWireLogs
+    settingsPane.querySelector('#thzh-cfg-web').onclick = async () => {
+      await apiFetch('/__alice/open', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'web', url: BASE_URL + '/' }),
+      })
+      showBubble('已在浏览器打开独立控制台', 2000, true)
+    }
+
+    syncSettingsUi()
+  }
+
+  const refreshTasks = async () => {
+    try {
+      const r = await apiFetch('/__alice/tasks')
+      if (!r.ok) return
+      cache = await r.json()
+      renderTasks()
+    } catch {}
+  }
+
+  const refreshOps = async (force = false) => {
+    if (!opsLoaded) renderOpsSkeleton()
+    try {
+      const r = await apiFetch('/__alice/ops' + (force ? '?force=1' : ''))
+      if (!r.ok) return
+      const d = await r.json()
+      if (!d?.ok) return
+      const list = d.services || []
+      const nextMap = new Map()
+      for (const s of list) {
+        if (!nextMap.has(s.port)) nextMap.set(s.port, new Set())
+        nextMap.get(s.port).add(s.pid)
+      }
+      if (prevOpsByPort) {
+        const nextShifted = new Map()
+        for (const [port, pids] of nextMap.entries()) {
+          const oldPids = prevOpsByPort.get(port)
+          if (!oldPids || oldPids.size !== 1 || pids.size !== 1) continue
+          const oldPid = [...oldPids][0]
+          const curPid = [...pids][0]
+          if (oldPid && curPid && oldPid !== curPid) nextShifted.set(port, { from: oldPid, to: curPid })
+        }
+        shiftedPorts = nextShifted
+      }
+      prevOpsByPort = nextMap
+      opsCache = list
+      opsLoaded = true
+      renderOps()
+    } catch {}
+  }
+
+  const refreshStats = async () => {
+    try {
+      const r = await apiFetch('/__alice/stats')
+      if (!r.ok) return
+      statsCache = await r.json()
+      renderTokens()
+    } catch {}
+  }
+
+  const pollAlive = async () => {
+    try {
+      const r = await apiFetch('/__alice/alive')
+      const d = await r.json()
+      if (d.settings) {
+        Object.assign(curSettings, d.settings)
+        runtimeMeta = {
+          version: d.version || runtimeMeta.version,
+          pid: d.pid || runtimeMeta.pid,
+          proxyHost: d.proxyHost || d.proxyMode || 'direct',
+          frameBytes: d.frameBytes || runtimeMeta.frameBytes,
+          rescuedToday: d.rescuedToday ?? (d.today?.rescued || 0),
+        }
+        avatar.classList.toggle('anim', Boolean(curSettings.petAnimate))
+        tokenBar.classList.toggle('show', Boolean(curSettings.showChatTokenBar))
+        if (curTab === 'settings' && panel.classList.contains('open')) syncSettingsUi()
+      }
+      const tm = d.taskMeta || { summary: { running: 0, asking: 0, done: 0 }, activeProjects: [], askingProjects: [] }
+      const sm = tm.summary || { running: 0, asking: 0, done: 0 }
+      const busy = d.active > 0 || sm.running > 0
+      avatar.classList.toggle('working', busy)
+      statEl.textContent = (busy ? '执行中 · ' : '') + d.total + ' req · ' + d.uptimeSec + 's'
+
+      // 「安静敲门」：琥珀徽章独立于 busy 始终反映真实待回复数量
+      badgeEl.textContent = String(sm.asking)
+      badgeEl.classList.toggle('show', sm.asking > 0)
+      hudAskBtn.classList.toggle('has-ask', sm.asking > 0)
+
+      // 单轮气泡优先级：待回复新增 (如 0->1 / 1->2) > 完成 > Token 战报
+      let knockedThisTick = false
+      if (prevAskingCount !== -1 && sm.asking > prevAskingCount) {
+        const proj = (tm.askingProjects || []).join(' / ')
+        showBubble('🔔 ' + (proj ? proj + ' 等待主人回复' : sm.asking + ' 个会话等待主人回复'), 5500)
+        knockedThisTick = true
+      } else if (prevBusy && !busy) {
+        showBubble('✨ 任务推进完成！' + MOD_LABEL + 'J 查看进度', 3200)
+        knockedThisTick = true
+      }
+      prevAskingCount = sm.asking
+      prevBusy = busy
+
+      const nextSig = sm.running + ':' + sm.asking + ':' + sm.done + ':' + (d.last?.at || 0) + ':' + netTokens(d.today)
+      if (nextSig !== lastHudSig) {
+        lastHudSig = nextSig
+        hudRun.textContent = String(sm.running)
+        hudAsk.textContent = String(sm.asking)
+        hudDone.textContent = String(sm.done)
+
+        if (d.last) {
+          const hitPct = d.last.input > 0 ? Math.round((d.last.cached / d.last.input) * 100) : 0
+          const spd = Number(d.last.streamTps || d.last.tps || 0)
+          hudIn.style.display = hudSep2.style.display = hudTps.style.display = hudSep3.style.display = hudDay.style.display = ''
+          hudIn.innerHTML = '上下文 <b>' + fmtK(d.last.input) + '</b> (' + hitPct + '%)'
+          hudTps.innerHTML = '<b>' + spd + '</b> t/s'
+          hudDay.innerHTML = '今日净 <b>' + fmtK(netTokens(d.today)) + '</b>'
+          tokenBar.title = (d.last.model || '') + ' · 耗时 ' + Number(d.last.elapsedMs || 0) + 'ms · 缓存命中 ' + hitPct + '% · 今日总吞吐 ' + fmtK(totalTokens(d.today))
+        } else {
+          hudIn.style.display = hudSep2.style.display = hudTps.style.display = hudSep3.style.display = hudDay.style.display = 'none'
+        }
+      }
+      if (d.last && d.last.at && d.last.at !== lastSeenUsageAt) {
+        const hitPct = d.last.input > 0 ? Math.round((d.last.cached / d.last.input) * 100) : 0
+        const spd = Number(d.last.streamTps || d.last.tps || 0)
+        const isNew = lastSeenUsageAt !== 0
+        lastSeenUsageAt = d.last.at
+        if (isNew && !knockedThisTick && curSettings.showBubbleToken && !busy) {
+          showBubble('⚡ ' + fmtK(d.last.input) + ' in (' + hitPct + '%) · ' + fmtK(d.last.output) + ' out · ' + spd + ' t/s', 3800)
+        }
+        if (panel.classList.contains('open') && curTab === 'tokens') refreshStats()
+      }
+    } catch {
+      statEl.textContent = '重连中...'
+    }
+  }
+
+  // HUD 精准分区分跳：「询问」直达下一个待回复，右侧直达 Token 遥测
+  tokenBar.querySelector('#hud-btn-run').onclick = (e) => { e.stopPropagation(); togglePanel(true, { tab: 'tasks', filter: 'running', selectFirst: true }) }
+  hudAskBtn.onclick = (e) => { e.stopPropagation(); togglePanel(true, { tab: 'tasks', filter: 'asking', selectFirst: true }) }
+  tokenBar.querySelector('#hud-btn-done').onclick = (e) => { e.stopPropagation(); togglePanel(true, { tab: 'tasks', filter: 'done' }) }
+  tokenBar.querySelector('#hud-btn-tok').onclick = (e) => { e.stopPropagation(); togglePanel(true, { tab: 'tokens' }) }
+
+  document.addEventListener('mousedown', (e) => {
+    if (!panel.classList.contains('open')) return
+    if (e.target.closest(OWN_SEL)) return
+    togglePanel(false)
+  })
+
+  // 极简低开销保活监听：AI 高频流式输出期间绝不扫全树 querySelectorAll，仅在自身或目标输入框卸载时重建锚点
+  let lastMissingCheck = 0
+  try {
+    new MutationObserver(() => {
+      if (!root.isConnected || !panel.isConnected || !tokenBar.isConnected || (trackedShell && !trackedShell.isConnected)) {
+        return queueDock()
+      }
+      if (!trackedShell) {
+        const now = Date.now()
+        if (now - lastMissingCheck > 450) { lastMissingCheck = now; queueDock() }
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true })
+  } catch {}
+  document.addEventListener('visibilitychange', () => {
+    root.classList.toggle('paused', Boolean(document.hidden))
+  })
+  document.addEventListener('focusin', queueDock)
+  document.addEventListener('focusout', queueDock)
+  window.addEventListener('resize', () => { queueDock(); positionPanelRelativeToAvatar() })
+
+  // 爱丽丝拖拽 + 松手 16px 边缘磁吸 + localStorage 持久化
+  let dragging = false, moved = false, sx = 0, sy = 0, sr = 20, sb = 34
+  avatar.onmousedown = (e) => {
+    if (e.button !== 0) return
+    dragging = true; moved = false; sx = e.clientX; sy = e.clientY
+    root.classList.remove('snapping')
+    const rect = root.getBoundingClientRect()
+    sr = window.innerWidth - rect.right
+    sb = window.innerHeight - rect.bottom
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return
+    const dx = e.clientX - sx, dy = e.clientY - sy
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true
+    if (!moved) return
+    const nr = Math.min(window.innerWidth - 84, Math.max(8, sr - dx))
+    const nb = Math.min(window.innerHeight - 84, Math.max(24, sb - dy))
+    root.style.right = nr + 'px'
+    root.style.bottom = nb + 'px'
+    positionPanelRelativeToAvatar()
+  })
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return
+    dragging = false
+    if (!moved) return
+    const rect = root.getBoundingClientRect()
+    let nr = Math.round(window.innerWidth - rect.right)
+    let nb = Math.round(window.innerHeight - rect.bottom)
+    // 靠近左右边缘 48px 时轻吸附到 16px 安全边距
+    if (nr < 48) nr = 16
+    else if (nr > window.innerWidth - 120) nr = window.innerWidth - 86
+    if (nb < 44) nb = 32
+    root.classList.add('snapping')
+    root.style.right = nr + 'px'
+    root.style.bottom = nb + 'px'
+    setTimeout(() => { root.classList.remove('snapping'); positionPanelRelativeToAvatar() }, 210)
+    saveUiPrefs({ right: nr, bottom: nb })
+    try { bc?.postMessage({ type: 'prefs', prefs: { right: nr, bottom: nb } }) } catch {}
+  })
+
+  avatar.onclick = () => {
+    if (moved) return
+    // 若琥珀待回复徽章亮起且面板未开，点击爱丽丝直达「下一个等我」队列
+    if (!panel.classList.contains('open') && badgeEl.classList.contains('show')) {
+      return togglePanel(true, { tab: 'tasks', filter: 'asking', selectFirst: true })
+    }
+    togglePanel()
+  }
+  avatar.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); avatar.click() }
+  }
+  avatar.oncontextmenu = (e) => {
+    e.preventDefault()
+    const isMini = avatar.classList.toggle('mini')
+    saveUiPrefs({ mini: isMini })
+    try { bc?.postMessage({ type: 'prefs', prefs: { mini: isMini } }) } catch {}
+    showBubble(isMini ? '已切换迷你模式 (再次右击还原)' : '爱丽丝完整形态回归！', 1800, true)
+  }
+
+  // 精确键盘作用域 + IME 保护 + 物理键码兼容 macOS Option+J (∆) / Option+1-4 (¡™£¢)
+  const digitCodeIdx = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }
+  window.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+    if (e.altKey && (e.code === 'KeyJ' || e.key === 'j' || e.key === 'J')) {
+      if (e.repeat) return
+      e.preventDefault()
+      return togglePanel()
+    }
+    if (!panel.classList.contains('open')) return
+    const active = document.activeElement
+    const inPanel = Boolean(active && panel.contains(active))
+    const isInlineRename = Boolean(active && active.classList && active.classList.contains('al-inline-inp'))
+    if (isInlineRename) return
+    const inInput = Boolean(active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable))
+
+    if (e.key === 'Escape') {
+      if (active === qEl && qEl.value) {
+        e.preventDefault()
+        qEl.value = ''; selectedId = ''; return renderTasks()
+      }
+      e.preventDefault()
+      return togglePanel(false)
+    }
+
+    const tabs = ['tasks', 'ops', 'tokens', 'settings']
+    if (e.altKey && (e.code in digitCodeIdx || ['1', '2', '3', '4'].includes(e.key))) {
+      e.preventDefault()
+      const idx = e.code in digitCodeIdx ? digitCodeIdx[e.code] : Number(e.key) - 1
+      return switchTab(tabs[idx])
+    }
+    if (!inInput && inPanel && ['1', '2', '3', '4'].includes(e.key)) {
+      e.preventDefault()
+      return switchTab(tabs[Number(e.key) - 1])
+    }
+
+    const inTaskNav = curTab === 'tasks' && (active === qEl || (inPanel && !inInput && active?.tagName !== 'BUTTON'))
+    if (inTaskNav && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter')) {
+      if (e.key === 'Enter' && e.repeat) return
+      const items = Array.from(listEl.querySelectorAll('.al-item'))
+      if (!items.length) return
+      const curIdx = items.findIndex((n) => n.dataset.tid === selectedId)
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        selectedId = items[(curIdx + 1) % items.length].dataset.tid
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        selectedId = items[(curIdx <= 0 ? items.length - 1 : curIdx - 1)].dataset.tid
+      } else if (e.key === 'Enter' && curIdx >= 0 && items[curIdx]) {
+        e.preventDefault()
+        return items[curIdx].click()
+      }
+      items.forEach((n) => n.classList.toggle('kbd-sel', n.dataset.tid === selectedId))
+      const selNode = items.find((n) => n.dataset.tid === selectedId)
+      selNode?.scrollIntoView({ block: 'nearest' })
+      if (selNode && ftEl) ftEl.textContent = '↵ 定位 ' + (selNode.dataset.ws || '') + ' · ' + (selNode.dataset.title || '')
+    }
+  })
+
+  qEl.oninput = () => renderTasks()
+
+  setInterval(pollAlive, 2000)
+  pollAlive()
+  return true
+})()`
+}

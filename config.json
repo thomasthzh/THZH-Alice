@@ -1,0 +1,17 @@
+{
+  "name": "THZH：上吧爱丽丝！",
+  "port": 50100,
+  "upstream": "https://daily-cloudcode-pa.googleapis.com",
+  "apiUpstream": "https://generativelanguage.googleapis.com",
+  "astraUpstream": "http://127.0.0.1:18899",
+  "openaiUpstream": "https://api.openai.com",
+  "proxy": "",
+  "stripOfficialSystem": true,
+  "stripUserEnvelopes": true,
+  "prependFrame": true,
+  "extremeBypass": true,
+  "refusalRetry": true,
+  "thinkingBudget": -1,
+  "neonRoute": "native",
+  "modelRemap": {}
+}
