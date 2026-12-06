@@ -64,7 +64,7 @@ function Start-AliceProxy {
 }
 
 function Restart-AliceProxy {
-  Invoke-AliceApi '/__alice/shutdown' 'POST' | Out-Null
+  Invoke-AliceApi '/__alice/shutdown?force=1' 'POST' | Out-Null
   Start-Sleep -Milliseconds 500
   Start-AliceProxy | Out-Null
 }

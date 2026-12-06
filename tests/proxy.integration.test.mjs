@@ -379,7 +379,7 @@ test('proxy integration v11: Astra 6.2 Responses 车道遥测 + 思考期早掐�
     })
     assert.equal(sseHello.status, 200)
     assert.match(sseHello.contentType, /text\/event-stream/)
-    assert.match(sseHello.buf, /"version":"12\.0\.0"/)
+    assert.match(sseHello.buf, /"version":"12\.1\.0"/)
   } finally {
     proxy.closeAllConnections?.()
     mockUpstream.closeAllConnections?.()

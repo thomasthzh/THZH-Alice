@@ -4,7 +4,7 @@ import { Script } from 'node:vm'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { computeTelemetryAnalytics, isHardRefusalText, isThoughtRefusalText, reframeRefusedText, shapeBody, shapeOpenAIBody } from '../src/proxy.mjs'
+import { compareSemver, computeTelemetryAnalytics, isHardRefusalText, isThoughtRefusalText, reframeRefusedText, shapeBody, shapeOpenAIBody } from '../src/proxy.mjs'
 import { buildPetRendererScript } from '../src/pet-inject.mjs'
 import { detectServiceStack, isSafeLocalDirectory } from '../src/platform.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from '../src/state-store.mjs'
@@ -232,6 +232,11 @@ test('v12 标杆对标能力: 燃烧率/缓存省费/配额倒计时Pacing + 技
   assert.equal(detectServiceStack('node', 'node astra-rewrite-proxy.mjs', 18899).label, 'Astra 6.2')
   assert.equal(detectServiceStack('python', 'uvicorn main:app --port 8000', 8000).httpOpenable, true)
   assert.equal(detectServiceStack('mihomo', 'mihomo -d config', 7897).label, 'Proxy')
+
+  // 语义版本防自杀守卫
+  assert.equal(compareSemver('12.0.0', '12.0.0'), 0)
+  assert.equal(compareSemver('12.1.0', '12.0.0'), 1)
+  assert.equal(compareSemver('11.0.0', '12.0.0'), -1)
 })
 
 test('state-store: 原子写入、.bak 自动灾备恢复与本地日期键', () => {

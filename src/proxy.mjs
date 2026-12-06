@@ -16,7 +16,22 @@ import {
   scanListeningServices,
 } from './platform.mjs'
 
-export const ALICE_VERSION = '12.0.0'
+import { buildStandaloneConsoleHtml } from './standalone-html.mjs'
+
+export const ALICE_VERSION = '12.1.0'
+
+/** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
+export function compareSemver(a = '0.0.0', b = '0.0.0') {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0
+    const db = pb[i] || 0
+    if (da > db) return 1
+    if (da < db) return -1
+  }
+  return 0
+}
 
 /**
  * 模型参考公开定价（USD / 1M tokens）与上下文窗口上限，用于对标 ccusage / CodexBar / Tokscale
@@ -1298,12 +1313,15 @@ export function startAliceProxy(options = {}) {
       }
     }
 
-    // 独立 Web 控制台（防点击劫持安全头 + 宽屏沉浸布局 + 隐藏桌宠悬浮球 + URL Hash 记忆 Tab）
+    // 独立 Web 控制台（Clash Verge Rev × Stripe × Linear 级侧栏工作区外壳 + 防点击劫持安全头）
     if ((reqUrl === '/' || reqUrl === '/__alice/app') && req.method === 'GET') {
       const { buildPetRendererScript } = await import('./pet-inject.mjs')
       const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-      const renderer = buildPetRendererScript(activePort, ipcToken).replace(/<\/script/gi, '<\\/script')
-      const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><link rel="icon" type="image/svg+xml" href="/__alice/assets/icon.svg"/><title>THZH：上吧爱丽丝！v${ALICE_VERSION} 独立控制台</title><style>html,body{margin:0;padding:0;min-height:100vh;background:radial-gradient(95% 65% at 50% 0%,rgba(191,175,255,.11),transparent 62%),#0b0d13;color:#f3f4f8;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}#thzh-alice-root{display:none!important}#thzh-alice-panel{position:fixed!important;left:50%!important;top:46%!important;right:auto!important;bottom:auto!important;transform:translate(-50%,-50%) scale(1)!important;width:min(760px,calc(100vw - 32px))!important;max-height:min(780px,calc(100vh - 96px))!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important}#thzh-alice-tokenbar{left:50%!important;transform:translateX(-50%)!important;bottom:14px!important;top:auto!important;width:min(760px,calc(100vw - 32px))!important;border-radius:10px!important;display:flex!important}</style></head><body><script>window.__THZH_STANDALONE__=true;${renderer};setTimeout(()=>{const p=document.getElementById('thzh-alice-panel');if(p)p.classList.add('open');const h=(location.hash||'').replace('#','');const target=['tasks','ops','tokens','settings'].includes(h)?h:'settings';document.querySelector('#thzh-alice-panel .al-tab[data-tab="'+target+'"]')?.click();},80);<\/script></body></html>`
+      const html = buildStandaloneConsoleHtml({
+        version: ALICE_VERSION,
+        port: activePort,
+        rendererScript: buildPetRendererScript(activePort, ipcToken),
+      })
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -1394,8 +1412,13 @@ export function startAliceProxy(options = {}) {
       return
     }
 
-    if (reqUrl === '/__alice/shutdown' && req.method === 'POST') {
-      say('SHUTDOWN requested via IPC')
+    if ((reqUrl === '/__alice/shutdown' || reqUrl.startsWith('/__alice/shutdown?')) && req.method === 'POST') {
+      const force = reqUrl.includes('force=1')
+      if (!force && activeStreams > 0) {
+        say(`SHUTDOWN deferred (activeStreams=${activeStreams})`)
+        return sendJson(req, res, 409, { ok: false, error: 'active-streams', active: activeStreams })
+      }
+      say(`SHUTDOWN requested via IPC${force ? ' (force)' : ''}`)
       flushStats()
       sendJson(req, res, 200, { ok: true, pid: process.pid })
       setTimeout(() => {
@@ -1688,9 +1711,21 @@ export function startAliceProxy(options = {}) {
   server.on('error', async (err) => {
     if (err?.code === 'EADDRINUSE' && allowSelfReplace && !retriedAddrInUse && listenPort > 0) {
       retriedAddrInUse = true
+      const forceReplace = Boolean(options.forceReplace) || process.argv.includes('--replace') || process.env.ALICE_FORCE_REPLACE === '1'
       const existing = await probeAlive(listenPort)
       if (existing?.ok && existing.pid && existing.pid !== process.pid) {
-        say(`EADDRINUSE detected existing alice v${existing.version || 'old'} pid=${existing.pid}, requesting handoff`)
+        const cmp = compareSemver(existing.version || '0.0.0', ALICE_VERSION)
+        // 核心防自杀铁闸：同版本或更高版本已在运行时，绝不杀老进程（防止宿主心跳反复触发重启断连！）
+        if (!forceReplace && cmp >= 0) {
+          say(`EADDRINUSE existing v${existing.version} pid=${existing.pid} already >= v${ALICE_VERSION}, keeping live proxy`)
+          process.exit(0)
+        }
+        // 即使要升级旧版，若当前存在活跃流式会话也绝不中途掐断，等空闲周期再平滑升级
+        if (!forceReplace && Number(existing.active || 0) > 0) {
+          say(`EADDRINUSE existing v${existing.version} pid=${existing.pid} busy (active=${existing.active}), deferring upgrade`)
+          process.exit(0)
+        }
+        say(`EADDRINUSE upgrading existing alice v${existing.version || 'old'} pid=${existing.pid} -> v${ALICE_VERSION}`)
         const ok = await requestGracefulShutdown(listenPort, ipcToken)
         if (ok) {
           setTimeout(() => server.listen(listenPort, '127.0.0.1'), 450)

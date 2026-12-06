@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { buildPetRendererScript } from '../src/pet-inject.mjs'
 import { computeTelemetryAnalytics } from '../src/proxy.mjs'
+import { buildStandaloneConsoleHtml } from '../src/standalone-html.mjs'
 
 const require = createRequire(import.meta.url)
 // 复用本机已安装的 playwright-core，零额外依赖
@@ -243,6 +244,11 @@ const server = createServer((req, res) => {
   if (req.url === '/dark') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('dark', 760)) }
   if (req.url === '/light') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('light', 360)) }
   if (req.url === '/light-wide') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('light', 760)) }
+  if (req.url === '/standalone') {
+    const html = buildStandaloneConsoleHtml({ version: '12.1.0', port, rendererScript: buildPetRendererScript(port, MOCK_TOKEN) })
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    return res.end(html)
+  }
   res.writeHead(404); res.end()
 })
 
@@ -322,6 +328,16 @@ try {
   await lightWide.click('.al-tab[data-tab="tokens"]')
   await lightWide.waitForTimeout(260)
   await lightWide.screenshot({ path: join(OUT_DIR, '07_v12_light_tokens.png') })
+
+  // 7. 独立桌面级控制台（Clash Verge Rev × Stripe × idea.thomasthzh.top ArchiveDesign：深墨态 + 暖纸态）
+  const stand = await browser.newPage({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 })
+  stand.on('pageerror', (e) => pageErrors.push(e.message))
+  await stand.goto(`http://127.0.0.1:${port}/standalone`, { waitUntil: 'domcontentloaded' })
+  await stand.waitForTimeout(550)
+  await stand.screenshot({ path: join(OUT_DIR, '08_v12_standalone_dark.png') })
+  await stand.click('[data-sh-theme="light"]')
+  await stand.waitForTimeout(260)
+  await stand.screenshot({ path: join(OUT_DIR, '09_v12_standalone_paper_light.png') })
 
   console.log('PAGE_ERRORS:', JSON.stringify(pageErrors))
   console.log('SCREENSHOTS_DIR:', OUT_DIR)

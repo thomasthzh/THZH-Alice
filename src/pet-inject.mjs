@@ -23,8 +23,8 @@ export function aliceDataUrl() {
 export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   const inlineImg = opts.inlineImage ? aliceDataUrl() : ''
   return `(() => {
-  if (window.__thzhAlicePetV === 120 && document.getElementById('thzh-alice-root')) return false
-  window.__thzhAlicePetV = 120
+  if (window.__thzhAlicePetV === 121 && document.getElementById('thzh-alice-root')) return false
+  window.__thzhAlicePetV = 121
   const PORT = ${Number(port) || 50100}
   const IPC_TOKEN = ${JSON.stringify(String(ipcToken || ''))}
   const BASE_URL = 'http://127.0.0.1:' + PORT
@@ -89,15 +89,16 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '#thzh-alice-tokenbar.thzh-light .hud-seg-btn:hover{background:rgba(15,23,42,.06);color:#0f172a}',
       '#thzh-alice-tokenbar.thzh-light .hud-seg-btn.has-ask{color:#b45309}',
       '#thzh-alice-root.thzh-light #thzh-alice-bubble{background:rgba(255,255,255,.96);color:#0f172a;border-color:rgba(15,23,42,.14);box-shadow:0 10px 26px rgba(15,23,42,.12)}',
-      '#thzh-alice-panel.thzh-light{--al-bg:rgba(255,255,255,.96);--al-surface:rgba(15,23,42,.032);--al-surface-hi:rgba(15,23,42,.06);--al-border:rgba(15,23,42,.10);--al-border-hi:rgba(15,23,42,.18);--al-text-1:#141824;--al-text-2:#475569;--al-text-3:#64748b;--al-accent:#6d28d9;--al-accent-soft:rgba(109,40,217,.10);--al-wait:#b45309;--al-done:#059669;--al-run:#0284c7;box-shadow:0 0 0 1px rgba(15,23,42,.08),0 22px 54px -12px rgba(15,23,42,.22)}',
-      '#thzh-alice-panel.thzh-light .al-tabs,#thzh-alice-panel.thzh-light .cfg-presets,#thzh-alice-panel.thzh-light .seg{background:rgba(15,23,42,.05)}',
-      '#thzh-alice-panel.thzh-light .al-tab.active,#thzh-alice-panel.thzh-light .seg-btn.active{background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.12)}',
-      '#thzh-alice-panel.thzh-light .al-ft,#thzh-alice-panel.thzh-light .cfg-runtime,#thzh-alice-panel.thzh-light .tk-receipt{background:rgba(15,23,42,.04)}',
-      '#thzh-alice-panel.thzh-light .tk-qbar,#thzh-alice-panel.thzh-light .tk-mbar{background:rgba(15,23,42,.08)}',
-      '#thzh-alice-panel.thzh-light .al-ctx-track,#thzh-alice-panel.thzh-light .tk-hm-cell{background:rgba(15,23,42,.07)}',
-      '#thzh-alice-panel.thzh-light .ops-cmd{background:rgba(15,23,42,.045);color:#334155}',
-      '#thzh-alice-panel.thzh-light .al-approval{background:rgba(245,158,11,.10);border-color:rgba(217,119,6,.28);color:#92400e}',
-      '#thzh-alice-panel.thzh-light .al-cmd-row.sel{background:rgba(109,40,217,.10)}',
+      '#thzh-alice-panel.thzh-light{--al-bg:#fdfcfa;--al-surface:#f7f5f0;--al-surface-hi:#ebe8df;--al-border:#dedad0;--al-border-hi:#cbc6b9;--al-text-1:#1b1a16;--al-text-2:#4c493f;--al-text-3:#757164;--al-accent:#9e2a22;--al-accent-soft:rgba(158,42,34,.09);--al-wait:#b45309;--al-done:#2f6f4e;--al-run:#244263;--al-danger:#b91c1c;box-shadow:0 0 0 1px rgba(27,26,22,.08),0 22px 54px -12px rgba(27,26,22,.16)}',
+      '#thzh-alice-panel.thzh-light .al-tabs,#thzh-alice-panel.thzh-light .cfg-presets,#thzh-alice-panel.thzh-light .seg{background:#ebe8df}',
+      '#thzh-alice-panel.thzh-light .al-tab.active,#thzh-alice-panel.thzh-light .seg-btn.active,#thzh-alice-panel.thzh-light .cfg-pre-btn.active{background:#fdfcfa;color:#1b1a16;box-shadow:0 1px 2px rgba(27,26,22,.10)}',
+      '#thzh-alice-panel.thzh-light .al-ft,#thzh-alice-panel.thzh-light .cfg-runtime,#thzh-alice-panel.thzh-light .tk-receipt{background:#f1efe9}',
+      '#thzh-alice-panel.thzh-light .tk-qbar,#thzh-alice-panel.thzh-light .tk-mbar{background:rgba(27,26,22,.09)}',
+      '#thzh-alice-panel.thzh-light .al-ctx-track,#thzh-alice-panel.thzh-light .tk-hm-cell{background:rgba(27,26,22,.08)}',
+      '#thzh-alice-panel.thzh-light .ops-cmd{background:#f1efe9;color:#3c3a31}',
+      '#thzh-alice-panel.thzh-light .al-approval{background:rgba(180,83,9,.09);border-color:rgba(180,83,9,.28);color:#92400e}',
+      '#thzh-alice-panel.thzh-light .al-cmd-row.sel{background:rgba(158,42,34,.09);border-color:rgba(158,42,34,.35)}',
+      '#thzh-alice-panel.thzh-light .tk-ledger-row:hover,#thzh-alice-panel.thzh-light .tk-ledger-row.sel{background:rgba(158,42,34,.06)}',
       '#thzh-alice-tokenbar .hud-ctx-line{position:absolute;left:0;bottom:0;height:2px;width:0;background:linear-gradient(90deg,#34d399,#38bdf8);transition:width .35s ease,background .35s;pointer-events:none;opacity:.85}',
       '#thzh-alice-tokenbar .hud-ctx-line.warm{background:linear-gradient(90deg,#f59e0b,#fbbf24)}',
       '#thzh-alice-tokenbar .hud-ctx-line.crit{background:linear-gradient(90deg,#f43f5e,#fb7185)}',
@@ -306,6 +307,15 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '#thzh-alice-panel .tk-hm-cell.l4{background:#34d399;box-shadow:0 0 6px rgba(52,211,153,.45)}',
       '#thzh-alice-panel .tk-hm-axis{display:flex;justify-content:space-between;font-size:9px;color:var(--al-text-3);font-variant-numeric:tabular-nums}',
       '#thzh-alice-panel .cfg-sse-tag{font-size:9px;font-weight:700;padding:1px 5px;border-radius:999px;background:rgba(52,211,153,.15);color:var(--al-done);border:1px solid rgba(52,211,153,.35);letter-spacing:.03em}',
+      /* Stripe / Resend 级可审计请求流水表 */
+      '#thzh-alice-panel .tk-ledger{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;overflow:hidden}',
+      '#thzh-alice-panel .tk-ledger-hd{display:grid;grid-template-columns:54px 1.2fr 88px 72px 66px;gap:8px;padding:6px 11px;font-size:10px;font-weight:600;color:var(--al-text-3);border-bottom:1px solid var(--al-border);letter-spacing:.02em}',
+      '#thzh-alice-panel .tk-ledger-row{display:grid;grid-template-columns:54px 1.2fr 88px 72px 66px;gap:8px;padding:6px 11px;font-size:11px;color:var(--al-text-2);border-bottom:1px solid rgba(128,128,128,.08);align-items:center;cursor:pointer;font-variant-numeric:tabular-nums;transition:background .1s}',
+      '#thzh-alice-panel .tk-ledger-row:last-child{border-bottom:none}',
+      '#thzh-alice-panel .tk-ledger-row:hover,#thzh-alice-panel .tk-ledger-row.sel{background:var(--al-accent-soft);color:var(--al-text-1)}',
+      '#thzh-alice-panel .tk-lane{font-size:9px;font-weight:600;padding:1px 5px;border-radius:4px;background:rgba(56,189,248,.14);color:var(--al-run);margin-right:5px}',
+      '#thzh-alice-panel .tk-lane.astra{background:rgba(191,175,255,.16);color:var(--al-accent)}',
+      '#thzh-alice-panel .al-ico{width:13px;height:13px;vertical-align:-2px;flex-shrink:0}',
       '#thzh-alice-panel .tk-chart-box{background:var(--al-surface);border:1px solid var(--al-border);border-radius:10px;padding:10px 12px}',
       '#thzh-alice-panel .tk-chart-hd{display:flex;justify-content:space-between;align-items:center}',
       '#thzh-alice-panel .tk-bars{display:grid;grid-template-columns:repeat(16,1fr);align-items:end;gap:4px;height:56px;margin-top:8px}',
@@ -429,10 +439,10 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     '<div class="al-body">',
     '  <div class="al-pane active" data-pane="tasks">',
     '    <div class="al-top-bar">',
-    '      <div class="al-search-wrap"><span class="al-search-ico">⌕</span><input class="al-search" id="thzh-alice-q" placeholder="搜索任务/分支，或输入 / 执行快捷命令..." /></div>',
-    '      <button type="button" class="al-tb-btn" id="thzh-btn-grid" title="切换分组/矩阵卡片视图">⊞</button>',
+    '      <div class="al-search-wrap"><span class="al-search-ico"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><input class="al-search" id="thzh-alice-q" placeholder="搜索任务/分支，或输入 / 执行快捷命令..." /></div>',
+    '      <button type="button" class="al-tb-btn" id="thzh-btn-grid" title="切换分组 / Mission 矩阵视图"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/></svg></button>',
     '      <button type="button" class="al-tb-btn" id="thzh-btn-sub" title="显示或隐藏子代理树">子代理</button>',
-    '      <button type="button" class="al-tb-btn" id="thzh-btn-chime" title="开关待回复清脆提醒音">🔕</button>',
+    '      <button type="button" class="al-tb-btn" id="thzh-btn-chime" title="开关待回复提示音"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>',
     '    </div>',
     '    <div class="al-filters" id="thzh-alice-filters"></div>',
     '    <div id="thzh-approval-slot"></div>',
@@ -491,16 +501,18 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   }
 
   const syncThemeAndCorner = (shellRect = null) => {
-    // 宿主深浅主题自动探测（计算背景相对亮度，浅色模式下自动切换通透珠白玻璃主题）
-    try {
-      const bgStr = getComputedStyle(document.body || document.documentElement).backgroundColor || ''
-      const m = bgStr.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?/)
-      const alpha = m && m[4] !== undefined ? parseFloat(m[4]) : 1
-      const isLight = Boolean(m && alpha > 0.2 && (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) > 145)
-      root.classList.toggle('thzh-light', isLight)
-      panel.classList.toggle('thzh-light', isLight)
-      tokenBar.classList.toggle('thzh-light', isLight)
-    } catch {}
+    // 独立控制台由用户「纸 / 墨 / 自动」开关显式掌管主题；IDE 内自动探测宿主背景亮度
+    if (!window.__THZH_STANDALONE__) {
+      try {
+        const bgStr = getComputedStyle(document.body || document.documentElement).backgroundColor || ''
+        const m = bgStr.match(/rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?/)
+        const alpha = m && m[4] !== undefined ? parseFloat(m[4]) : 1
+        const isLight = Boolean(m && alpha > 0.2 && (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) > 145)
+        root.classList.toggle('thzh-light', isLight)
+        panel.classList.toggle('thzh-light', isLight)
+        tokenBar.classList.toggle('thzh-light', isLight)
+      } catch {}
+    }
 
     // 窄屏/输入框靠近右下角自动避让：宽度 < 560px 时收进右上角 34px 徽章位，绝不遮挡消息正文与发送键
     try {
@@ -708,6 +720,8 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     }
   }
 
+  const SVG_BELL_ON = '<svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>'
+  const SVG_BELL_OFF = '<svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
   const applyUiPrefs = (prefs) => {
     if (typeof prefs.right === 'number') root.style.right = Math.min(window.innerWidth - 84, Math.max(12, prefs.right)) + 'px'
     if (typeof prefs.bottom === 'number') root.style.bottom = Math.min(window.innerHeight - 84, Math.max(28, prefs.bottom)) + 'px'
@@ -719,7 +733,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     gridBtn?.classList.toggle('active', gridMode)
     subBtn?.classList.toggle('active', showSubagents)
     chimeBtn?.classList.toggle('active', chimeEnabled)
-    if (chimeBtn) chimeBtn.textContent = chimeEnabled ? '🔔' : '🔕'
+    if (chimeBtn) chimeBtn.innerHTML = chimeEnabled ? SVG_BELL_ON : SVG_BELL_OFF
     positionPanelRelativeToAvatar()
   }
   applyUiPrefs(loadUiPrefs())
@@ -761,7 +775,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   chimeBtn.onclick = () => {
     chimeEnabled = !chimeEnabled
     chimeBtn.classList.toggle('active', chimeEnabled)
-    chimeBtn.textContent = chimeEnabled ? '🔔' : '🔕'
+    chimeBtn.innerHTML = chimeEnabled ? SVG_BELL_ON : SVG_BELL_OFF
     saveUiPrefs({ chimeEnabled })
     if (chimeEnabled) { playChime(); showBubble('已开启待回复清脆提醒音', 1800, true) }
     else showBubble('已静音提醒音', 1500, true)
@@ -1101,7 +1115,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     // 待回复审批直通条（对标 AgentMonitor Approval Queue）
     const askingItems = cache.tasks.filter((t) => t.state === 'asking')
     if (askingItems.length > 0 && curStateFilter !== 'asking') {
-      approvalSlot.innerHTML = '<div class="al-approval" id="thzh-approval-jump"><span>🔔 <b>' + askingItems.length + '</b> 个任务等待主人审批/回复：' + escHtml(askingItems[0].workspace + ' · ' + askingItems[0].title.slice(0, 26)) + '</span><span>直达 →</span></div>'
+      approvalSlot.innerHTML = '<div class="al-approval" id="thzh-approval-jump"><span style="display:inline-flex;align-items:center;gap:6px">' + SVG_BELL_ON + '<b>' + askingItems.length + '</b> 个任务等待主人审批/回复：' + escHtml(askingItems[0].workspace + ' · ' + askingItems[0].title.slice(0, 26)) + '</span><span>直达 →</span></div>'
       const jmp = document.getElementById('thzh-approval-jump')
       if (jmp) jmp.onclick = () => { curStateFilter = 'asking'; renderTasks(); selectFirstTask() }
     } else {
@@ -1467,11 +1481,34 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     const lastSpeed = statsCache.last ? Number(statsCache.last.streamTps || statsCache.last.tps || 0) + ' t/s' : '--'
     const lastSub = statsCache.last ? ('TTFT ' + Number(statsCache.last.ttftMs || statsCache.last.elapsedMs || 0) + 'ms · 思考 ' + thinkPct + '%') : '待命'
     const burnSub = an.burnNetTokPerMin > 0
-      ? ('🔥 ' + fmtK(an.burnNetTokPerMin) + '/m · ' + Number(td.requests || 0) + ' 轮')
+      ? ('燃速 ' + fmtK(an.burnNetTokPerMin) + '/m · ' + Number(td.requests || 0) + ' 轮')
       : ('总吞吐 ' + fmtK(totalTokens(td)) + ' · ' + Number(td.requests || 0) + ' 轮')
     const saveSub = (an.savedUsd > 0)
       ? ('<span class="tk-save-tag">省 $' + Number(an.savedUsd).toFixed(2) + '</span> · 约 $' + Number(an.costUsd || 0).toFixed(2))
       : ('命中 ' + fmtK(td.cached) + ' / ' + fmtK(td.input))
+
+    // Stripe / Resend 级最近请求可审计流水表（展示最新 8 条，点行联动锁定柱条）
+    const ledgerSlice = hist.map((h, i) => ({ h, i })).slice(-8).reverse()
+    const fmtClock = (ms) => {
+      if (!ms) return '--:--'
+      const d = new Date(ms)
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0')
+    }
+    const ledgerHtml = ledgerSlice.length
+      ? '<div class="tk-ledger"><div class="tk-ledger-hd"><span>时间</span><span>模型与车道</span><span>输入 (命中)</span><span>输出 / 思</span><span style="text-align:right">速率</span></div>' +
+        ledgerSlice.map(({ h, i }) => {
+          const isAstra = /astra|codex|gpt|claude/i.test(h.model || '')
+          const hHit = h.input > 0 ? Math.round((h.cached / h.input) * 100) : 0
+          const spd = Number(h.streamTps || h.tps || 0)
+          return '<div class="tk-ledger-row' + (i === lockedBarIdx ? ' sel' : '') + '" data-hidx="' + i + '">' +
+            '<span>' + escHtml(fmtClock(h.at)) + '</span>' +
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="tk-lane' + (isAstra ? ' astra' : '') + '">' + (isAstra ? 'Astra' : 'Gemini') + '</span>' + escHtml(String(h.model || '').replace(/^gemini-4-/, '')) + '</span>' +
+            '<span>' + fmtK(h.input) + ' (' + hHit + '%)</span>' +
+            '<span>' + fmtK(h.output) + ' / ' + fmtK(h.thoughts) + '</span>' +
+            '<span style="text-align:right;font-weight:600;color:var(--al-text-1)">' + spd + ' t/s</span>' +
+            '</div>'
+        }).join('') + '</div>'
+      : ''
 
     tokensPane.innerHTML = [
       '<div class="tk-wrap">',
@@ -1484,6 +1521,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       quotaHtml,
       '  <div class="tk-chart-box"><div class="tk-chart-hd"><span class="tk-k" style="margin:0">最近 16 轮账单 & 速率曲线</span><span class="tk-sub" style="margin:0">' + escHtml(statsCache.date || '') + '</span></div>' + buildSparklineSvg(hist) + '<div class="tk-bars">' + barsHtml + '</div>' + receiptHtml + '</div>',
       heatHtml,
+      ledgerHtml,
       '  <div class="tk-models">' + modelsHtml + '</div>',
       archHtml,
       '  <div class="tk-actions">',
@@ -1493,7 +1531,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '</div>',
     ].join('')
 
-    tokensPane.querySelectorAll('.tk-slot[data-hidx]').forEach((btn) => {
+    tokensPane.querySelectorAll('[data-hidx]').forEach((btn) => {
       btn.onclick = () => {
         lockedBarIdx = Number(btn.dataset.hidx)
         renderTokens()
