@@ -91,3 +91,61 @@ test('tasks: 跨平台 Windows + macOS/POSIX 工作区路径规范化', () => {
   assert.equal(mac.name, 'DemoMacApp')
   assert.equal(mac.path, '')
 })
+
+test('tasks v13: 统一聚合 Codex 会话 + 清除死僵尸子代理(>1h) + 过期 asking/ERROR 回收 + 24h 聚焦/归档切换', () => {
+  clearTaskCache()
+  const tmpDir = mkdtempSync(join(tmpdir(), 'thzh-alice-tasks-v13-'))
+  const brainDir = join(tmpDir, 'brain')
+  const convDir = join(tmpDir, 'conv')
+  const codexDir = join(tmpDir, 'codex-sessions', '2026', '12', '06')
+  const stateDir = join(tmpDir, 'state')
+  mkdirSync(brainDir, { recursive: true })
+  mkdirSync(convDir, { recursive: true })
+  mkdirSync(codexDir, { recursive: true })
+  mkdirSync(stateDir, { recursive: true })
+
+  try {
+    const now = Date.now()
+    // 1. 超过 45 分钟的僵尸 asking -> 自动回落 done
+    assert.equal(detectSessionState([{ tool_calls: [{ name: 'ask_question' }] }], now - 60 * 60000, now).state, 'done')
+    // 2. 超过 20 分钟的僵尸 ERROR -> 自动回落 done
+    assert.equal(detectSessionState([{ status: 'ERROR', type: 'ERROR_MESSAGE' }], now - 30 * 60000, now).state, 'done')
+
+    // 3. 3 小时前的死子代理不得计入活跃子代理计数
+    makeSession(brainDir, 'dead0000-0000-4000-8000-000000000001', [
+      { type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'Old subagent' },
+      { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'done' },
+    ], 3 * 3600 * 1000)
+
+    // 4. 3 天前的历史归档主会话（默认聚焦 24h 时折叠为 archived）
+    makeSession(brainDir, 'a1000000-0000-4000-8000-000000000002', [
+      { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>三天前的老会话</USER_REQUEST>' },
+      { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'done' },
+    ], 72 * 3600 * 1000)
+
+    // 5. Codex rollout-*.jsonl 活跃会话
+    const codexFile = join(codexDir, 'rollout-2026-12-06T10-00-00-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.jsonl')
+    writeFileSync(codexFile, [
+      JSON.stringify({ type: 'session_meta', payload: { cwd: 'Z:\\Users\\thoma\\Desktop\\GenMap', model: 'gpt-6.2-astra' } }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: '用 Astra 6.2 排查协议解析器边界问题' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'shell' } }),
+    ].join('\n') + '\n', 'utf8')
+    const recentT = new Date(now - 20000)
+    utimesSync(codexFile, recentT, recentT)
+
+    const focused = scanTasks(stateDir, 20, { brainDir, convDir, codexSessionsDir: join(tmpDir, 'codex-sessions'), nowMs: now })
+    assert.equal(focused.summary.subagents, 0, '超过 1 小时的死子代理不得计入活跃子代理')
+    assert.equal(focused.summary.engines.codex, 1, '必须扫描到 Codex · Astra 会话')
+    assert.equal(focused.summary.archived, 1, '3 天前的老会话应计入 archived')
+    const cx = focused.tasks.find((t) => t.engine === 'codex')
+    assert.ok(cx, '默认 24h 聚焦视图必须包含活跃 Codex 会话')
+    assert.equal(cx.engineLabel, 'Codex · Astra')
+    assert.match(cx.title, /Astra 6\.2/)
+    assert.equal(focused.tasks.some((t) => t.id.startsWith('a1000000')), false, '默认不混入 3 天前历史归档')
+
+    const withArch = scanTasks(stateDir, 20, { brainDir, convDir, codexSessionsDir: join(tmpDir, 'codex-sessions'), nowMs: now, includeArchived: true })
+    assert.equal(withArch.tasks.some((t) => t.id.startsWith('a1000000')), true, '开启 includeArchived=true 后应展示历史归档')
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})

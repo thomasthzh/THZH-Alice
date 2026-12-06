@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# THZH：上吧爱丽丝！ v12.0.0 — macOS 一键开箱安装器（支持 Apple Silicon & Intel）
+# THZH：上吧爱丽丝！ v13.0.0 — macOS 一键开箱安装器（支持 Apple Silicon & Intel）
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ALICE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.volta/bin:$HOME/.nvm/current/bin:$PATH"
 
 echo ""
 echo "============================================================"
-echo "  THZH：上吧爱丽丝！ v12.0.0 — macOS 开箱即用安装器"
+echo "  THZH：上吧爱丽丝！ v13.0.0 — macOS 开箱即用安装器"
 echo "  安装目录: $ALICE_ROOT"
 echo "============================================================"
 echo ""
@@ -94,9 +94,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>com.thzh.alice.launcher</string>
   <key>CFBundleVersion</key>
-  <string>12.0.0</string>
+  <string>13.0.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>12.0.0</string>
+  <string>13.0.0</string>
   <key>CFBundleExecutable</key>
   <string>THZH-Alice</string>
   <key>CFBundleIconFile</key>

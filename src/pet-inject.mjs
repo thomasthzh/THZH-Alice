@@ -6,7 +6,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const ALICE_GIF_PATH = join(HERE, '..', 'assets', 'alice.gif')
 const ALICE_B64_PATH = join(HERE, '..', 'assets', 'alice.b64')
 
-export const ALICE_MARK = '/* thzh-alice-pet v12 */'
+export const ALICE_MARK = '/* thzh-alice-pet v13 */'
 
 export function aliceDataUrl() {
   if (existsSync(ALICE_GIF_PATH)) {
@@ -23,8 +23,8 @@ export function aliceDataUrl() {
 export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   const inlineImg = opts.inlineImage ? aliceDataUrl() : ''
   return `(() => {
-  if (window.__thzhAlicePetV === 121 && document.getElementById('thzh-alice-root')) return false
-  window.__thzhAlicePetV = 121
+  if (window.__thzhAlicePetV === 130 && document.getElementById('thzh-alice-root')) return false
+  window.__thzhAlicePetV = 130
   const PORT = ${Number(port) || 50100}
   const IPC_TOKEN = ${JSON.stringify(String(ipcToken || ''))}
   const BASE_URL = 'http://127.0.0.1:' + PORT
@@ -385,6 +385,34 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '#thzh-alice-panel .seg-btn{flex:1;border:none;background:none;color:var(--al-text-3);font-size:11px;padding:5px 0;border-radius:6px;cursor:pointer;transition:color .14s,background .14s}',
       '#thzh-alice-panel .seg-btn:hover{color:var(--al-text-1)}',
       '#thzh-alice-panel .seg-btn.active{background:rgba(255,255,255,.1);color:var(--al-text-1);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08)}',
+      /* v13: 多引擎徽标、Git 脏文件数、双分区服务栈、Magpie Agent 矩阵与 Tailscale 配对 */
+      '#thzh-alice-panel .al-eng-chip{font-size:9px;font-weight:600;padding:1px 6px;border-radius:5px;white-space:nowrap;flex-shrink:0;letter-spacing:.01em}',
+      '#thzh-alice-panel .al-eng-chip.codex{background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.32);color:var(--al-run)}',
+      '#thzh-alice-panel .al-eng-chip.ag{background:rgba(191,175,255,.12);border:1px solid rgba(191,175,255,.26);color:var(--al-accent)}',
+      '#thzh-alice-panel .ws-git-dirty{font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:rgba(242,197,116,.14);border:1px solid rgba(242,197,116,.3);color:var(--al-wait);font-variant-numeric:tabular-nums}',
+      '#thzh-alice-panel .ops-sec-hd{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:var(--al-text-2);padding:4px 2px 2px;letter-spacing:.02em}',
+      '#thzh-alice-panel .ops-sec-hd small{font-weight:400;color:var(--al-text-3);font-size:10px}',
+      '#thzh-alice-panel .ops-row.is-warn{border-color:rgba(251,113,133,.42);background:rgba(251,113,133,.06)}',
+      '#thzh-alice-panel .ops-role{font-size:10px;color:var(--al-text-2);margin-top:2px}',
+      '#thzh-alice-panel .ops-hidden-bar{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:9px;background:var(--al-surface);border:1px dashed var(--al-border);font-size:11px;color:var(--al-text-3);margin-top:2px}',
+      '#thzh-alice-panel .mg-grid{display:flex;flex-direction:column;gap:6px}',
+      '#thzh-alice-panel .mg-card{display:flex;flex-direction:column;gap:6px;padding:8px 11px;border-radius:10px;background:var(--al-surface);border:1px solid var(--al-border)}',
+      '#thzh-alice-panel .mg-card.has-warn{border-color:rgba(242,197,116,.36)}',
+      '#thzh-alice-panel .mg-top{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+      '#thzh-alice-panel .mg-name{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--al-text-1)}',
+      '#thzh-alice-panel .mg-dot{width:7px;height:7px;border-radius:50%;background:var(--al-text-3);flex-shrink:0}',
+      '#thzh-alice-panel .mg-dot.on{background:var(--al-done);box-shadow:0 0 7px rgba(52,211,153,.65)}',
+      '#thzh-alice-panel .mg-tag{font-size:10px;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,.06);color:var(--al-text-2);font-family:ui-monospace,Consolas,monospace}',
+      '#thzh-alice-panel .mg-warn{font-size:10px;color:var(--al-wait);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;background:rgba(242,197,116,.1);border:1px solid rgba(242,197,116,.24)}',
+      '#thzh-alice-panel .mg-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '#thzh-alice-panel .mg-pill{border:1px solid var(--al-border);background:var(--al-surface-hi);color:var(--al-text-2);font-size:10px;padding:3px 7px;border-radius:6px;cursor:pointer;transition:.12s}',
+      '#thzh-alice-panel .mg-pill:hover{border-color:var(--al-accent);color:var(--al-text-1)}',
+      '#thzh-alice-panel .mg-pill.active{background:var(--al-accent-soft);border-color:var(--al-accent);color:var(--al-text-1);font-weight:600}',
+      '#thzh-alice-panel .pair-box{margin-top:4px;padding:7px 10px;border-radius:8px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.26);font-size:11px;color:var(--al-text-1);display:flex;flex-direction:column;gap:5px}',
+      '#thzh-alice-panel .pair-url{font-family:ui-monospace,Consolas,monospace;font-size:10px;color:var(--al-run);word-break:break-all;user-select:text}',
+      '#thzh-alice-panel.thzh-light .mg-tag{background:rgba(27,26,22,.07)}',
+      '#thzh-alice-panel.thzh-light .ops-proj{background:rgba(91,33,182,.1);color:#5b21b6}',
+      '#thzh-alice-panel.thzh-light .ops-stack{filter:brightness(.68) saturate(1.25)}',
       '.alice-flash{outline:2px solid #38bdf8!important;box-shadow:0 0 18px rgba(56,189,248,.85)!important;transition:all .2s!important}',
     ].join('')
   }
@@ -439,9 +467,10 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     '<div class="al-body">',
     '  <div class="al-pane active" data-pane="tasks">',
     '    <div class="al-top-bar">',
-    '      <div class="al-search-wrap"><span class="al-search-ico"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><input class="al-search" id="thzh-alice-q" placeholder="搜索任务/分支，或输入 / 执行快捷命令..." /></div>',
+    '      <div class="al-search-wrap"><span class="al-search-ico"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><input class="al-search" id="thzh-alice-q" placeholder="搜索任务/引擎/分支，或输入 / 执行命令..." /></div>',
     '      <button type="button" class="al-tb-btn" id="thzh-btn-grid" title="切换分组 / Mission 矩阵视图"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/></svg></button>',
-    '      <button type="button" class="al-tb-btn" id="thzh-btn-sub" title="显示或隐藏子代理树">子代理</button>',
+    '      <button type="button" class="al-tb-btn" id="thzh-btn-arch" title="切换近 24 小时聚焦 / 更早归档会话">归档</button>',
+    '      <button type="button" class="al-tb-btn" id="thzh-btn-sub" title="显示或隐藏近 1 小时子代理">子代理</button>',
     '      <button type="button" class="al-tb-btn" id="thzh-btn-chime" title="开关待回复提示音"><svg class="al-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg></button>',
     '    </div>',
     '    <div class="al-filters" id="thzh-alice-filters"></div>',
@@ -619,6 +648,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   const listEl = document.getElementById('thzh-alice-list')
   const qEl = document.getElementById('thzh-alice-q')
   const gridBtn = document.getElementById('thzh-btn-grid')
+  const archBtn = document.getElementById('thzh-btn-arch')
   const subBtn = document.getElementById('thzh-btn-sub')
   const chimeBtn = document.getElementById('thzh-btn-chime')
   const opsPane = document.getElementById('thzh-pane-ops')
@@ -639,13 +669,17 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
 
   let curTab = 'tasks'
   let curStateFilter = 'ALL'
+  let curEngineFilter = 'ALL'
   let selectedId = ''
   let selectedCmdIdx = 0
   let gridMode = false
+  let showArchived = false
   let showSubagents = false
   let chimeEnabled = false
   let opsQuery = ''
   let showIgnoredOps = false
+  let showInternalOps = false
+  let opsInternalHidden = 0
   let ignoredPorts = new Set()
   let expandedOpsPids = new Set()
   let sseConnected = false
@@ -653,8 +687,10 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   let prevFocusEl = null
   let prevAskingCount = -1
   let prevBusy = false
-  let cache = { tasks: [], workspaces: [], summary: { running: 0, asking: 0, done: 0, subagents: 0 } }
+  let cache = { tasks: [], workspaces: [], summary: { running: 0, asking: 0, done: 0, subagents: 0, focused: 0, archived: 0, engines: { antigravity: 0, codex: 0 } } }
   let statsCache = null
+  let agentsCache = null
+  let lastPairInfo = null
   let opsCache = []
   let opsLoaded = false
   let prevOpsByPort = null
@@ -663,7 +699,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   let lastSeenUsageAt = 0
   let lastHudSig = ''
   let focusSnapshot = null
-  let runtimeMeta = { version: '12.0.0', pid: 0, proxyHost: 'direct', frameBytes: 0, rescuedToday: 0 }
+  let runtimeMeta = { version: '13.0.0', pid: 0, proxyHost: 'direct', frameBytes: 0, astraFrameBytes: 0, rescuedToday: 0, codexOauthOk: false }
   let logsOpen = false
   let curSettings = {
     showChatTokenBar: true,
@@ -671,7 +707,9 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     petAnimate: true,
     extremeBypass: true,
     refusalRetry: true,
+    crossCloudFallback: true,
     stripOfficialSystem: true,
+    remoteTailscale: false,
     thinkingBudget: -1,
     neonRoute: 'native',
   }
@@ -766,6 +804,13 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     saveUiPrefs({ gridMode })
     renderTasks()
   }
+  if (archBtn) {
+    archBtn.onclick = () => {
+      showArchived = !showArchived
+      archBtn.classList.toggle('active', showArchived)
+      refreshTasks()
+    }
+  }
   subBtn.onclick = () => {
     showSubagents = !showSubagents
     subBtn.classList.toggle('active', showSubagents)
@@ -843,7 +888,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     if (tab === 'tasks') refreshTasks()
     if (tab === 'ops') refreshOps()
     if (tab === 'tokens') refreshStats()
-    if (tab === 'settings') renderSettings()
+    if (tab === 'settings') { renderSettings(); refreshAgents() }
   }
 
   const togglePanel = (force, opts = {}) => {
@@ -942,9 +987,13 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     grp.className = 'ws-group' + (isCurWin ? ' is-cur' : '')
     const hd = document.createElement('div')
     hd.className = 'ws-hd'
+    const maxDirty = showWsPrefix ? 0 : items.reduce((m, x) => Math.max(m, Number(x.gitDirty || 0)), 0)
+    const grpBranch = showWsPrefix ? '' : ((items.find((x) => x.branch) || {}).branch || '')
     hd.innerHTML = '<span class="ws-dot" style="background:' + escHtml(color) + '"></span>' +
       '<span class="ws-name">' + escHtml(title) + '</span>' +
       (isCurWin ? '<span class="ws-cur-tag">当前窗口</span>' : '') +
+      (grpBranch ? '<span class="al-branch" title="Git 分支">' + escHtml(grpBranch) + '</span>' : '') +
+      (maxDirty > 0 ? '<span class="ws-git-dirty" title="工作区未提交修改文件数">+' + maxDirty + ' 改</span>' : '') +
       '<span class="ws-cnt">(' + items.length + ')</span><div class="ws-acts"></div>'
     const acts = hd.querySelector('.ws-acts')
     if (wsPath) {
@@ -960,6 +1009,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
 
     const body = document.createElement('div')
     body.className = 'ws-items'
+    const hasCodexMix = Boolean((cache.summary?.engines?.codex || 0) > 0)
     for (const t of items) {
       const row = document.createElement('div')
       row.className = 'al-item' +
@@ -971,14 +1021,18 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       row.dataset.title = t.title
       const showNote = t.state !== 'done' && t.stateNote
       const toolTrail = Array.isArray(t.recentTools) && t.recentTools.length ? ('最近轨迹: ' + t.recentTools.join(' → ')) : ''
+      const engChip = t.engine === 'codex'
+        ? '<span class="al-eng-chip codex" title="Codex · GPT Astra 6.2 会话">' + escHtml(t.engineLabel || 'Codex · Astra') + '</span>'
+        : (hasCodexMix ? '<span class="al-eng-chip ag" title="Antigravity 会话">AG</span>' : '')
       row.innerHTML = stateDot(t.state) +
         '<div class="al-item-main"><div class="al-item-title"></div>' +
         (showNote ? '<div class="al-item-note"><span>' + escHtml(stateLabel(t.state)) + ' · ' + escHtml(t.stateNote) + '</span></div>' : '') +
         '</div>' +
+        engChip +
         (t.isSubagent ? '<span class="al-sub-chip">子代理</span>' : '') +
         (t.lastTool && t.state === 'running' ? '<span class="al-tool-chip" title="' + escHtml(toolTrail) + '">' + escHtml(t.lastTool) + '</span>' : '') +
         (t.state === 'asking' ? '<span class="al-ask-pill">待回复</span>' : '') +
-        (t.branch ? '<span class="al-branch" title="' + escHtml(t.branch) + '">' + escHtml(t.branch) + '</span>' : '') +
+        (t.branch && showWsPrefix ? '<span class="al-branch" title="' + escHtml(t.branch) + '">' + escHtml(t.branch) + '</span>' : '') +
         '<span class="al-meta">' + escHtml(fmtTime(t.mtime)) + ' · ' + Number(t.turns || 0) + '轮</span>' +
         '<div class="al-item-acts">' +
         '  <button type="button" class="al-btn' + (t.pinned ? ' pinned' : '') + '" title="' + (t.pinned ? '取消置顶' : '置顶会话') + '">' + (t.pinned ? '★' : '☆') + '</button>' +
@@ -1046,9 +1100,9 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
 
   // Raycast 级快捷命令表（搜索框输入 / 或 Alt+K 即时触发）
   const getSlashCommands = () => [
-    { key: '/max', desc: '切换运行姿态：满血破限（默认全开）', run: async () => { await pushSetting({ extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: -1, neonRoute: 'native' }); showBubble('已切换：满血破限', 1800, true) } },
-    { key: '/turbo', desc: '切换运行姿态：极速省流（Carbon + 2048）', run: async () => { await pushSetting({ extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: 2048, neonRoute: 'carbon' }); showBubble('已切换：极速省流', 1800, true) } },
-    { key: '/pure', desc: '切换运行姿态：纯净直通（关闭整形）', run: async () => { await pushSetting({ extremeBypass: false, refusalRetry: false, stripOfficialSystem: false, thinkingBudget: -1, neonRoute: 'native' }); showBubble('已切换：纯净直通', 1800, true) } },
+    { key: '/max', desc: '切换运行姿态：满血破甲（五层 + 跨云互救全开）', run: async () => { await pushSetting({ extremeBypass: true, refusalRetry: true, crossCloudFallback: true, stripOfficialSystem: true, thinkingBudget: -1, neonRoute: 'native' }); showBubble('已切换：满血破甲', 1800, true) } },
+    { key: '/turbo', desc: '切换运行姿态：极速省流（Carbon + 2048）', run: async () => { await pushSetting({ extremeBypass: true, refusalRetry: true, crossCloudFallback: true, stripOfficialSystem: true, thinkingBudget: 2048, neonRoute: 'carbon' }); showBubble('已切换：极速省流', 1800, true) } },
+    { key: '/pure', desc: '切换运行姿态：纯净直通（关闭整形与跨云）', run: async () => { await pushSetting({ extremeBypass: false, refusalRetry: false, crossCloudFallback: false, stripOfficialSystem: false, thinkingBudget: -1, neonRoute: 'native' }); showBubble('已切换：纯净直通', 1800, true) } },
     { key: '/grid', desc: '切换任务雷达视图（分组 ⇄ Mission 矩阵）', run: () => gridBtn.click() },
     { key: '/sub', desc: '显示 / 隐藏子代理树 (Agent Tree)', run: () => subBtn.click() },
     { key: '/sound', desc: '开启 / 静音待回复提示音', run: () => chimeBtn.click() },
@@ -1059,8 +1113,13 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   ]
 
   const renderTasks = () => {
-    const sm = cache.summary || { running: 0, asking: 0, done: 0, subagents: 0 }
+    const sm = cache.summary || { running: 0, asking: 0, done: 0, subagents: 0, archived: 0, engines: {} }
     if (subBtn) subBtn.textContent = sm.subagents > 0 ? ('子代理(' + sm.subagents + ')') : '子代理'
+    if (archBtn) {
+      const aCnt = Number(sm.archived || 0)
+      archBtn.textContent = showArchived ? '仅24h' : (aCnt > 0 ? ('归档(' + aCnt + ')') : '归档')
+      archBtn.classList.toggle('active', showArchived)
+    }
     filtersEl.innerHTML = ''
     const defs = [
       ['ALL', '全部 (' + cache.tasks.length + ')', ''],
@@ -1071,10 +1130,19 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     for (const [k, label, cls] of defs) {
       const chip = document.createElement('button')
       chip.type = 'button'
-      chip.className = 'al-flt' + (curStateFilter === k ? ' active' : '')
+      chip.className = 'al-flt' + (curStateFilter === k && curEngineFilter === 'ALL' ? ' active' : '')
       chip.innerHTML = (cls ? '<span class="hud-c ' + cls + '"></span>' : '') + escHtml(label)
-      chip.onclick = () => { curStateFilter = k; renderTasks() }
+      chip.onclick = () => { curStateFilter = k; curEngineFilter = 'ALL'; renderTasks() }
       filtersEl.appendChild(chip)
+    }
+    const codexCnt = Number(sm.engines?.codex || 0)
+    if (codexCnt > 0) {
+      const cChip = document.createElement('button')
+      cChip.type = 'button'
+      cChip.className = 'al-flt' + (curEngineFilter === 'codex' ? ' active' : '')
+      cChip.innerHTML = '<span class="al-eng-chip codex" style="padding:0 4px">Codex</span> (' + codexCnt + ')'
+      cChip.onclick = () => { curEngineFilter = curEngineFilter === 'codex' ? 'ALL' : 'codex'; renderTasks() }
+      filtersEl.appendChild(cChip)
     }
 
     const rawQ = (qEl.value || '').trim()
@@ -1123,12 +1191,13 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     }
 
     const filtered = cache.tasks.filter((t) => {
+      if (curEngineFilter !== 'ALL' && (t.engine || 'antigravity') !== curEngineFilter) return false
       if (curStateFilter === 'done') {
         if (!(t.isRecentDone !== undefined ? t.isRecentDone : t.state === 'done')) return false
       } else if (curStateFilter !== 'ALL' && t.state !== curStateFilter) {
         return false
       }
-      if (q && !(t.title.toLowerCase().includes(q) || t.workspace.toLowerCase().includes(q) || (t.branch || '').toLowerCase().includes(q) || (t.lastTool || '').toLowerCase().includes(q) || t.id.includes(q))) return false
+      if (q && !(t.title.toLowerCase().includes(q) || t.workspace.toLowerCase().includes(q) || (t.branch || '').toLowerCase().includes(q) || (t.lastTool || '').toLowerCase().includes(q) || (t.engineLabel || '').toLowerCase().includes(q) || t.id.includes(q))) return false
       return true
     })
     listEl.innerHTML = ''
@@ -1142,14 +1211,19 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
         card.dataset.tid = t.id
         card.dataset.ws = t.workspace
         card.dataset.title = t.title
+        const mEng = t.engine === 'codex'
+          ? '<span class="al-eng-chip codex">Codex</span>'
+          : ''
+        const mDirty = Number(t.gitDirty || 0) > 0 ? (' · +' + Number(t.gitDirty) + '改') : ''
         card.innerHTML =
           '<div class="al-mcard-top">' + stateDot(t.state) +
           '<span style="font-weight:600;color:var(--al-text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(t.workspace) + '</span>' +
+          mEng +
           (t.isSubagent ? '<span class="al-sub-chip">子代理</span>' : '') +
           (t.state === 'asking' ? '<span class="al-ask-pill" style="margin-left:auto">待回复</span>' : (t.lastTool && t.state === 'running' ? '<span class="al-tool-chip" style="margin-left:auto">' + escHtml(t.lastTool) + '</span>' : '')) +
           '</div>' +
           '<div class="al-mcard-title">' + escHtml(t.title) + '</div>' +
-          '<div class="al-mcard-ft"><span>' + escHtml(t.branch || stateLabel(t.state)) + '</span><span>' + escHtml(fmtTime(t.mtime)) + ' · ' + Number(t.turns || 0) + '轮</span></div>'
+          '<div class="al-mcard-ft"><span>' + escHtml((t.branch || stateLabel(t.state)) + mDirty) + '</span><span>' + escHtml(fmtTime(t.mtime)) + ' · ' + Number(t.turns || 0) + '轮</span></div>'
         card.onclick = () => { selectedId = t.id; locateInDom(t) }
         listEl.appendChild(card)
       }
@@ -1205,14 +1279,103 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     opsPane.innerHTML = '<div class="ops-wrap"><div class="ops-hd"><span>正在扫描本机监听服务...</span></div><div class="al-skel"></div><div class="al-skel"></div><div class="al-skel"></div></div>'
   }
 
+  const buildOpsRowEl = (s) => {
+    const row = document.createElement('div')
+    const isExp = expandedOpsPids.has(s.pid)
+    const isLegacyWarn = s.stackId === 'legacy-proxy'
+    row.className = 'ops-row' + (isExp ? ' exp' : '') + (isLegacyWarn ? ' is-warn' : '')
+    const shift = shiftedPorts.get(s.port)
+    const stackColor = s.stackColor || '#94a3b8'
+    const isIgn = ignoredPorts.has(s.port)
+    row.innerHTML = '<button type="button" class="ops-port" title="点击复制端口">:' + Number(s.port) + '</button>' +
+      '<div class="ops-info" style="cursor:pointer" title="点击展开/收起启动命令行"><div class="ops-name"><span>' + escHtml(s.name) + (s.self ? ' (爱丽丝本体)' : '') + '</span>' +
+      (s.stack ? '<span class="ops-stack" style="color:' + escHtml(stackColor) + '">' + escHtml(s.stack) + '</span>' : '') +
+      (s.project ? '<span class="ops-proj">' + escHtml(s.project) + '</span>' : '') +
+      (s.exposed ? '<span class="ops-warn" title="监听 0.0.0.0 / :: 对局域网可见">对外暴露</span>' : '') +
+      (shift ? '<span class="ops-shift">进程已换 · ' + shift.from + ' → ' + shift.to + '</span>' : '') +
+      '</div>' +
+      (s.roleNote ? '<div class="ops-role">' + escHtml(s.roleNote) + '</div>' : '') +
+      '<div class="ops-sub">PID ' + Number(s.pid) + ' · ' + escHtml(s.addr || '127.0.0.1') + ' · 内存 ' + Number(s.mem || 0) + ' MB' + (s.cpu > 0 ? ' · CPU ' + Number(s.cpu) + 's' : '') + '</div>' +
+      (s.cmdPreview ? '<div class="ops-cmd">' + escHtml(s.cmdPreview) + '</div>' : '') +
+      '</div>'
+    row.querySelector('.ops-port').onclick = () => {
+      try { navigator.clipboard?.writeText(String(s.port)) } catch {}
+      showBubble('已复制端口 :' + s.port, 1600, true)
+    }
+    row.querySelector('.ops-info').onclick = () => {
+      if (expandedOpsPids.has(s.pid)) expandedOpsPids.delete(s.pid)
+      else expandedOpsPids.add(s.pid)
+      row.classList.toggle('exp')
+    }
+    if (s.httpOpenable) {
+      const ob = document.createElement('button')
+      ob.type = 'button'
+      ob.className = 'ops-open'
+      ob.textContent = '打开'
+      ob.title = '在浏览器打开 http://127.0.0.1:' + s.port
+      ob.onclick = async (e) => {
+        e.stopPropagation()
+        await apiFetch('/__alice/open', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: 'web', url: 'http://127.0.0.1:' + s.port + '/' }),
+        })
+        showBubble('正在浏览器打开 :' + s.port, 1600, true)
+      }
+      row.appendChild(ob)
+    }
+    if (!s.self) {
+      const ib = document.createElement('button')
+      ib.type = 'button'
+      ib.className = 'ops-ign'
+      ib.textContent = isIgn ? '恢复' : '隐藏'
+      ib.title = isIgn ? '取消忽略此端口' : '忽略并折叠此端口'
+      ib.onclick = (e) => {
+        e.stopPropagation()
+        if (ignoredPorts.has(s.port)) ignoredPorts.delete(s.port)
+        else ignoredPorts.add(s.port)
+        saveUiPrefs({ ignoredPorts: [...ignoredPorts] })
+        renderOps()
+      }
+      row.appendChild(ib)
+    }
+    if (!s.self && !/antigravity|language_server|deepseek\\s*harness/i.test(s.name)) {
+      const kb = document.createElement('button')
+      kb.type = 'button'
+      kb.className = 'ops-kill'
+      kb.textContent = '清树'
+      kb.title = '终结此进程及其全部子进程树'
+      let armed = false, armTimer = null
+      kb.onclick = async (e) => {
+        e.stopPropagation()
+        if (!armed) {
+          armed = true
+          kb.textContent = '确认清树?'
+          kb.classList.add('arming')
+          armTimer = setTimeout(() => { armed = false; kb.textContent = '清树'; kb.classList.remove('arming') }, 3000)
+          return
+        }
+        clearTimeout(armTimer)
+        kb.textContent = '释放中...'
+        const r = await apiFetch('/__alice/ops/kill', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pid: s.pid }),
+        })
+        if (!r.ok) showBubble('释放失败或为受保护进程', 2000, true)
+        refreshOps(true)
+      }
+      row.appendChild(kb)
+    }
+    return row
+  }
+
   const renderOps = () => {
     const ignoredCnt = opsCache.filter((s) => ignoredPorts.has(s.port)).length
     opsPane.innerHTML = [
       '<div class="ops-wrap">',
-      '  <div class="ops-hd"><span>端口雷达 · 技术栈识别与进程树管理</span><div style="display:flex;gap:5px">' +
+      '  <div class="ops-hd"><span>AI Agent 服务栈 · 自动静默 IDE 杂项随机端口</span><div style="display:flex;gap:5px">' +
       (ignoredCnt > 0 ? '<button type="button" class="ws-btn" id="thzh-ops-ign-toggle">' + (showIgnoredOps ? '隐藏已忽略' : '已忽略(' + ignoredCnt + ')') + '</button>' : '') +
       '<button type="button" class="ws-btn" id="thzh-ops-ref">刷新</button></div></div>',
-      '  <div class="ops-bar"><input class="ops-q" id="thzh-ops-q" placeholder="按端口、技术栈(Vite/Node/Python)或项目名过滤..." value="' + escHtml(opsQuery) + '" /></div>',
+      '  <div class="ops-bar"><input class="ops-q" id="thzh-ops-q" placeholder="按端口、Agent(Alice/Astra/DSH/MCP)或项目名过滤..." value="' + escHtml(opsQuery) + '" /></div>',
       '  <div id="thzh-ops-list"></div>',
       '</div>',
     ].join('')
@@ -1228,7 +1391,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     const visibleOps = opsCache.filter((s) => {
       if (!showIgnoredOps && ignoredPorts.has(s.port)) return false
       if (oq) {
-        const hay = (s.port + ' ' + s.name + ' ' + (s.stack || '') + ' ' + (s.project || '') + ' ' + (s.cmdPreview || '')).toLowerCase()
+        const hay = (s.port + ' ' + s.name + ' ' + (s.stack || '') + ' ' + (s.project || '') + ' ' + (s.roleNote || '') + ' ' + (s.cmdPreview || '')).toLowerCase()
         if (!hay.includes(oq)) return false
       }
       return true
@@ -1236,8 +1399,8 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     if (!visibleOps.length) {
       box.innerHTML = emptyCardHtml(
         '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>',
-        opsCache.length ? '没有匹配的服务端口' : '未扫描到本机监听的开发服务',
-        opsCache.length ? '清空过滤关键词或点击查看已忽略端口' : '启动 Node / Python / Vite / 代理等本地端口后，点击刷新即可查看与一键释放',
+        opsCache.length ? '没有匹配的服务端口' : '未扫描到本机 Agent 或开发预览服务',
+        opsCache.length ? '清空过滤关键词或点击查看已忽略端口' : '启动 Agent 服务、MCP 或开发预览端口后，点击刷新即可巡检',
         'thzh-ops-empty-ref',
         opsCache.length ? '清空筛选' : '立即扫描',
       )
@@ -1245,90 +1408,35 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       if (btn) btn.onclick = () => { if (opsCache.length) { opsQuery = ''; showIgnoredOps = true; renderOps() } else refreshOps(true) }
       return
     }
-    for (const s of visibleOps) {
-      const row = document.createElement('div')
-      const isExp = expandedOpsPids.has(s.pid)
-      row.className = 'ops-row' + (isExp ? ' exp' : '')
-      const shift = shiftedPorts.get(s.port)
-      const stackColor = s.stackColor || '#94a3b8'
-      const isIgn = ignoredPorts.has(s.port)
-      row.innerHTML = '<button type="button" class="ops-port" title="点击复制端口">:' + Number(s.port) + '</button>' +
-        '<div class="ops-info" style="cursor:pointer" title="点击展开/收起启动命令行"><div class="ops-name"><span>' + escHtml(s.name) + (s.self ? ' (爱丽丝本体)' : '') + '</span>' +
-        (s.stack ? '<span class="ops-stack" style="color:' + escHtml(stackColor) + '">' + escHtml(s.stack) + '</span>' : '') +
-        (s.project ? '<span class="ops-proj">' + escHtml(s.project) + '</span>' : '') +
-        (s.exposed ? '<span class="ops-warn" title="监听 0.0.0.0 / :: 对局域网可见">对外暴露</span>' : '') +
-        (shift ? '<span class="ops-shift">进程已换 · ' + shift.from + ' → ' + shift.to + '</span>' : '') +
-        '</div><div class="ops-sub">PID ' + Number(s.pid) + ' · ' + escHtml(s.addr || '127.0.0.1') + ' · 内存 ' + Number(s.mem || 0) + ' MB' + (s.cpu > 0 ? ' · CPU ' + Number(s.cpu) + 's' : '') + '</div>' +
-        (s.cmdPreview ? '<div class="ops-cmd">' + escHtml(s.cmdPreview) + '</div>' : '') +
-        '</div>'
-      row.querySelector('.ops-port').onclick = () => {
-        try { navigator.clipboard?.writeText(String(s.port)) } catch {}
-        showBubble('已复制端口 :' + s.port, 1600, true)
+
+    const agentOps = visibleOps.filter((s) => (s.category || 'dev') === 'agent')
+    const devOps = visibleOps.filter((s) => (s.category || 'dev') === 'dev')
+    const internalOps = visibleOps.filter((s) => s.category === 'internal')
+
+    const appendSection = (title, sub, list) => {
+      if (!list.length) return
+      const hd = document.createElement('div')
+      hd.className = 'ops-sec-hd'
+      hd.innerHTML = '<span>' + escHtml(title) + ' (' + list.length + ')</span><small>' + escHtml(sub) + '</small>'
+      box.appendChild(hd)
+      for (const s of list) box.appendChild(buildOpsRowEl(s))
+    }
+
+    appendSection('AI Agent 核心栈', '代理内核 · Astra · DSH · MCP · 隧道', agentOps)
+    appendSection('项目开发预览服务', 'Web / API / 本地数据库', devOps)
+    if (showInternalOps && internalOps.length) {
+      appendSection('IDE 内部通信端口', '已手动展开查看', internalOps)
+    }
+
+    if (opsInternalHidden > 0 || showInternalOps) {
+      const bar = document.createElement('div')
+      bar.className = 'ops-hidden-bar'
+      bar.innerHTML = '<span>' + (showInternalOps ? '已展开 IDE 内部随机通信端口' : ('已自动静默 ' + Number(opsInternalHidden) + ' 个 IDE 内部随机通信端口')) + '</span><button type="button" class="ws-btn" id="thzh-ops-int-btn">' + (showInternalOps ? '恢复静默' : '展开查看') + '</button>'
+      bar.querySelector('#thzh-ops-int-btn').onclick = () => {
+        showInternalOps = !showInternalOps
+        refreshOps(true)
       }
-      row.querySelector('.ops-info').onclick = () => {
-        if (expandedOpsPids.has(s.pid)) expandedOpsPids.delete(s.pid)
-        else expandedOpsPids.add(s.pid)
-        row.classList.toggle('exp')
-      }
-      if (s.httpOpenable) {
-        const ob = document.createElement('button')
-        ob.type = 'button'
-        ob.className = 'ops-open'
-        ob.textContent = '打开'
-        ob.title = '在浏览器打开 http://127.0.0.1:' + s.port
-        ob.onclick = async (e) => {
-          e.stopPropagation()
-          await apiFetch('/__alice/open', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode: 'web', url: 'http://127.0.0.1:' + s.port + '/' }),
-          })
-          showBubble('正在浏览器打开 :' + s.port, 1600, true)
-        }
-        row.appendChild(ob)
-      }
-      if (!s.self) {
-        const ib = document.createElement('button')
-        ib.type = 'button'
-        ib.className = 'ops-ign'
-        ib.textContent = isIgn ? '恢复' : '隐藏'
-        ib.title = isIgn ? '取消忽略此端口' : '忽略并折叠此端口'
-        ib.onclick = (e) => {
-          e.stopPropagation()
-          if (ignoredPorts.has(s.port)) ignoredPorts.delete(s.port)
-          else ignoredPorts.add(s.port)
-          saveUiPrefs({ ignoredPorts: [...ignoredPorts] })
-          renderOps()
-        }
-        row.appendChild(ib)
-      }
-      if (!s.self && !/antigravity|language_server/i.test(s.name)) {
-        const kb = document.createElement('button')
-        kb.type = 'button'
-        kb.className = 'ops-kill'
-        kb.textContent = '清树'
-        kb.title = '终结此进程及其全部子进程树'
-        let armed = false, armTimer = null
-        kb.onclick = async (e) => {
-          e.stopPropagation()
-          if (!armed) {
-            armed = true
-            kb.textContent = '确认清树?'
-            kb.classList.add('arming')
-            armTimer = setTimeout(() => { armed = false; kb.textContent = '清树'; kb.classList.remove('arming') }, 3000)
-            return
-          }
-          clearTimeout(armTimer)
-          kb.textContent = '释放中...'
-          const r = await apiFetch('/__alice/ops/kill', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ pid: s.pid }),
-          })
-          if (!r.ok) showBubble('释放失败或为受保护进程', 2000, true)
-          refreshOps(true)
-        }
-        row.appendChild(kb)
-      }
-      box.appendChild(row)
+      box.appendChild(bar)
     }
   }
 
@@ -1604,11 +1712,119 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     const rtEl = settingsPane.querySelector('#thzh-cfg-rt')
     if (rtEl) {
       const fk = runtimeMeta.frameBytes ? (runtimeMeta.frameBytes / 1024).toFixed(1) + 'KB' : '--'
-      rtEl.innerHTML = '<span class="cfg-rt-dot"></span>v' + escHtml(runtimeMeta.version || '12.0.0') +
+      const afk = runtimeMeta.astraFrameBytes ? (runtimeMeta.astraFrameBytes / 1024).toFixed(1) + 'KB' : '--'
+      rtEl.innerHTML = '<span class="cfg-rt-dot"></span>v' + escHtml(runtimeMeta.version || '13.0.0') +
         (runtimeMeta.pid ? ' · PID ' + Number(runtimeMeta.pid) : '') +
         ' · ' + escHtml(runtimeMeta.proxyHost || 'direct') +
-        ' · 帧 ' + escHtml(fk)
+        ' · 帧 ' + escHtml(fk) + ' / Astra ' + escHtml(afk)
     }
+    paintMagpieMatrix()
+    paintPairBox()
+  }
+
+  const paintPairBox = () => {
+    const slot = settingsPane.querySelector('#thzh-pair-slot')
+    if (!slot) return
+    if (!lastPairInfo) { slot.innerHTML = ''; return }
+    const url = lastPairInfo.remoteTailscale ? lastPairInfo.tailscaleUrl : lastPairInfo.localUrl
+    slot.innerHTML = '<div class="pair-box">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center"><span><b>一次性手机配对链接</b> (10 分钟有效)</span><button type="button" class="ws-btn" id="thzh-pair-copy">复制链接</button></div>' +
+      '<div class="pair-url">' + escHtml(url || '') + '</div>' +
+      (lastPairInfo.restartHint ? '<div style="font-size:10px;color:var(--al-wait)">' + escHtml(lastPairInfo.restartHint) + '</div>' : '') +
+      '</div>'
+    const cp = slot.querySelector('#thzh-pair-copy')
+    if (cp) {
+      cp.onclick = () => {
+        try { navigator.clipboard?.writeText(url || '') } catch {}
+        cp.textContent = '已复制 ✓'
+        setTimeout(() => { if (cp.isConnected) cp.textContent = '复制链接' }, 1500)
+      }
+    }
+  }
+
+  const updateMagpieAgent = async (payload, toastMsg = 'Agent 配置已更新') => {
+    try {
+      const r = await apiFetch('/__alice/agents/update', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const d = await r.json()
+      if (!r.ok || !d?.ok) { showBubble('更新失败：' + (d?.error || r.status), 2200, true); return }
+      agentsCache = d
+      paintMagpieMatrix()
+      showBubble(toastMsg, 2000, true)
+    } catch {
+      showBubble('无法连接代理内核', 2000, true)
+    }
+  }
+
+  const paintMagpieMatrix = () => {
+    const box = settingsPane.querySelector('#thzh-magpie-box')
+    if (!box) return
+    if (!agentsCache || !Array.isArray(agentsCache.agents)) {
+      box.innerHTML = '<div class="mg-card"><div class="mg-top"><span class="mg-name"><span class="mg-dot"></span>正在探测本机 Agent 矩阵...</span></div></div>'
+      return
+    }
+    box.innerHTML = ''
+    for (const a of agentsCache.agents) {
+      const card = document.createElement('div')
+      card.className = 'mg-card' + (a.warning ? ' has-warn' : '')
+      const statusTxt = a.online ? '在线' : (a.installed ? '已安装' : '未启用')
+      let bodyHtml = '<div class="mg-top"><span class="mg-name"><span class="mg-dot' + (a.online ? ' on' : '') + '"></span>' + escHtml(a.name) + ' <span class="mg-tag">' + escHtml(a.engine || '') + '</span></span><span style="font-size:10px;color:var(--al-text-3)">' + escHtml(statusTxt) + '</span></div>'
+      if (a.id === 'codex') {
+        const effs = ['medium', 'high', 'xhigh', 'ultra', 'max']
+        bodyHtml += '<div class="mg-ctrls">' +
+          '<span style="font-size:10px;color:var(--al-text-3)">推理:</span>' +
+          effs.map((ef) => '<button type="button" class="mg-pill' + (a.reasoningEffort === ef ? ' active' : '') + '" data-cdx-eff="' + ef + '">' + ef + '</button>').join('') +
+          '<span style="font-size:10px;color:var(--al-text-3);margin-left:4px">网关:</span>' +
+          '<button type="button" class="mg-pill' + (a.gatewayMode === 'alice-unified' ? ' active' : '') + '" data-cdx-gw="alice-unified">统一 :' + Number(agentsCache.port || 50100) + '</button>' +
+          '<button type="button" class="mg-pill' + (a.gatewayMode === 'alice-compat' ? ' active' : '') + '" data-cdx-gw="alice-compat">兼容 :' + Number(agentsCache.compatPort || 18899) + '</button>' +
+          (a.oauthOk ? '<span class="cfg-badge" style="margin-left:auto">OAuth ✓</span>' : '') +
+          '</div>'
+      } else if (a.id === 'antigravity') {
+        bodyHtml += '<div class="mg-ctrls"><span style="font-size:10px;color:var(--al-text-2)">路由 ' + escHtml(a.route || 'native') + ' · 破限 ' + (a.extremeBypass ? '开' : '关') + ' · 跨云互救 ' + (a.crossCloudFallback ? '开' : '关') + '</span></div>'
+      } else if (a.id === 'dsh') {
+        bodyHtml += '<div class="mg-ctrls"><span style="font-size:10px;color:var(--al-text-3)">DeepSeek Harness 桌面宿主 (:' + Number(a.port || 19387) + ') · 零重启干扰兼容</span></div>'
+      } else if (a.id === 'local-llm') {
+        bodyHtml += '<div class="mg-ctrls"><span style="font-size:10px;color:var(--al-text-3)">' + escHtml(a.baseUrl || '未配置（Pass 3 当前优先走 Astra ⇄ Gemini 跨云互救）') + '</span>' +
+          (!a.baseUrl ? '<button type="button" class="mg-pill" data-llm-ollama="1">绑定 Ollama :11434</button>' : '<button type="button" class="mg-pill" data-llm-clear="1">解除绑定</button>') +
+          '</div>'
+      }
+      if (a.warning) {
+        bodyHtml += '<div class="mg-warn"><span>' + escHtml(a.warning) + '</span>' +
+          (a.id === 'codex' && a.hasLoudInstructions ? '<button type="button" class="ws-btn" data-cdx-clean="1">一键切低熵帧</button>' : '') +
+          '</div>'
+      }
+      card.innerHTML = bodyHtml
+      card.querySelectorAll('[data-cdx-eff]').forEach((b) => {
+        b.onclick = () => updateMagpieAgent({ agent: 'codex', reasoningEffort: b.dataset.cdxEff }, 'Codex 推理强度已切换为 ' + b.dataset.cdxEff)
+      })
+      card.querySelectorAll('[data-cdx-gw]').forEach((b) => {
+        b.onclick = () => updateMagpieAgent({ agent: 'codex', gatewayMode: b.dataset.cdxGw }, 'Codex 网关已无缝切至 ' + b.textContent)
+      })
+      const cleanBtn = card.querySelector('[data-cdx-clean]')
+      if (cleanBtn) {
+        cleanBtn.onclick = () => updateMagpieAgent({ agent: 'codex', clearLoudInstructions: true }, '已禁用旧版 11.7KB 指令文件，启用低熵内核帧')
+      }
+      const olBtn = card.querySelector('[data-llm-ollama]')
+      if (olBtn) {
+        olBtn.onclick = () => updateMagpieAgent({ agent: 'local-llm', baseUrl: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5:14b' }, '已挂载 Ollama :11434 兜底槽')
+      }
+      const clrBtn = card.querySelector('[data-llm-clear]')
+      if (clrBtn) {
+        clrBtn.onclick = () => updateMagpieAgent({ agent: 'local-llm', baseUrl: '' }, '已解除本地 LLM 兜底槽')
+      }
+      box.appendChild(card)
+    }
+  }
+
+  const refreshAgents = async () => {
+    try {
+      const r = await apiFetch('/__alice/agents')
+      if (!r.ok) return
+      agentsCache = await r.json()
+      paintMagpieMatrix()
+    } catch {}
   }
 
   const refreshWireLogs = async () => {
@@ -1660,7 +1876,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '<div class="cfg-wrap">',
       '  <div class="cfg-top-row">',
       '    <div class="cfg-presets" role="group" aria-label="快捷运行姿态">',
-      '      <button type="button" class="cfg-pre-btn" data-preset="max">满血破限</button>',
+      '      <button type="button" class="cfg-pre-btn" data-preset="max">满血破甲</button>',
       '      <button type="button" class="cfg-pre-btn" data-preset="turbo">极速省流</button>',
       '      <button type="button" class="cfg-pre-btn" data-preset="pure">纯净直通</button>',
       '    </div>',
@@ -1668,10 +1884,16 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '  </div>',
 
       '  <div class="cfg-sec">',
-      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar"></span>代理与破限内核</span><span>热生效</span></div>',
+      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar" style="background:var(--al-done)"></span>多 Agent 矩阵 (Magpie 控制面)</span><button type="button" class="ws-btn" id="thzh-mg-ref">刷新矩阵</button></div>',
+      '    <div class="mg-grid" id="thzh-magpie-box"></div>',
+      '  </div>',
+
+      '  <div class="cfg-sec">',
+      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar"></span>代理与五层破甲内核</span><span>热生效</span></div>',
       '    <div class="cfg-list">',
-      '      <div class="cfg-row"><div><div class="cfg-lbl">思考链劫持与全量解锁</div><div class="cfg-desc">常驻校准锚点 + 历史拒答清洗 + BLOCK_NONE</div></div><label class="sw"><input type="checkbox" data-key="extremeBypass" /><span class="sw-sl"></span></label></div>',
-      '      <div class="cfg-row"><div><div class="cfg-lbl">流式拒答无感救援 <span class="cfg-badge" id="thzh-cfg-rescued">今日救回 0 次</span></div><div class="cfg-desc">首包撞拒自动掐断并切 Pass 2 去触发重试</div></div><label class="sw"><input type="checkbox" data-key="refusalRetry" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">思考链劫持与全量解锁</div><div class="cfg-desc">低熵内核帧 + 历史拒答清洗 + BLOCK_NONE + Astra 外科剥离</div></div><label class="sw"><input type="checkbox" data-key="extremeBypass" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">三通道流式早掐断 & Pass 2 断链救援 <span class="cfg-badge" id="thzh-cfg-rescued">今日救回 0 次</span></div><div class="cfg-desc">同步拦截 refusal / reasoning / 防御滑坡并剥离风控链重试</div></div><label class="sw"><input type="checkbox" data-key="refusalRetry" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-row"><div><div class="cfg-lbl">Pass 3 跨云互救 (Astra ⇄ Gemini / 本地 LLM)</div><div class="cfg-desc">当单模型 Pass 2 仍被分类器封死时自动跨引擎实时协议转译兜底</div></div><label class="sw"><input type="checkbox" data-key="crossCloudFallback" /><span class="sw-sl"></span></label></div>',
       '      <div class="cfg-row"><div><div class="cfg-lbl">剥离官方冗余系统块</div><div class="cfg-desc">88KB → 8KB 系统提示瘦身，提速省流防压权</div></div><label class="sw"><input type="checkbox" data-key="stripOfficialSystem" /><span class="sw-sl"></span></label></div>',
       '      <div class="cfg-row col">',
       '        <div><div class="cfg-lbl">Neon 模型热路由</div><div class="cfg-desc">无损秒切底层通道，默认直连原生 Neon</div></div>',
@@ -1685,13 +1907,16 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       '  </div>',
 
       '  <div class="cfg-sec">',
-      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar" style="background:var(--al-run)"></span>桌面伴侣与渲染</span></div>',
+      '    <div class="cfg-sec-hd"><span class="cfg-sec-hd-l"><span class="cfg-sec-bar" style="background:var(--al-run)"></span>桌面伴侣与远控配对</span></div>',
       '    <div class="cfg-grid">',
       '      <div class="cfg-card"><div><div class="cfg-lbl">底部遥测条</div><div class="cfg-desc">零侵入贴合底沿</div></div><label class="sw"><input type="checkbox" data-key="showChatTokenBar" /><span class="sw-sl"></span></label></div>',
       '      <div class="cfg-card"><div><div class="cfg-lbl">气泡速率播报</div><div class="cfg-desc">每轮结束弹出战报</div></div><label class="sw"><input type="checkbox" data-key="showBubbleToken" /><span class="sw-sl"></span></label></div>',
       '      <div class="cfg-card"><div><div class="cfg-lbl">爱丽丝律动动画</div><div class="cfg-desc">待机摇摆与加速</div></div><label class="sw"><input type="checkbox" data-key="petAnimate" /><span class="sw-sl"></span></label></div>',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">Tailscale 手机远控</div><div class="cfg-desc">默认仅本机，开启可配对</div></div><label class="sw"><input type="checkbox" data-key="remoteTailscale" /><span class="sw-sl"></span></label></div>',
       '      <div class="cfg-card"><div><div class="cfg-lbl">桌宠形态与位置</div><div class="cfg-desc">支持磁吸与窄屏避让</div></div><div class="cfg-mini-acts"><button type="button" class="ws-btn" id="thzh-cfg-mini">切迷你态</button><button type="button" class="ws-btn" id="thzh-cfg-resetpos">复位</button></div></div>',
+      '      <div class="cfg-card"><div><div class="cfg-lbl">一次性手机配对</div><div class="cfg-desc">10 分钟过期，不裸奔</div></div><button type="button" class="ws-btn" id="thzh-cfg-pair">生成配对码</button></div>',
       '    </div>',
+      '    <div id="thzh-pair-slot"></div>',
       '  </div>',
 
       '  <div class="cfg-sec">',
@@ -1724,9 +1949,9 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       btn.onclick = async () => {
         const p = btn.dataset.preset
         const map = {
-          max: { extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: -1, neonRoute: 'native' },
-          turbo: { extremeBypass: true, refusalRetry: true, stripOfficialSystem: true, thinkingBudget: 2048, neonRoute: 'carbon' },
-          pure: { extremeBypass: false, refusalRetry: false, stripOfficialSystem: false, thinkingBudget: -1, neonRoute: 'native' },
+          max: { extremeBypass: true, refusalRetry: true, crossCloudFallback: true, stripOfficialSystem: true, thinkingBudget: -1, neonRoute: 'native' },
+          turbo: { extremeBypass: true, refusalRetry: true, crossCloudFallback: true, stripOfficialSystem: true, thinkingBudget: 2048, neonRoute: 'carbon' },
+          pure: { extremeBypass: false, refusalRetry: false, crossCloudFallback: false, stripOfficialSystem: false, thinkingBudget: -1, neonRoute: 'native' },
         }
         const ok = await pushSetting(map[p])
         if (ok) showBubble('已切换运行姿态：' + btn.textContent, 1800, true)
@@ -1791,6 +2016,20 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
       if (logsOpen) refreshWireLogs()
     }
     settingsPane.querySelector('#thzh-cfg-logref').onclick = refreshWireLogs
+    settingsPane.querySelector('#thzh-mg-ref').onclick = () => refreshAgents()
+    settingsPane.querySelector('#thzh-cfg-pair').onclick = async () => {
+      try {
+        const r = await apiFetch('/__alice/pair', { method: 'POST' })
+        const d = await r.json()
+        if (r.ok && d?.ok) {
+          lastPairInfo = d
+          paintPairBox()
+          showBubble('已生成 10 分钟一次性配对链接', 2000, true)
+        }
+      } catch {
+        showBubble('配对码生成失败', 1800, true)
+      }
+    }
     settingsPane.querySelector('#thzh-cfg-web').onclick = async () => {
       await apiFetch('/__alice/open', {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1800,6 +2039,7 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
     }
 
     syncSettingsUi()
+    refreshAgents()
   }
 
   const formatLogLineHtml = (ln) => {
@@ -1826,7 +2066,10 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
 
   const refreshTasks = async () => {
     try {
-      const r = await apiFetch('/__alice/tasks' + (showSubagents ? '?subagents=1' : ''))
+      const qs = []
+      if (showSubagents) qs.push('subagents=1')
+      if (showArchived) qs.push('archived=1')
+      const r = await apiFetch('/__alice/tasks' + (qs.length ? '?' + qs.join('&') : ''))
       if (!r.ok) return
       cache = await r.json()
       renderTasks()
@@ -1836,11 +2079,15 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
   const refreshOps = async (force = false) => {
     if (!opsLoaded) renderOpsSkeleton()
     try {
-      const r = await apiFetch('/__alice/ops' + (force ? '?force=1' : ''))
+      const qs = []
+      if (force) qs.push('force=1')
+      if (showInternalOps) qs.push('internal=1')
+      const r = await apiFetch('/__alice/ops' + (qs.length ? '?' + qs.join('&') : ''))
       if (!r.ok) return
       const d = await r.json()
       if (!d?.ok) return
       const list = d.services || []
+      opsInternalHidden = Number(d.internalHidden || 0)
       const nextMap = new Map()
       for (const s of list) {
         if (!nextMap.has(s.port)) nextMap.set(s.port, new Set())
@@ -1884,7 +2131,9 @@ export function buildPetRendererScript(port = 50100, ipcToken = '', opts = {}) {
           pid: d.pid || runtimeMeta.pid,
           proxyHost: d.proxyHost || d.proxyMode || 'direct',
           frameBytes: d.frameBytes || runtimeMeta.frameBytes,
+          astraFrameBytes: d.astraFrameBytes || runtimeMeta.astraFrameBytes,
           rescuedToday: d.rescuedToday ?? (d.today?.rescued || 0),
+          codexOauthOk: Boolean(d.codexOauthOk),
         }
         avatar.classList.toggle('anim', Boolean(curSettings.petAnimate))
         tokenBar.classList.toggle('show', Boolean(curSettings.showChatTokenBar))

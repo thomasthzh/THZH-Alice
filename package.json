@@ -1,6 +1,6 @@
 {
   "name": "thzh-alice",
-  "version": "12.1.0",
+  "version": "13.0.0",
   "private": true,
   "type": "module",
   "description": "THZH：上吧爱丽丝！—— 零依赖、跨 Win/macOS、百无禁忌的多引擎本地代理内核与桌面协同指挥舱",
@@ -11,6 +11,7 @@
     "start": "node src/proxy.mjs",
     "install:dry": "node src/install.mjs",
     "install:apply": "node src/install.mjs --apply",
+    "install:clean-startup": "node src/install.mjs --clean-startup --apply",
     "rollback": "node src/install.mjs --rollback",
     "rollback:apply": "node src/install.mjs --rollback --apply",
     "doctor": "node src/doctor.mjs",
@@ -18,6 +19,7 @@
     "build:icons": "node tools/build-icons.mjs",
     "build:release": "node tools/build-release.mjs",
     "visual": "node tools/visual-audit.mjs",
+    "verify:all": "node tools/verify-all.mjs",
     "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\""
   }
 }

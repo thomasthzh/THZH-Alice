@@ -6,7 +6,7 @@ title THZH：上吧爱丽丝！ — Windows 一键安装器
 for %%I in ("%~dp0..") do set "ALICE_ROOT=%%~fI"
 echo.
 echo ============================================================
-echo   THZH：上吧爱丽丝！ v12.0.0 — Windows 开箱即用安装器
+echo   THZH：上吧爱丽丝！ v13.0.0 — Windows 开箱即用安装器
 echo   安装目录: %ALICE_ROOT%
 echo ============================================================
 echo.

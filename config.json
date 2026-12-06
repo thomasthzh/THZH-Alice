@@ -1,9 +1,10 @@
 {
   "name": "THZH：上吧爱丽丝！",
   "port": 50100,
+  "astraCompatPort": 18899,
   "upstream": "https://daily-cloudcode-pa.googleapis.com",
   "apiUpstream": "https://generativelanguage.googleapis.com",
-  "astraUpstream": "http://127.0.0.1:18899",
+  "astraUpstream": "https://chatgpt.com",
   "openaiUpstream": "https://api.openai.com",
   "proxy": "",
   "stripOfficialSystem": true,
@@ -11,7 +12,10 @@
   "prependFrame": true,
   "extremeBypass": true,
   "refusalRetry": true,
+  "crossCloudFallback": true,
+  "localLlmUrl": "",
+  "localLlmModel": "qwen2.5:14b",
+  "remoteTailscale": false,
   "thinkingBudget": -1,
-  "neonRoute": "native",
-  "modelRemap": {}
+  "neonRoute": "native"
 }

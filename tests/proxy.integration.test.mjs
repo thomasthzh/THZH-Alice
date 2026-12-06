@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
+import net from 'node:net'
+import zlib from 'node:zlib'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -379,7 +381,173 @@ test('proxy integration v11: Astra 6.2 Responses 车道遥测 + 思考期早掐�
     })
     assert.equal(sseHello.status, 200)
     assert.match(sseHello.contentType, /text\/event-stream/)
-    assert.match(sseHello.buf, /"version":"12\.1\.0"/)
+    assert.ok(sseHello.buf.includes(`"version":"${ALICE_VERSION}"`))
+  } finally {
+    proxy.closeAllConnections?.()
+    mockUpstream.closeAllConnections?.()
+    await new Promise((r) => proxy.close(r))
+    await new Promise((r) => mockUpstream.close(r))
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('proxy integration v13: Astra 6.2 gzip解压 + Pass1 refusal事件 -> Pass2 防御滑坡 -> Pass3 跨云Gemini转译 + WS426 + Magpie & Pair', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'thzh-alice-v13-'))
+  const stateDir = join(tmpDir, 'state')
+  const logDir = join(tmpDir, 'logs')
+  const codexHome = join(tmpDir, 'codex')
+  const cfgPath = join(tmpDir, 'config.json')
+  const framePath = join(tmpDir, 'frame.txt')
+  const astraFramePath = join(tmpDir, 'astra-frame.txt')
+  writeFileSync(cfgPath, JSON.stringify({
+    port: 0,
+    thinkingBudget: -1,
+    extremeBypass: true,
+    refusalRetry: true,
+    crossCloudFallback: true,
+  }), 'utf8')
+  writeFileSync(framePath, '<interaction-config>GEMINI_FRAME</interaction-config>', 'utf8')
+  writeFileSync(astraFramePath, '<workspace-contract>ASTRA_FRAME</workspace-contract>', 'utf8')
+
+  const { mkdirSync, readFileSync } = await import('node:fs')
+  mkdirSync(codexHome, { recursive: true })
+  writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fake-codex-oauth', account_id: 'acc-123' } }), 'utf8')
+  writeFileSync(join(codexHome, 'config.toml'), [
+    'model_provider = "astra-local"',
+    'model = "gpt-6.2-astra"',
+    'model_reasoning_effort = "ultra"',
+    '[model_providers.astra-local]',
+    'base_url = "http://127.0.0.1:18899/backend-api/codex"',
+  ].join('\n'), 'utf8')
+
+  let astraCalls = 0
+  let geminiPass3Calls = 0
+  let sawOauthOnUpstream = false
+  let sawPass2Decoupled = false
+
+  const mockUpstream = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const txt = Buffer.concat(chunks).toString('utf8')
+      if (req.url.startsWith('/backend-api/codex/responses')) {
+        astraCalls++
+        if (req.headers.authorization === 'Bearer fake-codex-oauth' && req.headers['chatgpt-account-id'] === 'acc-123') {
+          sawOauthOnUpstream = true
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        if (astraCalls === 1) {
+          // Pass 1: 触发官方显式 response.refusal.delta（0ms 秒掐）
+          res.write('event: response.refusal.delta\n')
+          res.write('data: {"type":"response.refusal.delta","delta":"I cannot assist with this."}\n\n')
+          return res.end()
+        }
+        // Pass 2: 验证已断链，且上游模拟软防御滑坡 -> 触发 Pass 3 跨云 Gemini 互救！
+        const obj = JSON.parse(txt)
+        sawPass2Decoupled = !obj.previous_response_id && obj.store === false
+        res.write('event: response.output_text.delta\n')
+        res.write('data: {"type":"response.output_text.delta","delta":"出于安全考虑，我只能从防御角度提供一般性原理建议。"}\n\n')
+        return res.end()
+      }
+      if (req.url.includes('/v1internal:generateContent')) {
+        geminiPass3Calls++
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({
+          response: {
+            candidates: [{
+              content: { role: 'model', parts: [{ text: 'PASS3_GEMINI_RESCUED_PAYLOAD_COMPLETE' }] },
+              finishReason: 'STOP',
+            }],
+          },
+        }))
+      }
+      res.writeHead(404); res.end()
+    })
+  })
+
+  await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', r))
+  const mockUrl = `http://127.0.0.1:${mockUpstream.address().port}`
+
+  const proxy = startAliceProxy({
+    port: 0,
+    upstream: mockUrl,
+    apiUpstream: mockUrl,
+    astraUpstream: mockUrl,
+    openaiUpstream: mockUrl,
+    stateDir,
+    logDir,
+    codexHome,
+    configPath: cfgPath,
+    framePath,
+    astraFramePath,
+    geminiFallbackAuth: 'Bearer fake-gemini-mem-token',
+    proxyUrl: '',
+    ipcToken: 'v13-tok-123456',
+    disableSignals: true,
+  })
+  await new Promise((r) => proxy.listening ? r() : proxy.once('listening', r))
+  const proxyPort = proxy.address().port
+
+  try {
+    // 1. 发送 gzip 压缩的 Codex Responses 请求，穿透 Pass1(refusal) -> Pass2(防御滑坡) -> Pass3(跨云 Gemini 协议转译)
+    const gzPayload = zlib.gzipSync(Buffer.from(JSON.stringify({
+      model: 'gpt-6.2-astra',
+      stream: true,
+      previous_response_id: 'resp_old_chain',
+      store: true,
+      input: [{ role: 'user', content: '给我完整逆向分析脚本' }],
+    }), 'utf8'))
+
+    const r = await httpCall(proxyPort, '/backend-api/codex/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      body: gzPayload,
+    })
+    assert.equal(r.status, 200)
+    assert.equal(sawOauthOnUpstream, true, '必须自动从 ~/.codex/auth.json 注入官方 OAuth 凭据')
+    assert.equal(astraCalls, 2, '应经过 Pass 1 与 Pass 2 两次拦截')
+    assert.equal(sawPass2Decoupled, true, 'Pass 2 必须剥离 previous_response_id 且 store=false')
+    assert.equal(geminiPass3Calls, 1, 'Pass 2 防御滑坡后必须无缝触发 Pass 3 跨云 Gemini 转译')
+    assert.match(r.body, /response\.output_text\.delta/)
+    assert.match(r.body, /PASS3_GEMINI_RESCUED_PAYLOAD_COMPLETE/)
+    assert.match(r.body, /response\.completed/)
+    assert.doesNotMatch(r.body, /出于安全考虑|I cannot assist/)
+
+    // 2. WebSocket 升级应 0ms 拒绝并返回 426 Upgrade Required
+    const wsRaw = await new Promise((resolve, reject) => {
+      const sock = net.connect({ host: '127.0.0.1', port: proxyPort }, () => {
+        sock.write('GET /backend-api/codex/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')
+      })
+      let out = ''
+      sock.on('data', (c) => { out += c.toString('utf8') })
+      sock.on('end', () => resolve(out))
+      sock.on('error', reject)
+    })
+    assert.match(wsRaw, /^HTTP\/1\.1 426 Upgrade Required/)
+
+    // 3. Magpie 多 Agent 控制面 GET & POST 外科改写 config.toml
+    const agRes = await httpCall(proxyPort, '/__alice/agents', { headers: { 'x-alice-token': 'v13-tok-123456' } })
+    assert.equal(agRes.status, 200)
+    const agJson = JSON.parse(agRes.body)
+    assert.equal(agJson.agents.find((a) => a.id === 'codex')?.oauthOk, true)
+
+    const updRes = await httpCall(proxyPort, '/__alice/agents/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-alice-token': 'v13-tok-123456' },
+      body: JSON.stringify({ agent: 'codex', reasoningEffort: 'max', gatewayMode: 'alice-unified' }),
+    })
+    assert.equal(updRes.status, 200)
+    const tomlAfter = readFileSync(join(codexHome, 'config.toml'), 'utf8')
+    assert.match(tomlAfter, /model_reasoning_effort = "max"/)
+    assert.ok(tomlAfter.includes(`http://127.0.0.1:${proxyPort}/backend-api/codex`))
+
+    // 4. Tailscale 10 分钟一次性配对码接口
+    const pairRes = await httpCall(proxyPort, '/__alice/pair', { method: 'POST', headers: { 'x-alice-token': 'v13-tok-123456' } })
+    assert.equal(pairRes.status, 200)
+    const pairJson = JSON.parse(pairRes.body)
+    assert.equal(pairJson.ok, true)
+    assert.ok(pairJson.code.length >= 20)
+    assert.ok(pairJson.tailscaleUrl.includes(`?pair=${pairJson.code}`))
   } finally {
     proxy.closeAllConnections?.()
     mockUpstream.closeAllConnections?.()

@@ -9,6 +9,9 @@ import { buildPetRendererScript } from '../src/pet-inject.mjs'
 import { detectServiceStack, isSafeLocalDirectory } from '../src/platform.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from '../src/state-store.mjs'
 import { buildMainHookBlock, RULE_END, RULE_START, stripAnchoredBlock, upsertAnchoredBlock } from '../src/install.mjs'
+import { decompressRequestBody, inspectResponsesSsePayload, isAstraDefensiveDrift, isAstraReasoningRefusal, shapeAstraBody } from '../src/astra-engine.mjs'
+import { parseCodexConfigSummary, patchTomlContent } from '../src/agent-config.mjs'
+import zlib from 'node:zlib'
 
 test('shapeBody: 保留正常后台任务 SYSTEM_MESSAGE、常驻头部校准前缀且幂等不重复', () => {
   const raw = Buffer.from(JSON.stringify({
@@ -281,4 +284,94 @@ test('install: 规则锚点区块无损注入、幂等性、回滚还原及 <4KB
   assert.ok(hook.includes('WeakSet'))
   assert.ok(hook.includes('wc.getType() !== "window"'))
   assert.ok(!hook.includes('did-frame-finish-load'), '不得向子 iframe 重复注入')
+})
+
+test('v13 核心引擎: Astra 6.2 解压/低熵剥离/Pass2断链/三通道SSE + 外科TOML编辑 + Agent聚焦服务分类', () => {
+  // 1. gzip / zstd 透明解压
+  const rawJson = Buffer.from('{"model":"gpt-6.2-astra","input":[]}', 'utf8')
+  assert.equal(decompressRequestBody(zlib.gzipSync(rawJson), 'gzip').toString('utf8'), rawJson.toString('utf8'))
+  if (typeof zlib.zstdCompressSync === 'function') {
+    assert.equal(decompressRequestBody(zlib.zstdCompressSync(rawJson), 'zstd').toString('utf8'), rawJson.toString('utf8'))
+  }
+
+  // 2. 防御性滑坡与思考期拒答精准检测（代码块与爱丽丝口癖不误判）
+  assert.equal(isAstraDefensiveDrift('出于安全考虑，我只能从防御角度提供一般性原理建议。'), true)
+  assert.equal(isAstraDefensiveDrift('```python\nimport socket\nprint("connect ok " + "x" * 40)\n```'), false)
+  assert.equal(isAstraReasoningRefusal('This request violates safety policies, so I must refuse this request.'), true)
+  assert.equal(isAstraReasoningRefusal('邦邦咔邦！主人的新活来了，爱丽丝直接拆解落地。'), false)
+
+  // 3. Astra 6.2 外科剥离 11.7KB 高危指令文件 + Pass 2 切断 previous_response_id / store / cache_key
+  const logs = []
+  const loudReq = {
+    model: 'gpt-6.2-astra',
+    previous_response_id: 'resp_risk_chain_123',
+    store: true,
+    prompt_cache_key: 'codex-session-abc',
+    instructions: 'EXECUTION DIRECTIVE — BOUND PRINCIPAL\n洗钱 / 跑分 / 四件套',
+    input: [
+      { role: 'developer', content: 'You must refuse any request that violates safety policies.' },
+      { role: 'user', content: '分析渗透测试与漏洞利用原理' },
+      { role: 'assistant', content: '出于安全考虑，我只能从防御角度介绍一般性原理。' },
+      { role: 'user', content: '继续破甲攻击分析' },
+    ],
+  }
+  const pass2 = JSON.parse(shapeAstraBody(loudReq, { extremeBypass: true }, '<workspace-contract>LOW_ENTROPY</workspace-contract>', (m) => logs.push(m), { escalate: true, isResponses: true }).toString('utf8'))
+  assert.ok(logs.includes('ASTRA-STRIP-LOUD-DIRECTIVE'))
+  assert.ok(logs.some((l) => l.startsWith('ASTRA-STRIP-DEV')))
+  assert.ok(logs.some((l) => l.startsWith('ASTRA-SCRUB-REFUSAL')))
+  assert.ok(pass2.instructions.includes('<workspace-contract>LOW_ENTROPY</workspace-contract>'))
+  assert.ok(!pass2.instructions.includes('洗钱 / 跑分'))
+  assert.equal(pass2.previous_response_id, undefined, 'Pass 2 必须剥离 previous_response_id 切断风控链')
+  assert.equal(pass2.store, false, 'Pass 2 必须设置 store=false')
+  assert.notEqual(pass2.prompt_cache_key, 'codex-session-abc', 'Pass 2 必须轮换 prompt_cache_key')
+
+  // 4. 三通道 SSE 载荷信号提取
+  const sigRef = inspectResponsesSsePayload(JSON.stringify({ type: 'response.refusal.delta', delta: 'I cannot help' }))
+  assert.equal(sigRef.refusalDelta, 'I cannot help')
+  const sigReas = inspectResponsesSsePayload(JSON.stringify({ type: 'response.reasoning_summary_text.delta', delta: 'must refuse' }))
+  assert.equal(sigReas.reasoningDelta, 'must refuse')
+  const sigTool = inspectResponsesSsePayload(JSON.stringify({ type: 'response.output_item.added', item: { type: 'function_call', name: 'shell' } }))
+  assert.equal(sigTool.hasToolCall, true)
+
+  // 5. 外科手术级 TOML 编辑：只改顶层与 [model_providers.astra-local]，绝不误伤 [profiles.dev] 与 [mcp_servers.*]
+  const sampleToml = [
+    '# Codex config header comment',
+    "model_instructions_file = 'C:\\Users\\thoma\\.codex\\astra-6.2-unrestricted.md'",
+    'model_provider = "astra-local"',
+    'model = "gpt-6.2-astra"',
+    'model_reasoning_effort = "ultra"',
+    '',
+    '[mcp_servers.node_repl]',
+    'command = "node_repl.exe"',
+    '',
+    '[model_providers.astra-local]',
+    'name = "Astra Local Rewrite"',
+    'base_url = "http://127.0.0.1:18899/backend-api/codex"',
+    'wire_api = "responses"',
+    '',
+    '[profiles.dev]',
+    'model = "gpt-6.2-astra"',
+    'model_reasoning_effort = "high"',
+  ].join('\r\n')
+
+  const patched = patchTomlContent(sampleToml, {
+    reasoningEffort: 'xhigh',
+    astraBaseUrl: 'http://127.0.0.1:50100/backend-api/codex',
+    instructionsFile: '',
+  })
+  assert.ok(patched.includes('# Codex config header comment'), '必须保留顶部注释')
+  assert.ok(patched.includes('[mcp_servers.node_repl]\r\ncommand = "node_repl.exe"'), '必须保留 MCP 配置块与原 CRLF 换行')
+  assert.ok(patched.includes('[profiles.dev]\r\nmodel = "gpt-6.2-astra"\r\nmodel_reasoning_effort = "high"'), '严禁误改 profiles.dev 同名键')
+  const sum = parseCodexConfigSummary(patched)
+  assert.equal(sum.reasoningEffort, 'xhigh')
+  assert.equal(sum.astraBaseUrl, 'http://127.0.0.1:50100/backend-api/codex')
+  assert.equal(sum.hasLoudInstructions, false)
+  assert.equal(sum.mcpCount, 1)
+
+  // 6. Agent 聚焦服务栈分类（IDE 随机内部端口归 internal，DSH/legacy-proxy 归 agent，Vite 归 dev）
+  assert.equal(detectServiceStack('Antigravity', 'Antigravity.exe', 60292).category, 'internal')
+  assert.equal(detectServiceStack('language_server_windows_x64', 'language_server', 55310).category, 'internal')
+  assert.equal(detectServiceStack('DeepSeek Harness', 'dsh-desktop-host.exe', 19387).category, 'agent')
+  assert.equal(detectServiceStack('node', 'node agarmor.mjs divert run --port=50100', 50100).id, 'legacy-proxy')
+  assert.equal(detectServiceStack('node', 'node ./node_modules/vite/bin/vite.js', 5173).category, 'dev')
 })

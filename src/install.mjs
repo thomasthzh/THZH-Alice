@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { openAsar, readEntry } from './asar/read.mjs'
 import { packAsar } from './asar/pack.mjs'
 import { ALICE_MARK } from './pet-inject.mjs'
-import { findHostAsarCandidates, IS_MAC } from './platform.mjs'
+import { findHostAsarCandidates, IS_MAC, IS_WIN } from './platform.mjs'
 import { ALICE_VERSION } from './proxy.mjs'
 import { atomicWriteJson, ensureIpcToken, safeLoadJson } from './state-store.mjs'
 
@@ -35,10 +35,61 @@ export function loadInstallConfig(rootDir = ROOT) {
   const cfg = safeLoadJson(join(rootDir, 'config.json'), () => ({ port: 50100 }))
   return {
     port: Number(cfg.port) || 50100,
+    astraCompatPort: Number(cfg.astraCompatPort || 18899),
     upstream: cfg.upstream || 'https://daily-cloudcode-pa.googleapis.com',
     apiUpstream: cfg.apiUpstream || 'https://generativelanguage.googleapis.com',
-    astraUpstream: cfg.astraUpstream || 'http://127.0.0.1:18899',
+    astraUpstream: cfg.astraUpstream || 'https://chatgpt.com',
   }
+}
+
+export function getWinStartupDir() {
+  if (!IS_WIN) return ''
+  return join(process.env.APPDATA || join(HOME, 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+}
+
+const CONFLICT_STARTUP_RE = /(?:无限N代|agarmor|AstraRewriteProxy|antigravity-jailbreak)/i
+
+/** 扫描可能与 THZH-Alice 抢占 :50100 / :18899 的历史开机自启项 */
+export function findConflictingStartups(startupDir = getWinStartupDir()) {
+  if (!startupDir || !existsSync(startupDir)) return []
+  const hits = []
+  try {
+    for (const name of readdirSync(startupDir)) {
+      if (CONFLICT_STARTUP_RE.test(name)) {
+        hits.push({ name, fullPath: join(startupDir, name) })
+      }
+    }
+  } catch {}
+  return hits
+}
+
+/** 将冲突开机项安全归档到 state/archived-startup/（可随时还原，绝不永久删除） */
+export function archiveConflictingStartups({ apply = false, stateDir = STATE_DIR, startupDir = getWinStartupDir() } = {}) {
+  const hits = findConflictingStartups(startupDir)
+  if (!hits.length) return { found: [], archived: [] }
+  if (!apply) {
+    for (const h of hits) {
+      console.log(`[DRY-RUN] 发现冲突开机自启项: ${h.name} -> 将安全归档至 state/archived-startup/`)
+    }
+    return { found: hits, archived: [] }
+  }
+  const archiveDir = join(stateDir, 'archived-startup')
+  mkdirSync(archiveDir, { recursive: true })
+  const archived = []
+  for (const h of hits) {
+    const dest = join(archiveDir, h.name)
+    try {
+      renameSync(h.fullPath, dest)
+      archived.push({ ...h, dest })
+      console.log(`[OK] 已安全归档冲突开机项: ${h.name} -> ${dest}`)
+    } catch (e) {
+      try {
+        copyFileSync(h.fullPath, dest)
+        console.warn(`[WARN] 仅复制备份未能移走 ${h.name}: ${e.message}`)
+      } catch {}
+    }
+  }
+  return { found: hits, archived }
 }
 
 export function findAppAsar() {
@@ -499,13 +550,19 @@ const isCli = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === res
 if (isCli) {
   const APPLY = process.argv.includes('--apply')
   const ROLLBACK = process.argv.includes('--rollback')
+  const CLEAN_STARTUP_ONLY = process.argv.includes('--clean-startup')
   if (ROLLBACK) {
     runRollback(APPLY).catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
+  } else if (CLEAN_STARTUP_ONLY) {
+    console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 冲突开机项归档 (${APPLY ? 'APPLY' : 'DRY-RUN'}) ===`)
+    const res = archiveConflictingStartups({ apply: APPLY })
+    if (!res.found.length) console.log('[OK] 未发现冲突开机自启项')
   } else {
     console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 安装器 (${APPLY ? 'APPLY' : 'DRY-RUN'}) ===`)
     try {
       updateRules({ apply: APPLY })
       cleanOldHooks(APPLY)
+      archiveConflictingStartups({ apply: APPLY })
       patchAsar(APPLY)
     } catch (e) {
       console.error('[ERR]', e.message)

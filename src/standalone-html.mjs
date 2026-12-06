@@ -139,14 +139,14 @@ html,body{margin:0;padding:0;height:100%;background:var(--shell-bg);color:var(--
       <button type="button" class="al-nav-item" data-sh-tab="tasks">
         <span class="al-nav-no">01</span>
         <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/></svg>
-        <span>任务雷达</span>
+        <span>Agent 雷达</span>
         <span class="al-nav-badge" id="sh-badge-tasks">0</span>
       </button>
       <button type="button" class="al-nav-item" data-sh-tab="ops">
         <span class="al-nav-no">02</span>
         <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>
-        <span>端口服务</span>
-        <span class="al-nav-badge" id="sh-badge-ops">--</span>
+        <span>Agent 服务栈</span>
+        <span class="al-nav-badge" id="sh-badge-ops">:${port}</span>
       </button>
       <button type="button" class="al-nav-item" data-sh-tab="tokens">
         <span class="al-nav-no">03</span>
@@ -157,7 +157,7 @@ html,body{margin:0;padding:0;height:100%;background:var(--shell-bg);color:var(--
       <button type="button" class="al-nav-item" data-sh-tab="settings">
         <span class="al-nav-no">04</span>
         <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>内核控制</span>
+        <span>引擎矩阵与控制</span>
       </button>
     </nav>
 
@@ -205,10 +205,10 @@ window.__THZH_STANDALONE__ = true;
 ${safeRenderer};
 (() => {
   const META = {
-    tasks: ['任务雷达', '全工作区多会话推进态、实时工具轨迹、子代理树与审批直通'],
-    ops: ['端口服务', '14 类技术栈指纹识别、一键浏览器直开与进程树清理'],
+    tasks: ['Agent 雷达', '统一聚焦 Antigravity + Codex (Astra 6.2) 24h 活跃会话、Git 脏文件与审批直通'],
+    ops: ['Agent 服务栈', 'AI Agent 核心栈与项目预览双分区识别，自动静默 IDE 随机通信端口'],
     tokens: ['Token 遥测', '净燃料燃烧率、KV-Cache 省费核算、双轨配额倒计时与审计流水'],
-    settings: ['内核控制', '传输链破限策略、路由热切换与 LIVE SSE 实时观测'],
+    settings: ['引擎矩阵与控制', 'Magpie 多 Agent 一屏矩阵、五层破甲跨云互救与 Tailscale 手机配对'],
   };
   const THEME_KEY = 'thzh_alice_theme_mode';
   const applyShellTheme = (mode) => {

@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { buildPetRendererScript } from '../src/pet-inject.mjs'
-import { computeTelemetryAnalytics } from '../src/proxy.mjs'
+import { ALICE_VERSION, computeTelemetryAnalytics } from '../src/proxy.mjs'
 import { buildStandaloneConsoleHtml } from '../src/standalone-html.mjs'
 
 const require = createRequire(import.meta.url)
@@ -30,35 +30,89 @@ const MOCK_TOKEN = 'visual-audit-token-123456'
 const NOW = Date.now()
 
 const MOCK_TASKS = {
-  summary: { running: 1, asking: 2, done: 1, total: 4, subagents: 3, subagentsRunning: 1 },
+  summary: {
+    running: 2, asking: 1, done: 1, total: 4,
+    subagents: 2, subagentsRunning: 1,
+    focused: 4, archived: 12,
+    engines: { antigravity: 2, codex: 2 },
+  },
   workspaces: [
     { key: 'genmap', name: 'GenMap', path: 'Z:\\Users\\thoma\\Desktop\\GenMap', color: '#38bdf8', count: 2 },
-    { key: 'ai拓客项目', name: 'AI拓客项目', path: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', color: '#a78bfa', count: 2 },
+    { key: 'thzh-alice', name: 'THZH-Alice', path: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', color: '#a78bfa', count: 2 },
   ],
   tasks: [
-    { id: '19dfdde1-0000-0000-0000-000000000001', title: 'THZH：上吧爱丽丝！v12 对标 GitHub 标杆四大面板旗舰升级', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'main', color: '#38bdf8', mtime: NOW - 15000, turns: 735, state: 'running', isRecentDone: false, stateNote: '终端执行', lastTool: '⚡ 终端执行', recentTools: ['⚡ 终端执行', '✎ 编辑代码', '🔍 网络检索'], isSubagent: false, pinned: true },
-    { id: '68708e37-0000-0000-0000-000000000002', title: 'B站增强助手逆向分析与本地签算脚本验证', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'v2/clean-slate', color: '#38bdf8', mtime: NOW - 120000, turns: 26, state: 'asking', isRecentDone: false, stateNote: '等待你的选择', lastTool: '❓ 等待决策', recentTools: ['❓ 等待决策'], isSubagent: false, pinned: false },
-    { id: '31b4de6e-0000-0000-0000-000000000003', title: 'Astra 6.2 Codex 双车道统一遥测与拒答救援联调', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'release/v12', color: '#a78bfa', mtime: NOW - 360000, turns: 182, state: 'asking', isRecentDone: false, stateNote: '等待你确认决策', lastTool: '🔔 等待审阅', recentTools: ['🔔 等待审阅'], isSubagent: false, pinned: false },
-    { id: '75a8fd06-0000-0000-0000-000000000004', title: '前端浅色珠白主题与窄屏右上角避让像素验收', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'main', color: '#a78bfa', mtime: NOW - 1200000, turns: 64, state: 'done', isRecentDone: true, stateNote: '', lastTool: '✎ 编辑代码', recentTools: ['✎ 编辑代码'], isSubagent: false, pinned: false },
+    {
+      id: '19dfdde1-0000-0000-0000-000000000001',
+      title: 'THZH：上吧爱丽丝！v13 五层破甲与 Magpie 多 Agent 控制面落地',
+      workspace: 'THZH-Alice', workspacePath: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', workspaceKey: 'thzh-alice',
+      branch: 'main', gitDirty: 6, color: '#a78bfa',
+      engine: 'antigravity', engineLabel: 'Antigravity',
+      mtime: NOW - 15000, turns: 48, state: 'running', isRecentDone: false, stateNote: '编辑代码',
+      lastTool: '编辑代码', recentTools: ['编辑代码', '终端执行'], isSubagent: false, pinned: true,
+    },
+    {
+      id: 'codex:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      title: 'GPT Astra 6.2 Responses 流式三通道早掐断与 Pass 3 跨云协议转译验证',
+      workspace: 'THZH-Alice', workspacePath: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', workspaceKey: 'thzh-alice',
+      branch: 'main', gitDirty: 6, color: '#a78bfa',
+      engine: 'codex', engineLabel: 'Codex · Astra',
+      mtime: NOW - 35000, turns: 19, state: 'running', isRecentDone: false, stateNote: '终端执行',
+      lastTool: '终端执行', recentTools: ['终端执行'], isSubagent: false, pinned: false,
+    },
+    {
+      id: '68708e37-0000-0000-0000-000000000002',
+      title: 'GenMap 地图渲染管线与自定义瓦片缓存策略确认',
+      workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap',
+      branch: 'feat/tile-cache', gitDirty: 3, color: '#38bdf8',
+      engine: 'antigravity', engineLabel: 'Antigravity',
+      mtime: NOW - 120000, turns: 26, state: 'asking', isRecentDone: false, stateNote: '等待你的选择',
+      lastTool: '等待决策', recentTools: ['等待决策'], isSubagent: false, pinned: false,
+    },
+    {
+      id: 'codex:bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+      title: 'Codex 离线协议还原与二进制特征比对脚本生成',
+      workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap',
+      branch: 'feat/tile-cache', gitDirty: 3, color: '#38bdf8',
+      engine: 'codex', engineLabel: 'Codex · Astra',
+      mtime: NOW - 900000, turns: 14, state: 'done', isRecentDone: true, stateNote: '',
+      lastTool: '编辑代码', recentTools: ['编辑代码'], isSubagent: false, pinned: false,
+    },
   ],
 }
 
 const MOCK_OPS = {
   ok: true,
+  internalHidden: 9,
   services: [
-    { port: 50100, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Alice Core', stackColor: '#bfafff', httpOpenable: true, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'node C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice\\src\\proxy.mjs', self: true },
-    { port: 5173, addr: '0.0.0.0', exposed: true, pid: 9932, name: 'node', stack: 'Vite', stackColor: '#a78bfa', httpOpenable: true, project: 'GenMap', mem: 214, cpu: 48.6, cmdPreview: 'node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port 5173', self: false },
-    { port: 18899, addr: '127.0.0.1', exposed: false, pid: 26636, name: 'node', stack: 'Astra 6.2', stackColor: '#38bdf8', httpOpenable: false, project: 'Astra-Proxy', mem: 54, cpu: 9.4, cmdPreview: 'node astra-rewrite-proxy.mjs --port 18899', self: false },
-    { port: 8000, addr: '127.0.0.1', exposed: false, pid: 31108, name: 'python', stack: 'Python Web', stackColor: '#facc15', httpOpenable: true, project: 'AI拓客项目', mem: 138, cpu: 22.1, cmdPreview: 'uvicorn app.main:app --reload --port 8000', self: false },
+    { port: 50100, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Alice Core', stackId: 'alice', stackColor: '#bfafff', category: 'agent', roleNote: '统一代理内核与指挥舱', httpOpenable: true, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'node C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice\\src\\proxy.mjs', self: true },
+    { port: 18899, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Astra 6.2', stackId: 'astra', stackColor: '#38bdf8', category: 'agent', roleNote: 'Codex Responses 改写通道', httpOpenable: false, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'THZH-Alice v13 unified compat listener :18899', self: false },
+    { port: 19387, addr: '127.0.0.1', exposed: false, pid: 24910, name: 'DeepSeek Harness', stack: 'DSH', stackId: 'dsh', stackColor: '#38bdf8', category: 'agent', roleNote: 'DeepSeek Harness 桌面宿主', httpOpenable: false, project: '', mem: 118, cpu: 12.8, cmdPreview: 'dsh-desktop-host.exe --profile desktop', self: false },
+    { port: 7897, addr: '127.0.0.1', exposed: false, pid: 8820, name: 'mihomo', stack: 'Proxy', stackId: 'proxy', stackColor: '#f2c574', category: 'agent', roleNote: '上游网络加速隧道', httpOpenable: false, project: '', mem: 36, cpu: 19.1, cmdPreview: 'mihomo.exe -d clash-verge', self: false },
+    { port: 5173, addr: '0.0.0.0', exposed: true, pid: 9932, name: 'node', stack: 'Vite', stackId: 'vite', stackColor: '#a78bfa', category: 'dev', roleNote: '前端热更新预览服务', httpOpenable: true, project: 'GenMap', mem: 214, cpu: 48.6, cmdPreview: 'node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port 5173', self: false },
+    { port: 8000, addr: '127.0.0.1', exposed: false, pid: 31108, name: 'python', stack: 'Python Web', stackId: 'pyweb', stackColor: '#facc15', category: 'dev', roleNote: 'Python Web API 服务', httpOpenable: true, project: 'AI拓客项目', mem: 138, cpu: 22.1, cmdPreview: 'uvicorn app.main:app --reload --port 8000', self: false },
+  ],
+}
+
+const MOCK_AGENTS = {
+  ok: true,
+  port: 50100,
+  compatPort: 18899,
+  tailscaleHost: 'zhou12600kf.tailb8f499.ts.net',
+  remoteTailscale: false,
+  agents: [
+    { id: 'antigravity', name: 'Antigravity', engine: 'Gemini 4 Neon', installed: true, online: true, route: 'native', thinkingBudget: -1, extremeBypass: true, refusalRetry: true, crossCloudFallback: true, warning: '' },
+    { id: 'codex', name: 'Codex · Astra', engine: 'gpt-6.2-astra', installed: true, online: true, oauthOk: true, reasoningEffort: 'ultra', provider: 'astra-local', gatewayMode: 'alice-unified', hasLoudInstructions: true, mcpCount: 3, warning: '仍挂载 11.7KB 旧版高危指令文件，建议一键切换低熵内核帧' },
+    { id: 'dsh', name: 'DeepSeek Harness', engine: 'DSH Desktop', installed: true, online: true, port: 19387, pid: 24910, warning: '' },
+    { id: 'local-llm', name: 'Local LLM 兜底槽', engine: 'qwen2.5:14b', installed: false, online: false, baseUrl: '', warning: '' },
   ],
 }
 
 const RAW_MOCK_STATS = {
-  date: '2026-12-06',
-  today: { input: 148177199, cached: 132197629, output: 873945, thoughts: 314976, requests: 575, rescued: 3 },
+  date: '2026-12-07',
+  today: { input: 148177199, cached: 132197629, output: 873945, thoughts: 314976, requests: 575, rescued: 4 },
   byModel: {
     'gemini-4-neon-xhigh': { input: 91642590, cached: 81579983, output: 575219, thoughts: 195735, requests: 329 },
-    'astra-6.2': { input: 32347707, cached: 28438860, output: 137350, thoughts: 73556, requests: 132 },
+    'gpt-6.2-astra': { input: 32347707, cached: 28438860, output: 137350, thoughts: 73556, requests: 132 },
     'gemini-4-neon-medium': { input: 24186902, cached: 22178786, output: 161376, thoughts: 45685, requests: 114 },
   },
   hourly: Array.from({ length: 24 }, (_, h) => {
@@ -85,12 +139,12 @@ const RAW_MOCK_STATS = {
     ],
   },
   dailyArchive: [
-    { date: '2026-12-04', today: { input: 68400000, cached: 64900000, output: 386000, thoughts: 144000, requests: 262 } },
-    { date: '2026-12-05', today: { input: 99100000, cached: 92400000, output: 518000, thoughts: 261000, requests: 391 } },
+    { date: '2026-12-05', today: { input: 68400000, cached: 64900000, output: 386000, thoughts: 144000, requests: 262 } },
+    { date: '2026-12-06', today: { input: 99100000, cached: 92400000, output: 518000, thoughts: 261000, requests: 391 } },
   ],
   history: Array.from({ length: 16 }, (_, i) => ({
     at: NOW - (16 - i) * 180000,
-    model: i % 3 === 0 ? 'astra-6.2' : 'gemini-4-neon-xhigh',
+    model: i % 3 === 0 ? 'gpt-6.2-astra' : 'gemini-4-neon-xhigh',
     input: 240000 + i * 24000,
     cached: 224000 + i * 22800,
     output: 900 + (i % 5) * 650,
@@ -103,15 +157,15 @@ const RAW_MOCK_STATS = {
   })),
   last: {
     at: NOW,
-    model: 'gemini-4-neon-xhigh',
-    input: 624200,
-    cached: 604800,
-    output: 1280,
-    thoughts: 940,
-    tps: 117,
-    streamTps: 135,
-    ttftMs: 1120,
-    elapsedMs: 5100,
+    model: 'gpt-6.2-astra',
+    input: 412800,
+    cached: 388200,
+    output: 1460,
+    thoughts: 780,
+    tps: 124,
+    streamTps: 142,
+    ttftMs: 980,
+    elapsedMs: 4800,
     singleBurst: false,
   },
 }
@@ -124,18 +178,20 @@ const MOCK_SETTINGS = {
   petAnimate: false,
   extremeBypass: true,
   refusalRetry: true,
+  crossCloudFallback: true,
   stripOfficialSystem: true,
+  remoteTailscale: false,
   thinkingBudget: -1,
   neonRoute: 'native',
 }
 
 const MOCK_LOGS = [
-  '2026-12-06T13:16:19.695Z SHAPE sys 88975->8148',
-  '2026-12-06T13:16:19.696Z PREFILL-ANCHOR',
-  '2026-12-06T13:16:31.153Z REFUSAL-INTERCEPT [thought-early] -> AUTO-ESCALATE',
-  '2026-12-06T13:16:31.154Z RESCUE-SHAPE reframed=1 rotate=session+trajectory temp=0.90',
-  '2026-12-06T13:16:39.210Z USAGE model=astra-6.2 in=10420(cache=7846) out=680 think=310 ttft=1820ms 142tok/s',
-  '2026-12-06T13:19:23.333Z USAGE model=gemini-4-neon-xhigh in=624200(cache=604800) out=1280 think=940 ttft=1120ms 135tok/s',
+  '2026-12-07T01:46:19.695Z ASTRA-STRIP-LOUD-DIRECTIVE',
+  '2026-12-07T01:46:19.696Z ASTRA-SHAPE responses model=gpt-6.2-astra ins=1340B',
+  '2026-12-07T01:46:24.153Z REFUSAL-INTERCEPT [Pass1->Pass2] "[refusal-evt]" -> AUTO-ESCALATE',
+  '2026-12-07T01:46:24.154Z ASTRA-RESCUE-SHAPE reframed=2 decouple=prev_resp_id+store=false+cache_key',
+  '2026-12-07T01:46:31.210Z PASS3-CROSSCLOUD-RESCUE lane=astra via=gemini-crosscloud chars=3420',
+  '2026-12-07T01:47:02.333Z USAGE model=gpt-6.2-astra in=412800(cache=388200) out=1460 think=780 ttft=980ms 142tok/s',
 ]
 
 function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
@@ -148,7 +204,7 @@ function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>GenMap - Antigravity</title>
+<title>THZH-Alice - Antigravity</title>
 <style>
   html,body{margin:0;padding:0;width:100%;height:100%;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow:hidden}
   .wb{display:flex;height:100vh;width:100vw}
@@ -164,10 +220,10 @@ function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
 </head>
 <body>
 <div class="wb">
-  <div class="sidebar"><b>GenMap</b><br/><br/>src/<br/>docs/<br/>tests/</div>
+  <div class="sidebar"><b>THZH-Alice</b><br/><br/>src/<br/>assets/<br/>tests/</div>
   <div class="main">
     <div class="chat-log">
-      <div class="msg">模拟 Antigravity 聊天画布 (${theme} / composer=${composerWidth}px) —— 验证 v12 GitHub 旗舰级指挥舱视觉效果。</div>
+      <div class="msg">模拟 Antigravity 聊天画布 (${theme} / composer=${composerWidth}px) —— 验证 v${ALICE_VERSION} 多 Agent 旗舰指挥舱视觉回归。</div>
     </div>
     <div class="composer">
       <textarea placeholder="Ask anything, @ to mention, / for actions"></textarea>
@@ -210,7 +266,7 @@ const server = createServer((req, res) => {
   }
   if (req.url.startsWith('/__alice/stream')) {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'access-control-allow-origin': '*' })
-    res.write('event: hello\ndata: {"version":"12.0.0"}\n\n')
+    res.write(`event: hello\ndata: {"version":"${ALICE_VERSION}"}\n\n`)
     sseConns.add(res)
     req.on('close', () => sseConns.delete(res))
     return
@@ -218,16 +274,30 @@ const server = createServer((req, res) => {
   if (req.url === '/__alice/alive') {
     res.writeHead(200, cors)
     return res.end(JSON.stringify({
-      ok: true, version: '12.0.0', pid: 41916, name: 'THZH：上吧爱丽丝！',
+      ok: true, version: ALICE_VERSION, pid: 41916, name: 'THZH：上吧爱丽丝！',
       active: 1, total: 575, uptimeSec: 842,
-      proxyMode: 'system-proxy', proxyHost: '127.0.0.1:7897', frameBytes: 2420, rescuedToday: 3,
+      proxyMode: 'system-proxy', proxyHost: '127.0.0.1:7897',
+      frameBytes: 2420, astraFrameBytes: 1340, rescuedToday: 4, codexOauthOk: true,
       last: MOCK_STATS.last, today: MOCK_STATS.today,
       contextGauge: MOCK_ANALYTICS.contextGauge,
       savedUsd: MOCK_ANALYTICS.savedUsd,
       costUsd: MOCK_ANALYTICS.costUsd,
       burnNetTokPerMin: MOCK_ANALYTICS.burnNetTokPerMin,
-      taskMeta: { summary: MOCK_TASKS.summary, activeProjects: ['GenMap'], askingProjects: ['GenMap', 'AI拓客项目'] },
+      taskMeta: { summary: MOCK_TASKS.summary, activeProjects: ['THZH-Alice'], askingProjects: ['GenMap'] },
       settings: MOCK_SETTINGS,
+    }))
+  }
+  if (req.url === '/__alice/agents') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_AGENTS)) }
+  if (req.url === '/__alice/agents/update') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_AGENTS)) }
+  if (req.url === '/__alice/pair') {
+    res.writeHead(200, cors)
+    return res.end(JSON.stringify({
+      ok: true,
+      code: 'a1b2c3d4e5f6a1b2c3d4e5f6',
+      expiresAt: NOW + 600000,
+      remoteTailscale: true,
+      localUrl: `http://127.0.0.1:${port}/?pair=a1b2c3d4e5f6a1b2c3d4e5f6`,
+      tailscaleUrl: `http://zhou12600kf.tailb8f499.ts.net:${port}/?pair=a1b2c3d4e5f6a1b2c3d4e5f6`,
     }))
   }
   if (req.url === '/__alice/logs') { res.writeHead(200, cors); return res.end(JSON.stringify({ ok: true, lines: MOCK_LOGS })) }
@@ -237,15 +307,14 @@ const server = createServer((req, res) => {
     opsCallCount++
     const list = MOCK_OPS.services.map((s) => s.port === 5173 && opsCallCount >= 2 ? { ...s, pid: 14880 } : s)
     res.writeHead(200, cors)
-    return res.end(JSON.stringify({ ok: true, services: list }))
+    return res.end(JSON.stringify({ ok: true, services: list, internalHidden: MOCK_OPS.internalHidden }))
   }
   if (req.url === '/__alice/stats') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_STATS)) }
   if (req.url === '/__alice/settings') { res.writeHead(200, cors); return res.end(JSON.stringify({ ok: true, settings: MOCK_SETTINGS })) }
   if (req.url === '/dark') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('dark', 760)) }
-  if (req.url === '/light') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('light', 360)) }
   if (req.url === '/light-wide') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('light', 760)) }
   if (req.url === '/standalone') {
-    const html = buildStandaloneConsoleHtml({ version: '12.1.0', port, rendererScript: buildPetRendererScript(port, MOCK_TOKEN) })
+    const html = buildStandaloneConsoleHtml({ version: ALICE_VERSION, port, rendererScript: buildPetRendererScript(port, MOCK_TOKEN) })
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     return res.end(html)
   }
@@ -274,70 +343,60 @@ try {
   })
   console.log('GEOM_DARK:', JSON.stringify(geom))
 
-  // 1. 任务雷达：点击爱丽丝 -> 切 ALL 展示 Approval Banner + 实时工具徽章，再切 Mission Grid 实拍
+  // 1. 多引擎 Agent 任务雷达（分组视图含 Codex·Astra 徽标 + Git +6改）
   await page.click('#thzh-alice-avatar')
   await page.waitForTimeout(260)
   await page.click('.al-flt:first-child')
   await page.waitForTimeout(200)
-  await page.screenshot({ path: join(OUT_DIR, '01_v12_radar_grouped.png') })
+  await page.screenshot({ path: join(OUT_DIR, '01_v13_radar_multi_agent.png') })
 
   await page.click('#thzh-btn-grid')
   await page.waitForTimeout(200)
-  await page.screenshot({ path: join(OUT_DIR, '02_v12_radar_grid.png') })
+  await page.screenshot({ path: join(OUT_DIR, '02_v13_radar_grid.png') })
   await page.click('#thzh-btn-grid')
 
-  // 2. Raycast `/` 快捷命令面板
-  await page.fill('#thzh-alice-q', '/')
-  await page.waitForTimeout(180)
-  await page.screenshot({ path: join(OUT_DIR, '03_v12_slash_commands.png') })
-  await page.fill('#thzh-alice-q', '')
-
-  // 3. 本地服务 Port Radar（技术栈徽标 + 打开浏览器 + 展开命令行 + 端口换班）
+  // 2. 双分区 AI Agent 服务栈（Agent 核心栈 + 项目预览 + 静默 9 个随机端口提示条）
   await page.click('.al-tab[data-tab="ops"]')
   await page.waitForTimeout(280)
   await page.click('#thzh-ops-ref')
   await page.waitForTimeout(280)
-  await page.click('.ops-row:nth-child(2) .ops-info')
-  await page.waitForTimeout(160)
-  await page.screenshot({ path: join(OUT_DIR, '04_v12_ops_port_radar.png') })
+  await page.screenshot({ path: join(OUT_DIR, '03_v13_ops_agent_stack.png') })
 
-  // 4. Token 遥测（燃烧率 + 缓存省费 + 上下文压力 + CodexBar 配额倒计时与步调 + Sparkline + 24h 热力格）
+  // 3. Token 遥测
   await page.click('.al-tab[data-tab="tokens"]')
-  await page.waitForTimeout(300)
-  await page.click('.tk-slot[data-hidx="10"]')
-  await page.waitForTimeout(160)
-  await page.screenshot({ path: join(OUT_DIR, '05_v12_tokens_telemetry.png') })
+  await page.waitForTimeout(280)
+  await page.screenshot({ path: join(OUT_DIR, '04_v13_tokens_telemetry.png') })
 
-  // 5. 控制中心 + LIVE SSE 实时日志抽屉
+  // 4. 控制中心顶部（Magpie 多 Agent 矩阵 + 五层破甲 + Pass 3 跨云互救）
   await page.click('.al-tab[data-tab="settings"]')
-  await page.waitForTimeout(220)
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: join(OUT_DIR, '05_v13_settings_magpie_top.png') })
+
+  // 5. 控制中心底部（Tailscale 手机配对码生成 + LIVE SSE 日志抽屉）
+  await page.click('#thzh-cfg-pair')
+  await page.waitForTimeout(200)
   await page.click('#thzh-cfg-logs')
-  await page.waitForTimeout(260)
+  await page.waitForTimeout(240)
   await page.evaluate(() => { const b = document.querySelector('#thzh-alice-panel .al-body'); if (b) b.scrollTop = b.scrollHeight })
-  await page.waitForTimeout(140)
-  await page.screenshot({ path: join(OUT_DIR, '06_v12_settings_live_sse.png') })
+  await page.waitForTimeout(160)
+  await page.screenshot({ path: join(OUT_DIR, '06_v13_settings_pair_logs.png') })
 
-  // 6. 浅色宽屏遥测面板（验证 .thzh-light 珠白玻璃与新控件可读性）
-  const lightWide = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })
-  lightWide.on('pageerror', (e) => pageErrors.push(e.message))
-  await lightWide.goto(`http://127.0.0.1:${port}/light-wide`, { waitUntil: 'networkidle' })
-  await lightWide.evaluate(rendererJs)
-  await lightWide.waitForTimeout(350)
-  await lightWide.click('#thzh-alice-avatar')
-  await lightWide.waitForTimeout(240)
-  await lightWide.click('.al-tab[data-tab="tokens"]')
-  await lightWide.waitForTimeout(260)
-  await lightWide.screenshot({ path: join(OUT_DIR, '07_v12_light_tokens.png') })
-
-  // 7. 独立桌面级控制台（Clash Verge Rev × Stripe × idea.thomasthzh.top ArchiveDesign：深墨态 + 暖纸态）
+  // 6. 独立桌面级控制台：深墨态（引擎矩阵与控制）+ 暖纸态（Agent 服务栈 & Agent 雷达）
   const stand = await browser.newPage({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 })
   stand.on('pageerror', (e) => pageErrors.push(e.message))
-  await stand.goto(`http://127.0.0.1:${port}/standalone`, { waitUntil: 'domcontentloaded' })
+  await stand.goto(`http://127.0.0.1:${port}/standalone#settings`, { waitUntil: 'domcontentloaded' })
   await stand.waitForTimeout(550)
-  await stand.screenshot({ path: join(OUT_DIR, '08_v12_standalone_dark.png') })
+  await stand.screenshot({ path: join(OUT_DIR, '07_v13_standalone_magpie_dark.png') })
+
   await stand.click('[data-sh-theme="light"]')
-  await stand.waitForTimeout(260)
-  await stand.screenshot({ path: join(OUT_DIR, '09_v12_standalone_paper_light.png') })
+  await stand.waitForTimeout(240)
+  await stand.click('[data-sh-tab="ops"]')
+  await stand.waitForTimeout(300)
+  await stand.screenshot({ path: join(OUT_DIR, '08_v13_standalone_ops_paper.png') })
+
+  await stand.click('[data-sh-tab="tasks"]')
+  await stand.waitForTimeout(300)
+  await stand.screenshot({ path: join(OUT_DIR, '09_v13_standalone_radar_paper.png') })
 
   console.log('PAGE_ERRORS:', JSON.stringify(pageErrors))
   console.log('SCREENSHOTS_DIR:', OUT_DIR)
