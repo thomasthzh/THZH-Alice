@@ -187,32 +187,61 @@ function readProgressiveTail(filePath, size) {
   }
 }
 
+const TOOL_LABELS = {
+  run_command: '⚡ 终端执行',
+  edit_file: '✎ 编辑代码',
+  write_file: '✎ 写入文件',
+  read_file: '📄 读取代码',
+  search_web: '🔍 网络检索',
+  invoke_subagent: '🤖 调度子代理',
+  ask_question: '❓ 等待决策',
+  notify_user: '🔔 等待审阅',
+  browser_subagent: '🌐 浏览器操作',
+}
+
+function extractRecentTools(tailObjs) {
+  const out = []
+  for (const obj of (tailObjs || [])) {
+    const calls = Array.isArray(obj?.tool_calls) ? obj.tool_calls : []
+    for (const tc of calls) {
+      const raw = String(tc?.name || '').trim()
+      if (!raw) continue
+      const label = TOOL_LABELS[raw] || ('⚙ ' + raw.slice(0, 18))
+      if (!out.includes(label)) out.push(label)
+      if (out.length >= 3) return out
+    }
+  }
+  return out
+}
+
 export function detectSessionState(tailObjs, mtime, nowMs = Date.now()) {
   const ageMs = nowMs - mtime
-  if (!tailObjs || !tailObjs.length) return { state: ageMs < 25000 ? 'running' : 'done', stateNote: '' }
+  const recentTools = extractRecentTools(tailObjs)
+  const lastTool = recentTools[0] || ''
+  if (!tailObjs || !tailObjs.length) return { state: ageMs < 25000 ? 'running' : 'done', stateNote: '', lastTool, recentTools }
 
   const lastObj = tailObjs[0]
   const toolCalls = Array.isArray(lastObj.tool_calls) ? lastObj.tool_calls : []
 
   if (toolCalls.some((tc) => tc.name === 'ask_question')) {
-    return { state: 'asking', stateNote: '等待你的选择' }
+    return { state: 'asking', stateNote: '等待你的选择', lastTool: TOOL_LABELS.ask_question, recentTools }
   }
   if (toolCalls.some((tc) => tc.name === 'notify_user' && (tc.arguments?.BlockedOnUser === true || tc.args?.BlockedOnUser === true))) {
-    return { state: 'asking', stateNote: '等待你审阅放行' }
+    return { state: 'asking', stateNote: '等待你审阅放行', lastTool: TOOL_LABELS.notify_user, recentTools }
   }
   if (lastObj.status === 'RUNNING' || lastObj.type === 'USER_INPUT' || toolCalls.length > 0) {
-    if (ageMs < 90000) return { state: 'running', stateNote: '正在执行步骤' }
+    if (ageMs < 90000) return { state: 'running', stateNote: lastTool ? lastTool.replace(/^[^\s]+\s*/, '') : '正在执行步骤', lastTool, recentTools }
   }
   if (lastObj.status === 'ERROR' || lastObj.type === 'ERROR_MESSAGE') {
-    if (ageMs < 3600000) return { state: 'asking', stateNote: '遇到异常需关注' }
+    if (ageMs < 3600000) return { state: 'asking', stateNote: '遇到异常需关注', lastTool, recentTools }
   }
   if (lastObj.type === 'PLANNER_RESPONSE' && lastObj.status === 'DONE') {
     const tailText = String(lastObj.content || '').trim().slice(-140)
     if (ageMs < 600000 && /(请确认|请先确认|需要你确认|选哪个|是否继续|要不要现在)/.test(tailText)) {
-      return { state: 'asking', stateNote: '等待你确认决策' }
+      return { state: 'asking', stateNote: '等待你确认决策', lastTool, recentTools }
     }
   }
-  return { state: 'done', stateNote: '' }
+  return { state: 'done', stateNote: '', lastTool, recentTools }
 }
 
 export function scanTasks(stateDir, limit = 40, opts = {}) {
@@ -228,6 +257,8 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
     .filter((d) => d.isDirectory() && /^[0-9a-f-]{36}$/i.test(d.name))
 
   const rows = []
+  let subagentTotal = 0
+  let subagentRunning = 0
   for (const d of dirs) {
     const id = d.name
     const transcript = join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl')
@@ -275,31 +306,23 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
       }
 
       const isSubagent = hasTranscript ? !hasUserInput : !existsSync(dbFile)
-      if (isSubagent && !includeSubagents) {
-        cached = {
-          mtime,
-          cachedAt: nowMs,
-          isSubagent: true,
-          title: title || ('子任务 ' + id.slice(0, 8)),
-          workspace: '通用会话',
-          workspacePath: '',
-          branch: '',
-          turns: headLines.length,
-          state: 'done',
-          stateNote: '',
-          tailObjs: [],
-        }
-        metaCache.set(id, cached)
-        continue
+      let subTitle = title
+      if (isSubagent && !subTitle && headLines.length) {
+        try {
+          const first = JSON.parse(headLines[0])
+          if (first?.content) subTitle = cleanPreview(first.content)
+        } catch {}
       }
 
-      const dbMeta = readDbMeta(dbFile)
-      let workspace = dbMeta?.workspaceName || '通用会话'
+      const dbMeta = isSubagent ? null : readDbMeta(dbFile)
+      let workspace = isSubagent ? '子代理 (Subagent)' : (dbMeta?.workspaceName || '通用会话')
       let workspacePath = dbMeta?.workspacePath || ''
       const branch = dbMeta?.branch || ''
       let turns = dbMeta?.stepsCount || 0
       let state = 'done'
       let stateNote = ''
+      let lastTool = ''
+      let recentTools = []
       let tailObjs = []
 
       if (hasTranscript && trSize > 0) {
@@ -307,13 +330,15 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
           const tailRes = readProgressiveTail(transcript, trSize)
           tailObjs = tailRes.tailObjs
           if (!turns) turns = trSize <= 16384 ? headLines.length : Math.max(headLines.length, Math.round(trSize / 950))
-          if (workspace === '通用会话') {
+          if (!isSubagent && workspace === '通用会话') {
             const fb = extractWorkspaceFallback(headStr + '\n' + tailRes.tailStr)
             if (fb.name !== '通用会话') { workspace = fb.name; workspacePath = fb.path }
           }
           const stInfo = detectSessionState(tailObjs, mtime, nowMs)
           state = stInfo.state
           stateNote = stInfo.stateNote
+          lastTool = stInfo.lastTool || ''
+          recentTools = stInfo.recentTools || []
         } catch {}
       }
 
@@ -321,13 +346,15 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
         mtime,
         cachedAt: nowMs,
         isSubagent,
-        title: title || ('会话 ' + id.slice(0, 8)),
+        title: (isSubagent ? subTitle : title) || ((isSubagent ? '子任务 ' : '会话 ') + id.slice(0, 8)),
         workspace,
         workspacePath,
         branch,
         turns,
         state,
         stateNote,
+        lastTool,
+        recentTools,
         tailObjs,
       }
       metaCache.set(id, cached)
@@ -336,9 +363,13 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
       const stInfo = detectSessionState(cached.tailObjs || [], cached.mtime, nowMs)
       cached.state = stInfo.state
       cached.stateNote = stInfo.stateNote
+      cached.lastTool = stInfo.lastTool || ''
+      cached.recentTools = stInfo.recentTools || []
       cached.cachedAt = nowMs
     }
 
+    if (cached.isSubagent) subagentTotal++
+    if (cached.isSubagent && cached.state === 'running') subagentRunning++
     if (cached.isSubagent && !includeSubagents) continue
     const recentCutoff = nowMs - RECENT_DONE_WINDOW_MS
     rows.push({
@@ -348,17 +379,20 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
       workspacePath: cached.workspacePath || '',
       workspaceKey: (cached.workspacePath || cached.workspace).toLowerCase(),
       branch: cached.branch || '',
-      color: hashColor(cached.workspace),
+      color: cached.isSubagent ? '#f472b6' : hashColor(cached.workspace),
       mtime: Math.round(mtime),
       turns: cached.turns,
       state: cached.state,
       stateNote: cached.stateNote,
+      lastTool: cached.lastTool || '',
+      recentTools: cached.recentTools || [],
+      isSubagent: Boolean(cached.isSubagent),
       isRecentDone: cached.state === 'done' && mtime >= recentCutoff,
       pinned: Boolean(pins[id]),
     })
   }
 
-  const summary = { running: 0, asking: 0, done: 0, total: rows.length }
+  const summary = { running: 0, asking: 0, done: 0, total: rows.length, subagents: subagentTotal, subagentsRunning: subagentRunning }
   for (const t of rows) {
     if (t.state === 'running') summary.running++
     else if (t.state === 'asking') summary.asking++

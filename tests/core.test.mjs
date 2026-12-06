@@ -4,9 +4,9 @@ import { Script } from 'node:vm'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isHardRefusalText, isThoughtRefusalText, reframeRefusedText, shapeBody, shapeOpenAIBody } from '../src/proxy.mjs'
+import { computeTelemetryAnalytics, isHardRefusalText, isThoughtRefusalText, reframeRefusedText, shapeBody, shapeOpenAIBody } from '../src/proxy.mjs'
 import { buildPetRendererScript } from '../src/pet-inject.mjs'
-import { isSafeLocalDirectory } from '../src/platform.mjs'
+import { detectServiceStack, isSafeLocalDirectory } from '../src/platform.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from '../src/state-store.mjs'
 import { buildMainHookBlock, RULE_END, RULE_START, stripAnchoredBlock, upsertAnchoredBlock } from '../src/install.mjs'
 
@@ -186,6 +186,52 @@ test('v11 核心能力: flash-lite 豁免、OpenAI/Astra 车道整形、思考�
   // 4. UNC 路径拒绝，防止 NTLM 哈希泄露
   assert.equal(isSafeLocalDirectory('\\\\evil-server\\share'), false)
   assert.equal(isSafeLocalDirectory('//evil-server/share'), false)
+})
+
+test('v12 标杆对标能力: 燃烧率/缓存省费/配额倒计时Pacing + 技术栈指纹识别', () => {
+  const nowMs = Date.parse('2026-12-06T14:25:00Z')
+  const an = computeTelemetryAnalytics({
+    date: '2026-12-06',
+    byModel: {
+      'gemini-4-neon-xhigh': { input: 50000000, cached: 45000000, output: 200000, thoughts: 100000, requests: 80 },
+    },
+    last: { model: 'gemini-4-neon-xhigh', input: 620000, cached: 600000, output: 1200, thoughts: 400 },
+    history: [
+      { at: nowMs - 20 * 60000, model: 'gemini-4-neon-xhigh', input: 200000, cached: 180000, output: 1000, thoughts: 500 },
+      { at: nowMs - 5 * 60000, model: 'gemini-4-neon-xhigh', input: 300000, cached: 270000, output: 2000, thoughts: 1000 },
+    ],
+    quota: {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.92, resetTime: '2026-12-06T18:55:00Z' },
+          ],
+        },
+        {
+          displayName: 'Claude and GPT models',
+          buckets: [
+            { bucketId: '3p-5h', window: '5h', remainingFraction: 0.10, resetTime: '2026-12-06T15:15:00Z' },
+          ],
+        },
+      ],
+    },
+  }, nowMs)
+
+  assert.ok(an.savedUsd > 70, `缓存应显著省费，实得=$${an.savedUsd}`)
+  assert.ok(an.burnNetTokPerMin > 0, '近 60 分钟净燃烧率应大于 0')
+  assert.equal(an.contextGauge.pct, 62)
+  assert.equal(an.contextGauge.level, 'warm')
+  assert.equal(an.quotaCards.length, 2)
+  assert.match(an.quotaCards[0].resetLabel, /4h 30m/)
+  assert.equal(an.quotaCards[1].pace, 'critical')
+  assert.equal(an.hourly.length, 24)
+
+  // 技术栈指纹识别（Quay Port Radar 对标）
+  assert.equal(detectServiceStack('node', 'node ./node_modules/vite/bin/vite.js', 5173).label, 'Vite')
+  assert.equal(detectServiceStack('node', 'node astra-rewrite-proxy.mjs', 18899).label, 'Astra 6.2')
+  assert.equal(detectServiceStack('python', 'uvicorn main:app --port 8000', 8000).httpOpenable, true)
+  assert.equal(detectServiceStack('mihomo', 'mihomo -d config', 7897).label, 'Proxy')
 })
 
 test('state-store: 原子写入、.bak 自动灾备恢复与本地日期键', () => {

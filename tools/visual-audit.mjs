@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { buildPetRendererScript } from '../src/pet-inject.mjs'
+import { computeTelemetryAnalytics } from '../src/proxy.mjs'
 
 const require = createRequire(import.meta.url)
 // 复用本机已安装的 playwright-core，零额外依赖
@@ -25,87 +26,96 @@ const OUT_DIR = join(ROOT, 'state', 'visual-audit')
 mkdirSync(OUT_DIR, { recursive: true })
 
 const MOCK_TOKEN = 'visual-audit-token-123456'
+const NOW = Date.now()
 
 const MOCK_TASKS = {
-  summary: { running: 1, asking: 2, done: 1, total: 4 },
+  summary: { running: 1, asking: 2, done: 1, total: 4, subagents: 3, subagentsRunning: 1 },
   workspaces: [
     { key: 'genmap', name: 'GenMap', path: 'Z:\\Users\\thoma\\Desktop\\GenMap', color: '#38bdf8', count: 2 },
     { key: 'ai拓客项目', name: 'AI拓客项目', path: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', color: '#a78bfa', count: 2 },
   ],
   tasks: [
-    { id: '19dfdde1-0000-0000-0000-000000000001', title: 'THZH：上吧爱丽丝！v11 跨平台旗舰发布与微引导重构', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'main', color: '#38bdf8', mtime: Date.now() - 20000, turns: 735, state: 'running', isRecentDone: false, stateNote: '正在执行步骤', pinned: true },
-    { id: '68708e37-0000-0000-0000-000000000002', title: 'B站增强助手逆向分析与本地签算脚本验证', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'v2/clean-slate', color: '#38bdf8', mtime: Date.now() - 120000, turns: 26, state: 'asking', isRecentDone: false, stateNote: '等待你的选择', pinned: false },
-    { id: '31b4de6e-0000-0000-0000-000000000003', title: 'Astra 6.2 Codex 双车道统一遥测与拒答救援联调', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'release/v11', color: '#a78bfa', mtime: Date.now() - 360000, turns: 182, state: 'asking', isRecentDone: false, stateNote: '等待你确认决策', pinned: false },
-    { id: '75a8fd06-0000-0000-0000-000000000004', title: '前端浅色珠白主题与窄屏右上角避让像素验收', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'main', color: '#a78bfa', mtime: Date.now() - 1200000, turns: 64, state: 'done', isRecentDone: true, stateNote: '', pinned: false },
+    { id: '19dfdde1-0000-0000-0000-000000000001', title: 'THZH：上吧爱丽丝！v12 对标 GitHub 标杆四大面板旗舰升级', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'main', color: '#38bdf8', mtime: NOW - 15000, turns: 735, state: 'running', isRecentDone: false, stateNote: '终端执行', lastTool: '⚡ 终端执行', recentTools: ['⚡ 终端执行', '✎ 编辑代码', '🔍 网络检索'], isSubagent: false, pinned: true },
+    { id: '68708e37-0000-0000-0000-000000000002', title: 'B站增强助手逆向分析与本地签算脚本验证', workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap', branch: 'v2/clean-slate', color: '#38bdf8', mtime: NOW - 120000, turns: 26, state: 'asking', isRecentDone: false, stateNote: '等待你的选择', lastTool: '❓ 等待决策', recentTools: ['❓ 等待决策'], isSubagent: false, pinned: false },
+    { id: '31b4de6e-0000-0000-0000-000000000003', title: 'Astra 6.2 Codex 双车道统一遥测与拒答救援联调', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'release/v12', color: '#a78bfa', mtime: NOW - 360000, turns: 182, state: 'asking', isRecentDone: false, stateNote: '等待你确认决策', lastTool: '🔔 等待审阅', recentTools: ['🔔 等待审阅'], isSubagent: false, pinned: false },
+    { id: '75a8fd06-0000-0000-0000-000000000004', title: '前端浅色珠白主题与窄屏右上角避让像素验收', workspace: 'AI拓客项目', workspacePath: 'C:\\Users\\thoma\\Desktop\\AI拓客项目', workspaceKey: 'ai拓客项目', branch: 'main', color: '#a78bfa', mtime: NOW - 1200000, turns: 64, state: 'done', isRecentDone: true, stateNote: '', lastTool: '✎ 编辑代码', recentTools: ['✎ 编辑代码'], isSubagent: false, pinned: false },
   ],
 }
 
 const MOCK_OPS = {
   ok: true,
   services: [
-    { port: 3000, addr: '0.0.0.0', exposed: true, pid: 9932, name: 'node', project: 'GenMap', mem: 214, self: false },
-    { port: 18899, addr: '127.0.0.1', exposed: false, pid: 26636, name: 'node', project: 'Astra-6.2', mem: 54, self: false },
-    { port: 50100, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', project: 'THZH-Alice', mem: 42, self: true },
+    { port: 50100, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Alice Core', stackColor: '#bfafff', httpOpenable: true, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'node C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice\\src\\proxy.mjs', self: true },
+    { port: 5173, addr: '0.0.0.0', exposed: true, pid: 9932, name: 'node', stack: 'Vite', stackColor: '#a78bfa', httpOpenable: true, project: 'GenMap', mem: 214, cpu: 48.6, cmdPreview: 'node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port 5173', self: false },
+    { port: 18899, addr: '127.0.0.1', exposed: false, pid: 26636, name: 'node', stack: 'Astra 6.2', stackColor: '#38bdf8', httpOpenable: false, project: 'Astra-Proxy', mem: 54, cpu: 9.4, cmdPreview: 'node astra-rewrite-proxy.mjs --port 18899', self: false },
+    { port: 8000, addr: '127.0.0.1', exposed: false, pid: 31108, name: 'python', stack: 'Python Web', stackColor: '#facc15', httpOpenable: true, project: 'AI拓客项目', mem: 138, cpu: 22.1, cmdPreview: 'uvicorn app.main:app --reload --port 8000', self: false },
   ],
 }
 
-const MOCK_STATS = {
+const RAW_MOCK_STATS = {
   date: '2026-12-06',
-  today: { input: 36600000, cached: 35800000, output: 142000, thoughts: 98000, requests: 108, rescued: 3 },
+  today: { input: 148177199, cached: 132197629, output: 873945, thoughts: 314976, requests: 575, rescued: 3 },
   byModel: {
-    'gemini-4-neon-xhigh': { input: 24100000, cached: 23600000, output: 94000, thoughts: 78000, requests: 64 },
-    'astra-6.2': { input: 12500000, cached: 12200000, output: 48000, thoughts: 20000, requests: 44 },
+    'gemini-4-neon-xhigh': { input: 91642590, cached: 81579983, output: 575219, thoughts: 195735, requests: 329 },
+    'astra-6.2': { input: 32347707, cached: 28438860, output: 137350, thoughts: 73556, requests: 132 },
+    'gemini-4-neon-medium': { input: 24186902, cached: 22178786, output: 161376, thoughts: 45685, requests: 114 },
   },
-  // 真实上游 retrieveUserQuotaSummary 结构：groups[].buckets[]
+  hourly: Array.from({ length: 24 }, (_, h) => {
+    const activeHours = { 9: [18, 420000], 10: [35, 980000], 11: [42, 1260000], 13: [26, 610000], 14: [54, 1890000], 15: [62, 2340000], 16: [48, 1620000], 20: [39, 1140000], 21: [71, 2950000], 22: [88, 3420000], 23: [44, 1580000] }
+    const hit = activeHours[h]
+    return { hour: h, requests: hit ? hit[0] : 0, net: hit ? hit[1] : 0 }
+  }),
   quota: {
     groups: [
       {
         displayName: 'Gemini Models',
         buckets: [
-          { bucketId: 'five_hour', displayName: '5h Window', remainingFraction: 0.78 },
-          { bucketId: 'weekly', displayName: 'Weekly Limit', remainingFraction: 0.92 },
+          { bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.94, resetTime: new Date(NOW + (4 * 60 + 35) * 60000).toISOString() },
+          { bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.88, resetTime: new Date(NOW + (6 * 24 + 7) * 3600000).toISOString() },
         ],
       },
       {
-        displayName: 'Claude & GPT',
+        displayName: 'Claude and GPT models',
         buckets: [
-          { bucketId: 'five_hour', displayName: '5h Window', remainingFraction: 0.22 },
-          { bucketId: 'weekly', displayName: 'Weekly Limit', remainingFraction: 0.64 },
+          { bucketId: '3p-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.11, resetTime: new Date(NOW + 50 * 60000).toISOString() },
+          { bucketId: '3p-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.55, resetTime: new Date(NOW + (4 * 60 + 53) * 60000).toISOString() },
         ],
       },
     ],
   },
   dailyArchive: [
-    { date: '2026-12-04', today: { input: 18400000, cached: 17900000, output: 86000, thoughts: 44000, requests: 62 } },
-    { date: '2026-12-05', today: { input: 29100000, cached: 28400000, output: 118000, thoughts: 61000, requests: 91 } },
+    { date: '2026-12-04', today: { input: 68400000, cached: 64900000, output: 386000, thoughts: 144000, requests: 262 } },
+    { date: '2026-12-05', today: { input: 99100000, cached: 92400000, output: 518000, thoughts: 261000, requests: 391 } },
   ],
   history: Array.from({ length: 16 }, (_, i) => ({
-    at: Date.now() - (16 - i) * 60000,
+    at: NOW - (16 - i) * 180000,
     model: i % 3 === 0 ? 'astra-6.2' : 'gemini-4-neon-xhigh',
-    input: 180000 + i * 18000,
-    cached: 170000 + i * 17200,
+    input: 240000 + i * 24000,
+    cached: 224000 + i * 22800,
     output: 900 + (i % 5) * 650,
     thoughts: 600 + (i % 4) * 520,
-    tps: 62 + (i % 6) * 11,
-    streamTps: 78 + (i % 6) * 12,
+    tps: 62 + (i % 6) * 14,
+    streamTps: 76 + (i % 6) * 16,
     ttftMs: 920 + (i % 5) * 280,
     elapsedMs: 4200 + (i % 4) * 1100,
     singleBurst: i === 10,
   })),
   last: {
-    at: Date.now(),
+    at: NOW,
     model: 'gemini-4-neon-xhigh',
-    input: 417200,
-    cached: 412800,
+    input: 624200,
+    cached: 604800,
     output: 1280,
     thoughts: 940,
-    tps: 74,
-    streamTps: 92,
+    tps: 117,
+    streamTps: 135,
     ttftMs: 1120,
     elapsedMs: 5100,
     singleBurst: false,
   },
 }
+const MOCK_ANALYTICS = computeTelemetryAnalytics(RAW_MOCK_STATS, NOW)
+const MOCK_STATS = { ...RAW_MOCK_STATS, analytics: MOCK_ANALYTICS }
 
 const MOCK_SETTINGS = {
   showChatTokenBar: true,
@@ -124,7 +134,7 @@ const MOCK_LOGS = [
   '2026-12-06T13:16:31.153Z REFUSAL-INTERCEPT [thought-early] -> AUTO-ESCALATE',
   '2026-12-06T13:16:31.154Z RESCUE-SHAPE reframed=1 rotate=session+trajectory temp=0.90',
   '2026-12-06T13:16:39.210Z USAGE model=astra-6.2 in=10420(cache=7846) out=680 think=310 ttft=1820ms 142tok/s',
-  '2026-12-06T13:19:23.333Z USAGE model=gemini-4-neon-xhigh in=274472(cache=267991) out=368 think=134 ttft=978ms 92tok/s',
+  '2026-12-06T13:19:23.333Z USAGE model=gemini-4-neon-xhigh in=624200(cache=604800) out=1280 think=940 ttft=1120ms 135tok/s',
 ]
 
 function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
@@ -156,7 +166,7 @@ function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
   <div class="sidebar"><b>GenMap</b><br/><br/>src/<br/>docs/<br/>tests/</div>
   <div class="main">
     <div class="chat-log">
-      <div class="msg">模拟 Antigravity 聊天画布 (${theme} / composer=${composerWidth}px) —— 验证 v11 静态路由动图、深浅双主题、窄屏右上角避让与真实配额条。</div>
+      <div class="msg">模拟 Antigravity 聊天画布 (${theme} / composer=${composerWidth}px) —— 验证 v12 GitHub 旗舰级指挥舱视觉效果。</div>
     </div>
     <div class="composer">
       <textarea placeholder="Ask anything, @ to mention, / for actions"></textarea>
@@ -177,6 +187,7 @@ function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
 }
 
 let opsCallCount = 0
+const sseConns = new Set()
 const server = createServer((req, res) => {
   const origin = req.headers.origin || ''
   const cors = {
@@ -196,13 +207,24 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'image/svg+xml', 'access-control-allow-origin': '*' })
     return res.end(buf)
   }
+  if (req.url.startsWith('/__alice/stream')) {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'access-control-allow-origin': '*' })
+    res.write('event: hello\ndata: {"version":"12.0.0"}\n\n')
+    sseConns.add(res)
+    req.on('close', () => sseConns.delete(res))
+    return
+  }
   if (req.url === '/__alice/alive') {
     res.writeHead(200, cors)
     return res.end(JSON.stringify({
-      ok: true, version: '11.0.0', pid: 41916, name: 'THZH：上吧爱丽丝！',
-      active: 1, total: 108, uptimeSec: 362,
+      ok: true, version: '12.0.0', pid: 41916, name: 'THZH：上吧爱丽丝！',
+      active: 1, total: 575, uptimeSec: 842,
       proxyMode: 'system-proxy', proxyHost: '127.0.0.1:7897', frameBytes: 2420, rescuedToday: 3,
       last: MOCK_STATS.last, today: MOCK_STATS.today,
+      contextGauge: MOCK_ANALYTICS.contextGauge,
+      savedUsd: MOCK_ANALYTICS.savedUsd,
+      costUsd: MOCK_ANALYTICS.costUsd,
+      burnNetTokPerMin: MOCK_ANALYTICS.burnNetTokPerMin,
       taskMeta: { summary: MOCK_TASKS.summary, activeProjects: ['GenMap'], askingProjects: ['GenMap', 'AI拓客项目'] },
       settings: MOCK_SETTINGS,
     }))
@@ -212,7 +234,7 @@ const server = createServer((req, res) => {
   if (req.url.startsWith('/__alice/tasks')) { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_TASKS)) }
   if (req.url.startsWith('/__alice/ops')) {
     opsCallCount++
-    const list = MOCK_OPS.services.map((s) => s.port === 3000 && opsCallCount >= 2 ? { ...s, pid: 14880 } : s)
+    const list = MOCK_OPS.services.map((s) => s.port === 5173 && opsCallCount >= 2 ? { ...s, pid: 14880 } : s)
     res.writeHead(200, cors)
     return res.end(JSON.stringify({ ok: true, services: list }))
   }
@@ -230,7 +252,6 @@ const rendererJs = buildPetRendererScript(port, MOCK_TOKEN)
 
 const browser = await chromium.launch({ headless: true, executablePath: findChromiumExe() })
 try {
-  // 1. 桌面宽屏深色：验证静态路由动图加载 + HUD 零遮挡 + 4 个 Tab
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
@@ -243,75 +264,70 @@ try {
     const send = document.querySelector('.send-btn').getBoundingClientRect()
     const img = document.querySelector('#thzh-alice-avatar img')
     const overlap = !(hud.right <= send.left || hud.left >= send.right || hud.bottom <= send.top || hud.top >= send.bottom)
-    return {
-      overlapSendBtn: overlap,
-      gifLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
-    }
+    return { overlapSendBtn: overlap, gifLoaded: Boolean(img && img.complete && img.naturalWidth > 0) }
   })
   console.log('GEOM_DARK:', JSON.stringify(geom))
 
+  // 1. 任务雷达：点击爱丽丝 -> 切 ALL 展示 Approval Banner + 实时工具徽章，再切 Mission Grid 实拍
   await page.click('#thzh-alice-avatar')
-  await page.waitForTimeout(300)
-  await page.keyboard.press('ArrowDown')
-  await page.waitForTimeout(120)
-  await page.screenshot({ path: join(OUT_DIR, '01_dark_tasks_and_hud.png') })
+  await page.waitForTimeout(260)
+  await page.click('.al-flt:first-child')
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: join(OUT_DIR, '01_v12_radar_grouped.png') })
 
+  await page.click('#thzh-btn-grid')
+  await page.waitForTimeout(200)
+  await page.screenshot({ path: join(OUT_DIR, '02_v12_radar_grid.png') })
+  await page.click('#thzh-btn-grid')
+
+  // 2. Raycast `/` 快捷命令面板
+  await page.fill('#thzh-alice-q', '/')
+  await page.waitForTimeout(180)
+  await page.screenshot({ path: join(OUT_DIR, '03_v12_slash_commands.png') })
+  await page.fill('#thzh-alice-q', '')
+
+  // 3. 本地服务 Port Radar（技术栈徽标 + 打开浏览器 + 展开命令行 + 端口换班）
   await page.click('.al-tab[data-tab="ops"]')
-  await page.waitForTimeout(300)
+  await page.waitForTimeout(280)
   await page.click('#thzh-ops-ref')
-  await page.waitForTimeout(300)
-  await page.screenshot({ path: join(OUT_DIR, '02_dark_ops.png') })
+  await page.waitForTimeout(280)
+  await page.click('.ops-row:nth-child(2) .ops-info')
+  await page.waitForTimeout(160)
+  await page.screenshot({ path: join(OUT_DIR, '04_v12_ops_port_radar.png') })
 
+  // 4. Token 遥测（燃烧率 + 缓存省费 + 上下文压力 + CodexBar 配额倒计时与步调 + Sparkline + 24h 热力格）
   await page.click('.al-tab[data-tab="tokens"]')
   await page.waitForTimeout(300)
   await page.click('.tk-slot[data-hidx="10"]')
-  await page.waitForTimeout(150)
-  await page.screenshot({ path: join(OUT_DIR, '03_dark_tokens.png') })
+  await page.waitForTimeout(160)
+  await page.screenshot({ path: join(OUT_DIR, '05_v12_tokens_telemetry.png') })
 
+  // 5. 控制中心 + LIVE SSE 实时日志抽屉
   await page.click('.al-tab[data-tab="settings"]')
-  await page.waitForTimeout(250)
-  await page.screenshot({ path: join(OUT_DIR, '04_dark_settings.png') })
+  await page.waitForTimeout(220)
   await page.click('#thzh-cfg-logs')
   await page.waitForTimeout(260)
   await page.evaluate(() => { const b = document.querySelector('#thzh-alice-panel .al-body'); if (b) b.scrollTop = b.scrollHeight })
-  await page.waitForTimeout(120)
-  await page.screenshot({ path: join(OUT_DIR, '06_dark_settings_logs.png') })
+  await page.waitForTimeout(140)
+  await page.screenshot({ path: join(OUT_DIR, '06_v12_settings_live_sse.png') })
 
-  // 2. 浅色窄侧栏 (420x700)：验证 .thzh-light 珠白玻璃 HUD + .corner-tuck 右上角 34px 徽章避让
-  const narrow = await browser.newPage({ viewport: { width: 420, height: 700 }, deviceScaleFactor: 2 })
-  narrow.on('pageerror', (e) => pageErrors.push(e.message))
-  await narrow.goto(`http://127.0.0.1:${port}/light`, { waitUntil: 'networkidle' })
-  await narrow.evaluate(rendererJs)
-  await narrow.waitForTimeout(450)
-  const narrowGeom = await narrow.evaluate(() => {
-    const r = document.getElementById('thzh-alice-root')
-    const av = document.getElementById('thzh-alice-avatar').getBoundingClientRect()
-    const msg = document.querySelector('.msg').getBoundingClientRect()
-    return {
-      isLight: r.classList.contains('thzh-light'),
-      cornerTucked: r.classList.contains('corner-tuck'),
-      overlapsMsg: !(av.right <= msg.left || av.left >= msg.right || av.bottom <= msg.top || av.top >= msg.bottom),
-    }
-  })
-  console.log('GEOM_NARROW_LIGHT:', JSON.stringify(narrowGeom))
-  await narrow.screenshot({ path: join(OUT_DIR, '05_light_narrow_hud.png') })
-
-  // 3. 浅色宽屏面板 (1280x820)：验证 .thzh-light 珠白玻璃面板与配额条可读性
+  // 6. 浅色宽屏遥测面板（验证 .thzh-light 珠白玻璃与新控件可读性）
   const lightWide = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })
   lightWide.on('pageerror', (e) => pageErrors.push(e.message))
   await lightWide.goto(`http://127.0.0.1:${port}/light-wide`, { waitUntil: 'networkidle' })
   await lightWide.evaluate(rendererJs)
   await lightWide.waitForTimeout(350)
   await lightWide.click('#thzh-alice-avatar')
-  await lightWide.waitForTimeout(260)
+  await lightWide.waitForTimeout(240)
   await lightWide.click('.al-tab[data-tab="tokens"]')
-  await lightWide.waitForTimeout(280)
-  await lightWide.screenshot({ path: join(OUT_DIR, '07_light_panel_tokens.png') })
+  await lightWide.waitForTimeout(260)
+  await lightWide.screenshot({ path: join(OUT_DIR, '07_v12_light_tokens.png') })
 
   console.log('PAGE_ERRORS:', JSON.stringify(pageErrors))
   console.log('SCREENSHOTS_DIR:', OUT_DIR)
   if (pageErrors.length) process.exitCode = 1
 } finally {
+  for (const c of sseConns) { try { c.end() } catch {} }
   await browser.close()
   server.close()
 }

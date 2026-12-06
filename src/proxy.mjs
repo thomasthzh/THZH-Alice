@@ -16,7 +16,191 @@ import {
   scanListeningServices,
 } from './platform.mjs'
 
-export const ALICE_VERSION = '11.0.0'
+export const ALICE_VERSION = '12.0.0'
+
+/**
+ * 模型参考公开定价（USD / 1M tokens）与上下文窗口上限，用于对标 ccusage / CodexBar / Tokscale
+ * 精准估算等价 API 费用、KV-Cache 省流金额与上下文窗口压力。
+ */
+const MODEL_PRICING_TABLE = [
+  { re: /opus|claude.*5|claude.*4/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
+  { re: /sonnet/i, inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0, ctxLimit: 200000 },
+  { re: /astra|codex|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
+  { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
+  { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
+]
+const DEFAULT_PRICING = { inPerM: 1.25, cachePerM: 0.125, outPerM: 10.0, ctxLimit: 1000000 }
+
+export function getModelPricing(modelName = '') {
+  const m = String(modelName || '')
+  return MODEL_PRICING_TABLE.find((p) => p.re.test(m)) || DEFAULT_PRICING
+}
+
+function fmtDurationShort(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '即将刷新'
+  const totalMin = Math.ceil(ms / 60000)
+  const d = Math.floor(totalMin / 1440)
+  const h = Math.floor((totalMin % 1440) / 60)
+  const m = totalMin % 60
+  if (d > 0) return `${d}d ${h}h`
+  if (h > 0) return `${h}h ${m}m`
+  return `${m}m`
+}
+
+/**
+ * 计算对标 ccusage + CodexBar + Tokscale + VibeTrace 的全套实时遥测分析：
+ * - 等价 API 费用 & KV-Cache 狂省金额
+ * - 近 60 分钟净燃料燃烧率（net tok/min, req/h, $/h）
+ * - 当前上下文窗口水位与预警等级
+ * - 上游配额重置倒计时 + 步调 Pacing (ahead / on_pace / fast / critical)
+ * - 24 小时活跃热力桶
+ */
+export function computeTelemetryAnalytics(stats, nowMs = Date.now()) {
+  let costUsd = 0
+  let noCacheCostUsd = 0
+  for (const [model, m] of Object.entries(stats?.byModel || {})) {
+    const p = getModelPricing(model)
+    const inp = Number(m?.input || 0)
+    const cached = Math.min(inp, Number(m?.cached || 0))
+    const uncached = Math.max(0, inp - cached)
+    const gen = Number(m?.output || 0) + Number(m?.thoughts || 0)
+    costUsd += (uncached * p.inPerM + cached * p.cachePerM + gen * p.outPerM) / 1e6
+    noCacheCostUsd += (inp * p.inPerM + gen * p.outPerM) / 1e6
+  }
+  const savedUsd = Math.max(0, noCacheCostUsd - costUsd)
+  const savedPct = noCacheCostUsd > 0.0001 ? Math.round((savedUsd / noCacheCostUsd) * 100) : 0
+
+  // 滑动 60 分钟燃烧率（只算真正消耗配额的“净燃料”：uncached input + output + thoughts）
+  const hist = Array.isArray(stats?.history) ? stats.history : []
+  const winMs = 60 * 60 * 1000
+  const recent = hist.filter((h) => h && typeof h.at === 'number' && (nowMs - h.at) <= winMs)
+  let recentNet = 0
+  let recentCost = 0
+  for (const h of recent) {
+    const p = getModelPricing(h.model)
+    const inp = Number(h.input || 0)
+    const cached = Math.min(inp, Number(h.cached || 0))
+    const uncached = Math.max(0, inp - cached)
+    const gen = Number(h.output || 0) + Number(h.thoughts || 0)
+    recentNet += uncached + gen
+    recentCost += (uncached * p.inPerM + cached * p.cachePerM + gen * p.outPerM) / 1e6
+  }
+  const spanMin = recent.length >= 2
+    ? Math.max(5, Math.min(60, (nowMs - recent[0].at) / 60000))
+    : (recent.length === 1 ? 10 : 60)
+  const burnNetTokPerMin = recent.length ? Math.round(recentNet / spanMin) : 0
+  const burnReqsPerHour = recent.length ? Math.round((recent.length / spanMin) * 60) : 0
+  const burnCostPerHour = recent.length ? Number(((recentCost / spanMin) * 60).toFixed(2)) : 0
+
+  // 当前最新一轮上下文窗口填充压力
+  let contextGauge = null
+  if (stats?.last && Number(stats.last.input || 0) > 0) {
+    const lp = getModelPricing(stats.last.model)
+    const used = Number(stats.last.input || 0)
+    const limit = lp.ctxLimit
+    const pct = Math.min(100, Math.round((used / limit) * 100))
+    const level = pct >= 80 ? 'critical' : pct >= 55 ? 'warm' : 'healthy'
+    contextGauge = { model: stats.last.model || '', used, limit, pct, level }
+  }
+
+  // CodexBar 级真实配额卡片：重置倒计时 + 窗口消耗步调 Pacing
+  const quotaCards = []
+  const quota = stats?.quota
+  if (quota && typeof quota === 'object') {
+    const pushCard = (groupName, b) => {
+      if (!b || typeof b !== 'object') return
+      const remFrac = typeof b.remainingFraction === 'number' ? b.remainingFraction
+        : (typeof b.remaining === 'number' && typeof b.limit === 'number' && b.limit > 0) ? (b.remaining / b.limit)
+        : null
+      if (remFrac === null) return
+      const pct = Math.max(0, Math.min(100, Math.round(remFrac * 100)))
+      const rawWin = String(b.window || b.displayName || b.bucketId || '')
+      const is5h = /5\s*h|five|short/i.test(rawWin)
+      const isWeek = /week|7\s*d|周/i.test(rawWin)
+      const winDurMs = is5h ? 5 * 3600 * 1000 : isWeek ? 7 * 24 * 3600 * 1000 : 0
+      const resetMs = b.resetTime ? Date.parse(b.resetTime) : NaN
+      const resetInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null
+      const resetLabel = resetInMs !== null ? fmtDurationShort(resetInMs) : ''
+      let pace = 'on_pace'
+      let paceLabel = '平稳'
+      if (pct <= 12) {
+        pace = 'critical'; paceLabel = '告急'
+      } else if (winDurMs > 0 && resetInMs !== null && resetInMs <= winDurMs) {
+        const elapsedRatio = Math.max(0.02, Math.min(1, 1 - resetInMs / winDurMs))
+        const usedRatio = 1 - Math.max(0, Math.min(1, remFrac))
+        const delta = usedRatio - elapsedRatio
+        if (delta > 0.18 || pct <= 25) { pace = 'fast'; paceLabel = '偏快' }
+        else if (delta < -0.1) { pace = 'ahead'; paceLabel = '从容' }
+      } else if (pct >= 75) {
+        pace = 'ahead'; paceLabel = '充裕'
+      }
+      const shortWin = is5h ? '5h' : isWeek ? '周额度' : rawWin.slice(0, 12)
+      quotaCards.push({
+        name: shortWin ? `${groupName} · ${shortWin}` : groupName,
+        pct,
+        resetInMs,
+        resetLabel,
+        pace,
+        paceLabel,
+      })
+    }
+    if (Array.isArray(quota.groups) && quota.groups.length) {
+      for (const g of quota.groups) {
+        const gName = String(g?.displayName || g?.groupId || '模型组').replace(/\s*Models$/i, '').replace(/Claude and GPT/i, 'Claude & GPT')
+        // 优先 5h 在前、周额度在后，最符合开发者巡检习惯
+        const bs = [...(Array.isArray(g?.buckets) ? g.buckets : [])].sort((a, b) => {
+          const a5 = /5h|five/i.test(String(a?.window || a?.bucketId || '')) ? 0 : 1
+          const b5 = /5h|five/i.test(String(b?.window || b?.bucketId || '')) ? 0 : 1
+          return a5 - b5
+        })
+        for (const b of bs) {
+          pushCard(gName, b)
+          if (quotaCards.length >= 6) break
+        }
+      }
+    } else {
+      const buckets = quota.buckets || quota.models || quota.quotas || (Array.isArray(quota) ? quota : [])
+      for (const b of buckets.slice(0, 4)) {
+        pushCard(String(b.displayName || b.modelId || b.model || b.name || '配额').replace(/^models\//, ''), b)
+      }
+    }
+  }
+
+  // 24 小时活跃热力桶（优先使用持久化的 stats.hourly，无数据时自动从 history 回填）
+  const hourly = Array.from({ length: 24 }, (_, h) => {
+    const src = Array.isArray(stats?.hourly) ? stats.hourly[h] : null
+    return {
+      hour: h,
+      requests: Number(src?.requests || 0),
+      net: Number(src?.net || 0),
+    }
+  })
+  const hasPersistedHourly = hourly.some((x) => x.requests > 0)
+  if (!hasPersistedHourly && hist.length) {
+    const todayKey = stats?.date || localDateKey(new Date(nowMs))
+    for (const h of hist) {
+      if (!h?.at) continue
+      const dt = new Date(h.at)
+      if (localDateKey(dt) !== todayKey) continue
+      const hr = dt.getHours()
+      hourly[hr].requests += 1
+      hourly[hr].net += Math.max(0, Number(h.input || 0) - Number(h.cached || 0)) + Number(h.output || 0) + Number(h.thoughts || 0)
+    }
+  }
+
+  return {
+    costUsd: Number(costUsd.toFixed(2)),
+    noCacheCostUsd: Number(noCacheCostUsd.toFixed(2)),
+    savedUsd: Number(savedUsd.toFixed(2)),
+    savedPct,
+    burnNetTokPerMin,
+    burnReqsPerHour,
+    burnCostPerHour,
+    contextGauge,
+    quotaCards,
+    hourly,
+  }
+}
 
 const KEEP_ALIVE_HTTP = new HttpAgent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15000 })
 const KEEP_ALIVE_HTTPS = new HttpsAgent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15000 })
@@ -775,7 +959,15 @@ function sendJson(req, res, code, data) {
 function isAuthorized(req, ipcToken) {
   if (!ipcToken) return true
   const tok = String(req.headers['x-alice-token'] || '').trim()
-  return tok === ipcToken
+  if (tok === ipcToken) return true
+  // 仅允许 SSE EventSource（无法自定义请求头）通过 ?token= 鉴权
+  if ((req.url || '').startsWith('/__alice/stream')) {
+    try {
+      const u = new URL(req.url, 'http://127.0.0.1')
+      if (u.searchParams.get('token') === ipcToken) return true
+    } catch {}
+  }
+  return false
 }
 
 async function probeAlive(port) {
@@ -835,10 +1027,19 @@ export function startAliceProxy(options = {}) {
   } catch {}
   let logOut = createWriteStream(logPath, { flags: 'a' })
   const recentLogs = []
+  const sseClients = new Set()
+  const broadcastSse = (event, payload) => {
+    if (!sseClients.size) return
+    const frameTxt = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+    for (const c of sseClients) {
+      try { c.write(frameTxt) } catch { sseClients.delete(c) }
+    }
+  }
   const say = (msg) => {
     const line = `${new Date().toISOString()} ${msg}`
     recentLogs.push(line)
     if (recentLogs.length > 80) recentLogs.shift()
+    broadcastSse('log', { line })
     const chunk = line + '\n'
     logBytes += Buffer.byteLength(chunk, 'utf8')
     if (logBytes > 2 * 1024 * 1024) {
@@ -934,6 +1135,7 @@ export function startAliceProxy(options = {}) {
     total: { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 },
     byModel: {},
     dailyArchive: [],
+    hourly: Array.from({ length: 24 }, () => ({ requests: 0, net: 0 })),
     history: [],
     last: null,
     quota: null,
@@ -941,6 +1143,9 @@ export function startAliceProxy(options = {}) {
   if (!stats.byModel) stats.byModel = {}
   if (!Array.isArray(stats.history)) stats.history = []
   if (!Array.isArray(stats.dailyArchive)) stats.dailyArchive = []
+  if (!Array.isArray(stats.hourly) || stats.hourly.length !== 24) {
+    stats.hourly = Array.from({ length: 24 }, () => ({ requests: 0, net: 0 }))
+  }
   if (!stats.today) stats.today = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 }
   if (!stats.total) stats.total = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 }
   if (typeof stats.today.rescued !== 'number') stats.today.rescued = 0
@@ -978,6 +1183,7 @@ export function startAliceProxy(options = {}) {
       stats.date = dk
       stats.today = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 }
       stats.byModel = {}
+      stats.hourly = Array.from({ length: 24 }, () => ({ requests: 0, net: 0 }))
       scheduleSaveStats()
     }
   }
@@ -1033,10 +1239,16 @@ export function startAliceProxy(options = {}) {
     stats.byModel[mKey].requests += 1
 
     const entry = { at: Date.now(), model: mKey, input: inp, cached, output: out, thoughts, tps, streamTps, ttftMs, elapsedMs, singleBurst }
+    const hr = new Date(entry.at).getHours()
+    if (stats.hourly[hr]) {
+      stats.hourly[hr].requests += 1
+      stats.hourly[hr].net += Math.max(0, inp - cached) + out + thoughts
+    }
     stats.last = entry
     stats.history.push(entry)
     if (stats.history.length > 100) stats.history.shift()
     scheduleSaveStats()
+    broadcastSse('pulse', { kind: 'usage', last: entry, today: stats.today, active: activeStreams, total: totalRequests })
     say(`USAGE model=${mKey} in=${inp}(cache=${cached}) out=${out} think=${thoughts} ttft=${ttftMs}ms ${streamTps}tok/s`)
   }
 
@@ -1122,6 +1334,7 @@ export function startAliceProxy(options = {}) {
       if (pUrl) {
         try { const u = new URL(pUrl); proxyHost = `${u.hostname}:${u.port || 80}` } catch { proxyHost = 'proxy' }
       }
+      const quickAnalytics = computeTelemetryAnalytics(stats)
       return sendJson(req, res, 200, {
         ok: true,
         version: ALICE_VERSION,
@@ -1136,6 +1349,10 @@ export function startAliceProxy(options = {}) {
         rescuedToday: stats.today.rescued || 0,
         last: stats.last,
         today: stats.today,
+        contextGauge: quickAnalytics.contextGauge,
+        savedUsd: quickAnalytics.savedUsd,
+        costUsd: quickAnalytics.costUsd,
+        burnNetTokPerMin: quickAnalytics.burnNetTokPerMin,
         taskMeta: cachedTaskMeta.data,
         settings: getPublicSettings(),
       })
@@ -1149,6 +1366,32 @@ export function startAliceProxy(options = {}) {
       if (!isAuthorized(req, ipcToken)) {
         return sendJson(req, res, 401, { ok: false, error: 'unauthorized' })
       }
+    }
+
+    // 实时 SSE 事件推送流：零延迟同步新日志、吞吐战报与设置切换
+    if (reqUrl.startsWith('/__alice/stream') && req.method === 'GET') {
+      const origin = req.headers.origin || ''
+      const headers = {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        'connection': 'keep-alive',
+        'x-accel-buffering': 'no',
+      }
+      if (origin && isAllowedOrigin(origin)) headers['access-control-allow-origin'] = origin
+      res.writeHead(200, headers)
+      res.write(`event: hello\ndata: ${JSON.stringify({ version: ALICE_VERSION, active: activeStreams, total: totalRequests })}\n\n`)
+      if (sseClients.size >= 16) {
+        const oldest = sseClients.values().next().value
+        try { oldest?.end() } catch {}
+        sseClients.delete(oldest)
+      }
+      sseClients.add(res)
+      const hb = setInterval(() => {
+        try { res.write(': ping\n\n') } catch { clearInterval(hb); sseClients.delete(res) }
+      }, 25000)
+      hb.unref?.()
+      req.on('close', () => { clearInterval(hb); sseClients.delete(res) })
+      return
     }
 
     if (reqUrl === '/__alice/shutdown' && req.method === 'POST') {
@@ -1169,6 +1412,7 @@ export function startAliceProxy(options = {}) {
       return sendJson(req, res, 200, {
         ...stats,
         version: ALICE_VERSION,
+        analytics: computeTelemetryAnalytics(stats),
         settings: getPublicSettings(),
       })
     }
@@ -1195,10 +1439,12 @@ export function startAliceProxy(options = {}) {
       ensureCurrentDay()
       stats.today = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 }
       stats.byModel = {}
+      stats.hourly = Array.from({ length: 24 }, () => ({ requests: 0, net: 0 }))
       stats.history = []
       stats.last = null
       statsDirty = true
       flushStats()
+      broadcastSse('pulse', { kind: 'reset' })
       return sendJson(req, res, 200, { ok: true })
     }
 
@@ -1458,6 +1704,8 @@ export function startAliceProxy(options = {}) {
   })
 
   server.on('close', () => {
+    for (const c of sseClients) { try { c.end() } catch {} }
+    sseClients.clear()
     flushStats()
     try { logOut.end() } catch {}
   })

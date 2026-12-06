@@ -2,10 +2,10 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v11.0.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v12.0.0</h1>
 
 <p align="center">
-  <strong>零第三方依赖 · 跨 Windows & macOS · 本地传输链内核 + 多引擎统一遥测 + 桌面协同指挥舱</strong>
+  <strong>零第三方依赖 · 跨 Windows & macOS · LIVE SSE 实时推送 + 多引擎遥测 + 旗舰桌面协同指挥舱</strong>
 </p>
 
 ---
@@ -17,17 +17,17 @@
   - 独立 Web 指挥舱：`http://127.0.0.1:50100/`（全功能宽屏管理、URL Hash 记页、防点击劫持安全头）
   - Windows 原生极轻系统托盘（`<15MB` 内存、零黑窗、右键秒切「满血破限 / 极速省流 / 纯净直通」）
   - macOS 原生态 `~/Applications/THZH Alice.app` + `LaunchAgent` 开机自启守护
-  - IDE 内悬浮看板娘与零侵入 Overlay Docking 底部遥测条（`Alt+J` / macOS `⌥J`）
+  - IDE 内悬浮看板娘与零侵入 Overlay Docking 底部遥测条（`Alt+J` / macOS `⌥J`，`Alt+K` / `⌥K` 呼出 Raycast 快捷命令）
 - **百无禁忌传输链内核**：
   - 思考链首 Token 劫持与常驻 KV 缓存友好校准锚点
   - 流式拒答**思考期秒级早掐断** + Pass 2 去触发无感救援
   - 官方 88KB 冗余系统块瘦身 + 后台 `flash-lite` 轻量请求自动豁免
   - **多引擎双车道**：原生支持 Google Antigravity (`streamGenerateContent`) + OpenAI Responses / Chat Completions / **Astra 6.2 Codex** (`/backend-api/codex/responses`, `/v1/responses`, `/v1/chat/completions`)
-- **全局工程指挥舱（4 大面板）**：
-  1. **任务雷达**：全工作区多会话推进/待回复/近期完成实时追踪、琥珀色安静敲门提醒、置顶与内联重命名
-  2. **本地服务**：跨 Win/macOS 监听端口扫描、端口换班（PID 变更）高亮、0.0.0.0 对外暴露告警、二次确认释放
-  3. **Token 遥测**：净消耗/缓存命中率/纯吐字速率（自动识别单包突发防失真）、真实 `quota.groups[]` 上游配额条、近 16 轮可锁定账单与 7 日归档
-  4. **控制中心**：快捷运行姿态切换、专注静默模式、Neon 路由与 Thinking Budget 热切换、实时传输链日志抽屉
+- **对标 GitHub 顶尖标杆的 4 大超级面板**：
+  1. **任务雷达**（对标 Vibe Kanban / AgentMonitor）：实时工具微胶囊（`⚡ 终端执行`/`✎ 编辑代码`）、待回复审批直通条、工作区分组 ⇄ **Mission Grid 卡片矩阵**切换、**子代理树 (Agent Tree)** 开关、清脆 WebAudio 提醒音、以及 Raycast 级 **`/` 快捷命令面板**。
+  2. **本地服务**（对标 Quay Port Radar / PortKiller）：自动识别 14 类技术栈指纹（Vite/Next/Node/Python Web/Astra 6.2/Docker/Redis/Postgres/Proxy）、**一键浏览器打开**、点击展开脱敏启动命令行、端口过滤与忽略折叠、端口换班告警与**进程树连根终结**。
+  3. **Token 遥测**（对标 CodexBar / ccusage / Tokscale / VibeTrace）：**净燃料燃烧率 (`tok/min`)**、**等价 API 账单与 KV-Cache 狂省美元 (`$`)**、**上下文窗口压力表**、**双轨配额实时重置倒计时 (`↻ 4h 35m`) + 步调 Pacing 胶囊**、**SVG 速率 Sparkline 曲线**、**24 小时活跃热力脉冲条**、16 轮锁定账单与 7 日归档。
+  4. **控制中心**：快捷运行姿态切换、专注静默模式、Neon 路由与 Thinking Budget 热切换、顶部极光流式进度条与 **LIVE SSE 零延迟传输链日志流**。
 
 ---
 
@@ -36,13 +36,13 @@
 前置要求：仅需 **Node.js 18+**（零 `npm install`，零外部包依赖）。
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v11.0.0-win.zip`
+1. 下载并解压 `THZH-Alice-v12.0.0-win.zip`
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
 3. 自动完成：规则无损锚点写入 + Antigravity 3.4KB 微引导注入 + 桌面快捷方式（带品牌图标）+ 原生系统托盘自启
 4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v11.0.0-macos.tar.gz`
+1. 解压 `THZH-Alice-v12.0.0-macos.tar.gz`
 2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 -> 打开即可）
 3. 自动完成：规则写入 + Antigravity ASAR 补丁（自动备份 `Info.plist` 并完成 ad-hoc `codesign`）+ `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`
@@ -79,6 +79,7 @@ wire_api = "responses"
 | 动作 | Windows / Linux | macOS |
 |---|---|---|
 | 呼出 / 收起爱丽丝指挥舱 | `Alt + J` | `⌥ Option + J` |
+| 直达 `/` Raycast 快捷命令面板 | `Alt + K` | `⌥ Option + K` |
 | 切换 4 大主面板 | `Alt + 1~4` | `⌥ Option + 1~4` |
 | 上下浏览并定位任务 | `↑` / `↓` + `Enter` | `↑` / `↓` + `Return` |
 | 清空搜索 / 关闭面板 | `Esc` | `Esc` |

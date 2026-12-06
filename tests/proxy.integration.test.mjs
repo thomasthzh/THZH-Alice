@@ -145,6 +145,8 @@ test('proxy integration: UTF-8 跨分片流式遥测 + 末行无换行冲刷 + 5
     })).body)
     assert.equal(afterRst.today.requests, 0)
   } finally {
+    proxy.closeAllConnections?.()
+    mockUpstream.closeAllConnections?.()
     await new Promise((r) => proxy.close(r))
     await new Promise((r) => mockUpstream.close(r))
     rmSync(tmpDir, { recursive: true, force: true })
@@ -262,6 +264,8 @@ test('proxy integration: 冷启动硬拒答无感拦截并自动升级 Pass 2 �
     const evilClient = await httpCall(proxyPort, '/__alice/client.js', { headers: { origin: 'https://evil.example' } })
     assert.equal(evilClient.status, 403)
   } finally {
+    proxy.closeAllConnections?.()
+    mockUpstream.closeAllConnections?.()
     await new Promise((r) => proxy.close(r))
     await new Promise((r) => mockUpstream.close(r))
     rmSync(tmpDir, { recursive: true, force: true })
@@ -353,7 +357,32 @@ test('proxy integration v11: Astra 6.2 Responses 车道遥测 + 思考期早掐�
     const astraRec = st.history.find((h) => h.model === 'astra-6.2')
     assert.equal(astraRec.singleBurst, true)
     assert.ok(astraRec.streamTps < 10000, `单包突发 TPS 不应虚高，实得=${astraRec.streamTps}`)
+    assert.ok(st.analytics && typeof st.analytics.savedUsd === 'number', 'stats 必须包含 v12 analytics 燃烧率与省费分析')
+    assert.equal(st.analytics.hourly.length, 24)
+
+    // 4. 验证实时 SSE /__alice/stream 鉴权与首包事件推送
+    const sseNoTok = await httpCall(proxyPort, '/__alice/stream')
+    assert.equal(sseNoTok.status, 401)
+    const sseHello = await new Promise((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port: proxyPort, path: '/__alice/stream?token=v11-tok-123456', method: 'GET' }, (res) => {
+        let buf = ''
+        res.on('data', (c) => {
+          buf += c.toString('utf8')
+          if (buf.includes('event: hello')) {
+            req.destroy()
+            resolve({ status: res.statusCode, contentType: res.headers['content-type'], buf })
+          }
+        })
+      })
+      req.on('error', (e) => { if (e.code !== 'ECONNRESET') reject(e) })
+      req.end()
+    })
+    assert.equal(sseHello.status, 200)
+    assert.match(sseHello.contentType, /text\/event-stream/)
+    assert.match(sseHello.buf, /"version":"12\.0\.0"/)
   } finally {
+    proxy.closeAllConnections?.()
+    mockUpstream.closeAllConnections?.()
     await new Promise((r) => proxy.close(r))
     await new Promise((r) => mockUpstream.close(r))
     rmSync(tmpDir, { recursive: true, force: true })
