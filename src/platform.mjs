@@ -154,6 +154,9 @@ export function detectServiceStack(name, cmd, port, isSelf = false) {
   if (/deepseek\s*harness|dsh-desktop-host/.test(n + ' ' + c) || port === 19387) {
     return { id: 'dsh', label: 'DSH', color: '#38bdf8', category: 'agent', httpOpenable: false, roleNote: 'DeepSeek Harness 桌面宿主' }
   }
+  if (/minimax|mcode-tools|mavis/.test(n + ' ' + c)) {
+    return { id: 'minimax', label: 'MiniMax M4', color: '#f472b6', category: 'agent', httpOpenable: false, roleNote: 'MiniMax Code (M4 Max) 引擎宿主' }
+  }
   if (/ollama|llama-server|vllm/.test(n + ' ' + c) || port === 11434) {
     return { id: 'local-llm', label: 'Local LLM', color: '#34d399', category: 'agent', httpOpenable: false, roleNote: '本地离线大模型兜底' }
   }
@@ -224,10 +227,11 @@ export async function scanListeningServices(selfPort = 50100, { includeInternal 
       '  $flt=($pids|ForEach-Object{"ProcessId=$_"}) -join " OR ";',
       '  Get-CimInstance Win32_Process -Filter $flt -ErrorAction SilentlyContinue|ForEach-Object{',
       '    $cpuSec=[math]::Round(([double]$_.KernelModeTime+[double]$_.UserModeTime)/1e7,1);',
-      '    $p[$_.ProcessId]=@{n=$_.Name;cmd=$_.CommandLine;mem=[math]::Round($_.WorkingSetSize/1MB);cpu=$cpuSec}',
+      '    $st=if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString("o")}else{""};',
+      '    $p[$_.ProcessId]=@{n=$_.Name;cmd=$_.CommandLine;mem=[math]::Round($_.WorkingSetSize/1MB);cpu=$cpuSec;st=$st}',
       '  }',
       '}',
-      '$out=$c|ForEach-Object{$info=$p[$_.OwningProcess];[PSCustomObject]@{port=$_.LocalPort;addr=$_.LocalAddress;pid=$_.OwningProcess;name=if($info){$info.n}else{"unknown"};cmd=if($info){$info.cmd}else{""};mem=if($info){$info.mem}else{0};cpu=if($info){$info.cpu}else{0}}};',
+      '$out=$c|ForEach-Object{$info=$p[$_.OwningProcess];[PSCustomObject]@{port=$_.LocalPort;addr=$_.LocalAddress;pid=$_.OwningProcess;name=if($info){$info.n}else{"unknown"};cmd=if($info){$info.cmd}else{""};mem=if($info){$info.mem}else{0};cpu=if($info){$info.cpu}else{0};startTime=if($info){$info.st}else{""}}};',
       'if($null -eq $out){"[]"}else{$out|ConvertTo-Json -Compress}',
     ].join(' ')
     const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 5000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 })
@@ -297,10 +301,12 @@ export async function scanListeningServices(selfPort = 50100, { includeInternal 
       addr,
       exposed,
       pid: item.pid,
+      startTime: String(item.startTime || ''),
       name,
       project,
       mem: item.mem || 0,
       cpu: Number(item.cpu || 0),
+      stackId: stack.id,
       stack: stack.label,
       stackColor: stack.color,
       category: stack.category,
@@ -310,17 +316,55 @@ export async function scanListeningServices(selfPort = 50100, { includeInternal 
       self: isSelf,
     })
   }
+  // 标注共享同一 PID 的全部监听端口，让 UI 与操作确认清楚提示“此进程共承载 N 个端口”
+  const portsByPid = new Map()
+  for (const s of services) {
+    if (!portsByPid.has(s.pid)) portsByPid.set(s.pid, [])
+    portsByPid.get(s.pid).push(s.port)
+  }
+  for (const s of services) {
+    const arr = portsByPid.get(s.pid) || [s.port]
+    s.listenerPorts = arr
+    s.listenerCount = arr.length
+  }
   const catRank = (c) => (c === 'agent' ? 0 : c === 'dev' ? 1 : 2)
   services.sort((a, b) => Number(b.self) - Number(a.self) || catRank(a.category) - catRank(b.category) || a.port - b.port)
   services.internalHidden = internalHidden
   return services
 }
 
-/** 对标 PortKiller：连根终结进程树（防 npm/vite 派生的僵尸子进程继续霸占端口） */
-export async function killLocalProcess(pid, { tree = true } = {}) {
+/** 实时校验进程当前启动时间指纹，防止 PID 复用导致误杀无辜进程 */
+export async function readProcessStartIdentity(pid) {
+  const nPid = Number(pid)
+  if (!Number.isInteger(nPid) || nPid <= 4) return null
+  try {
+    if (IS_WIN) {
+      const ps = `$p=Get-CimInstance Win32_Process -Filter "ProcessId=${nPid}" -ErrorAction SilentlyContinue; if($p){[PSCustomObject]@{name=$p.Name;startTime=if($p.CreationDate){$p.CreationDate.ToUniversalTime().ToString("o")}else{""}}|ConvertTo-Json -Compress}`
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 2500, windowsHide: true })
+      const t = (stdout || '').trim()
+      return t ? JSON.parse(t) : null
+    }
+    const { stdout } = await execFileAsync('ps', ['-o', 'lstart=,comm=', '-p', String(nPid)], { timeout: 2000 })
+    const line = (stdout || '').trim()
+    if (!line) return null
+    return { name: line.split(/\s+/).pop() || '', startTime: line }
+  } catch {
+    return null
+  }
+}
+
+/** 连根终结进程树（v14：强制先实时复核进程身份与保护名单，杜绝 PID 竞态误杀） */
+export async function killLocalProcess(pid, { tree = true, expectedStartTime = '' } = {}) {
   const nPid = Number(pid)
   if (!Number.isInteger(nPid) || nPid === process.pid || nPid <= 4) {
     throw new Error('protected-pid')
+  }
+  const live = await readProcessStartIdentity(nPid)
+  if (!live) throw new Error('process-not-found')
+  const liveName = String(live.name || '').replace(/\.exe$/i, '')
+  if (PROTECTED_PROCS.test(liveName)) throw new Error('protected-process')
+  if (expectedStartTime && live.startTime && live.startTime !== expectedStartTime) {
+    throw new Error('process-identity-changed')
   }
   if (IS_WIN) {
     const args = ['/PID', String(nPid), '/F']
@@ -331,7 +375,10 @@ export async function killLocalProcess(pid, { tree = true } = {}) {
       try { await execFileAsync('pkill', ['-TERM', '-P', String(nPid)], { timeout: 1200 }) } catch {}
     }
     process.kill(nPid, 'SIGTERM')
-    setTimeout(() => {
+    setTimeout(async () => {
+      const again = await readProcessStartIdentity(nPid)
+      if (!again) return
+      if (expectedStartTime && again.startTime && again.startTime !== expectedStartTime) return
       if (tree) { execFile('pkill', ['-KILL', '-P', String(nPid)], () => {}) }
       try { process.kill(nPid, 'SIGKILL') } catch {}
     }, 800).unref?.()

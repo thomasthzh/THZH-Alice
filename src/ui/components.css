@@ -1,0 +1,522 @@
+/* THZH：上吧爱丽丝！v14 — 双宿共享组件样式（零强制优先级覆写 / 零模糊掉帧 / 原生双布局参数化） */
+*, *::before, *::after { box-sizing: border-box; }
+
+[data-alice-root] {
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: var(--ink-1);
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+.al-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.al-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 焦点可见环（WCAG 2.1 AA 键盘无障碍） */
+[data-alice-root] :focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* ==================== 1. IDE 悬浮胶囊 HUD (compact layout) ==================== */
+.al-hud {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 2147483000;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 7px;
+  border-radius: var(--r-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hi);
+  box-shadow: var(--shadow-panel);
+  color: var(--ink-1);
+  cursor: pointer;
+  user-select: none;
+  container-type: inline-size;
+  container-name: aliceHud;
+  min-width: 208px;
+  transition: border-color 140ms ease, transform 140ms ease, background-color 140ms ease;
+}
+.al-hud:hover { border-color: var(--accent); transform: translateY(-1px); }
+.al-hud-avatar {
+  width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  border: 1px solid var(--border-hi);
+}
+.al-hud-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.al-hud-top { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 600; }
+.al-hud-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+.al-hud-dot.busy { background: var(--accent); }
+.al-hud-dot.warn { background: var(--warn); }
+.al-hud-dot.off { background: var(--danger); }
+.al-hud-sub { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--ink-3); font-family: var(--font-mono); white-space: nowrap; }
+.al-hud-badge {
+  margin-left: auto; padding: 1px 6px; border-radius: var(--r-pill);
+  background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs); font-weight: 700;
+}
+@container aliceHud (max-width: 150px) {
+  .al-hud-extra { display: none; }
+}
+
+/* ==================== 2. 双宿主容器外壳 ==================== */
+/* 2A: IDE 紧凑浮层抽屉 */
+[data-layout="compact"] .al-shell {
+  position: fixed;
+  right: 18px;
+  bottom: 66px;
+  z-index: 2147483001;
+  width: min(560px, calc(100vw - 24px));
+  height: min(680px, calc(100vh - 90px));
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(8px) scale(0.99);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+[data-layout="compact"] .al-shell.is-open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+[data-layout="compact"] .al-sidebar { display: none; }
+
+/* 2B: 独立全幅桌面工作台 */
+[data-layout="console"] .al-hud { display: none; }
+[data-layout="console"] .al-shell {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  width: 100vw;
+  height: 100vh;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+[data-layout="console"] .al-compact-bar { display: none; }
+
+/* 独立控制台侧边导航栏 */
+.al-sidebar {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-3);
+  gap: var(--sp-3);
+  min-height: 0;
+  user-select: none;
+}
+.al-brand { display: flex; align-items: center; gap: 10px; padding: 4px 4px; }
+.al-brand img { width: 30px; height: 30px; border-radius: var(--r-md); flex-shrink: 0; }
+.al-brand-text { display: flex; flex-direction: column; min-width: 0; }
+.al-brand-text strong { font-size: var(--fs-md); font-weight: 700; color: var(--ink-1); line-height: 1.25; }
+.al-brand-text small { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-3); }
+
+.al-cmd-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 7px 10px; border-radius: var(--r-md);
+  border: 1px solid var(--border); background: var(--bg-surface);
+  color: var(--ink-2); font: var(--fs-sm) var(--font-sans); cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+.al-cmd-trigger:hover { border-color: var(--border-hi); color: var(--ink-1); }
+.al-kbd {
+  font-family: var(--font-mono); font-size: var(--fs-xs); padding: 1px 5px;
+  border-radius: 4px; border: 1px solid var(--border); color: var(--ink-3); background: var(--bg-elevated);
+}
+
+.al-nav { display: flex; flex-direction: column; gap: 3px; }
+.al-nav-sec { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: 0.05em; }
+.al-nav-btn {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px;
+  border-radius: var(--r-md); border: 1px solid transparent; background: transparent;
+  color: var(--ink-2); font: var(--fs-md) var(--font-sans); font-weight: 500;
+  cursor: pointer; text-align: left;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.al-nav-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+.al-nav-btn.is-active {
+  background: var(--bg-active);
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--ink-1);
+  font-weight: 600;
+}
+.al-nav-no { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-3); width: 16px; flex-shrink: 0; }
+.al-nav-btn.is-active .al-nav-no { color: var(--accent); }
+.al-nav-ico { width: 15px; height: 15px; flex-shrink: 0; }
+.al-nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-nav-pill {
+  margin-left: auto; font-family: var(--font-mono); font-size: var(--fs-xs);
+  padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--ink-2);
+}
+.al-nav-pill.is-warn { background: var(--warn-soft); color: var(--warn); font-weight: 700; }
+
+.al-side-ft { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.al-theme-seg {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 3px;
+  border-radius: var(--r-md); background: var(--bg-hover); border: 1px solid var(--border);
+}
+.al-theme-seg button {
+  border: none; background: transparent; color: var(--ink-3);
+  font: var(--fs-xs) var(--font-sans); font-weight: 500; padding: 5px 0;
+  border-radius: var(--r-sm); cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.al-theme-seg button:hover { color: var(--ink-1); }
+.al-theme-seg button.is-active { background: var(--bg-surface); color: var(--ink-1); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+.al-sys-box {
+  padding: 10px; border-radius: var(--r-md); background: var(--bg-surface);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+  font-size: var(--fs-xs); color: var(--ink-2);
+}
+.al-sys-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.al-sys-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+/* 中等宽度独立控制台自动折为 64px 图标栏 */
+@media (max-width: 1080px) {
+  [data-layout="console"] .al-shell { grid-template-columns: 64px minmax(0, 1fr); }
+  [data-layout="console"] .al-brand-text,
+  [data-layout="console"] .al-nav-sec,
+  [data-layout="console"] .al-nav-no,
+  [data-layout="console"] .al-nav-label,
+  [data-layout="console"] .al-nav-pill,
+  [data-layout="console"] .al-cmd-trigger span,
+  [data-layout="console"] .al-sys-box { display: none; }
+  [data-layout="console"] .al-nav-btn,
+  [data-layout="console"] .al-cmd-trigger { justify-content: center; padding: 9px 0; }
+  [data-layout="console"] .al-theme-seg { grid-template-columns: 1fr; }
+}
+@media (max-width: 720px) {
+  [data-layout="console"] .al-shell { grid-template-columns: minmax(0, 1fr); }
+  [data-layout="console"] .al-sidebar { display: none; }
+  [data-layout="console"] .al-compact-bar { display: flex; }
+}
+
+/* ==================== 3. 主工作区与顶栏 ==================== */
+.al-workspace {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  position: relative; background: var(--bg-canvas);
+}
+
+/* 顶部流式进度条（按深浅主题自动变色） */
+.al-stream-bar {
+  position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5;
+  opacity: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--stream-a), var(--stream-b), transparent);
+  background-size: 200% 100%;
+  transition: opacity 200ms ease;
+}
+.al-stream-bar.is-active { opacity: 1; animation: alStreamSlide 1.6s linear infinite; }
+@keyframes alStreamSlide { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+.al-header {
+  height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--border); background: var(--bg-surface);
+}
+[data-layout="compact"] .al-header { display: none; }
+.al-h-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.al-h-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--ink-1); white-space: nowrap; }
+.al-h-sub { font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-h-kpis { display: flex; align-items: center; gap: 14px; font-size: var(--fs-sm); color: var(--ink-2); flex-shrink: 0; }
+.al-h-kpis b { color: var(--ink-1); font-weight: 600; }
+.al-h-kpis .is-ok b { color: var(--ok); }
+
+/* IDE 紧凑顶栏（仅 compact 模式或窄屏显示） */
+.al-compact-bar {
+  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border); background: var(--bg-surface); flex-shrink: 0;
+}
+.al-tabs { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; }
+.al-tab-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px;
+  border-radius: var(--r-sm); border: 1px solid transparent; background: transparent;
+  color: var(--ink-2); font: var(--fs-sm) var(--font-sans); font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.al-tab-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+.al-tab-btn.is-active { background: var(--bg-active); color: var(--ink-1); font-weight: 600; border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+
+/* 主内容区 */
+.al-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-4);
+  display: flex; flex-direction: column; gap: var(--sp-3);
+}
+[data-layout="console"] .al-body { padding: 18px 24px 20px; }
+
+.al-footer {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 16px; border-top: 1px solid var(--border); background: var(--bg-surface);
+  font-size: var(--fs-xs); color: var(--ink-3);
+}
+
+/* ==================== 4. 通用原子控件 ==================== */
+.al-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 5px 10px; border-radius: var(--r-sm); border: 1px solid var(--border);
+  background: var(--bg-surface); color: var(--ink-1);
+  font: var(--fs-sm) var(--font-sans); font-weight: 500; cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.al-btn:hover { border-color: var(--border-hi); background: var(--bg-elevated); }
+.al-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.al-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.al-btn-primary:hover { filter: brightness(1.06); background: var(--accent); border-color: var(--accent); }
+.al-btn-danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); color: var(--danger); font-weight: 600; }
+.al-btn-danger:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
+.al-btn-ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+.al-btn-ghost:hover { background: var(--bg-hover); color: var(--ink-1); }
+.al-btn-sm { padding: 3px 8px; font-size: var(--fs-xs); }
+
+.al-input {
+  width: 100%; padding: 6px 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--border); background: var(--bg-surface); color: var(--ink-1);
+  font: var(--fs-sm) var(--font-sans);
+  transition: border-color 120ms ease;
+}
+.al-input::placeholder { color: var(--ink-3); }
+.al-input:focus { border-color: var(--accent); outline: none; }
+
+.al-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+  border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: 600;
+  background: var(--bg-hover); color: var(--ink-2); white-space: nowrap;
+}
+.al-pill.is-ok { background: var(--ok-soft); color: var(--ok); }
+.al-pill.is-warn { background: var(--warn-soft); color: var(--warn); }
+.al-pill.is-danger { background: var(--danger-soft); color: var(--danger); }
+.al-pill.is-info { background: var(--info-soft); color: var(--info); }
+.al-pill.is-accent { background: var(--accent-soft); color: var(--accent); }
+
+.al-card {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: var(--sp-3);
+}
+.al-section-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: var(--sp-2);
+}
+.al-section-title { font-size: var(--fs-sm); font-weight: 700; color: var(--ink-1); margin: 0; }
+.al-section-sub { font-size: var(--fs-xs); color: var(--ink-3); }
+
+.al-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+.al-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.al-chip {
+  padding: 4px 9px; border-radius: var(--r-pill); border: 1px solid var(--border);
+  background: var(--bg-surface); color: var(--ink-2); font: var(--fs-xs) var(--font-sans);
+  font-weight: 500; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.al-chip:hover { border-color: var(--border-hi); color: var(--ink-1); }
+.al-chip.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--ink-1); font-weight: 600; }
+
+/* ==================== 5. 视图 01: Agent 雷达（双栏 Master-Detail + Collision Guard） ==================== */
+.al-alert-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: var(--r-md);
+  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+  color: var(--ink-1); font-size: var(--fs-sm);
+}
+.al-radar-split {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-height: 0; flex: 1;
+}
+[data-layout="console"] .al-radar-split { grid-template-columns: minmax(0, 42%) minmax(0, 58%); }
+@media (max-width: 960px) {
+  [data-layout="console"] .al-radar-split { grid-template-columns: minmax(0, 1fr); }
+}
+
+.al-task-list { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
+.al-task-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: var(--r-md);
+  background: var(--bg-surface); border: 1px solid var(--border); cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.al-task-row:hover { border-color: var(--border-hi); background: var(--bg-elevated); }
+.al-task-row.is-selected { border-color: var(--accent); background: var(--bg-active); }
+.al-task-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.al-task-title { font-size: var(--fs-md); font-weight: 600; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.al-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--ink-3); }
+.al-ws-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+
+.al-inspector {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3);
+  align-self: start; position: sticky; top: 0;
+}
+.al-inspector-q {
+  padding: 10px 12px; border-radius: var(--r-sm); background: var(--warn-soft);
+  border-left: 3px solid var(--warn); font-size: var(--fs-sm); color: var(--ink-1);
+}
+.al-file-list { display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.al-file-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 4px; background: var(--bg-elevated); color: var(--ink-2); }
+.al-handoff-pre {
+  margin: 0; padding: 10px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px solid var(--border); font-family: var(--font-mono); font-size: var(--fs-xs);
+  color: var(--ink-2); white-space: pre-wrap; max-height: 180px; overflow-y: auto;
+}
+
+/* ==================== 6. 视图 02: Agent 服务栈（PID 进程树聚合） ==================== */
+.al-ops-list { display: flex; flex-direction: column; gap: 6px; }
+.al-ops-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: var(--r-md);
+  background: var(--bg-surface); border: 1px solid var(--border); cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.al-ops-row:hover { border-color: var(--border-hi); background: var(--bg-elevated); }
+.al-ops-row.is-selected { border-color: var(--accent); background: var(--bg-active); }
+.al-ops-info { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.al-ops-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.al-ops-ports { display: flex; flex-wrap: wrap; gap: 4px; }
+.al-ops-sub { font-size: var(--fs-xs); color: var(--ink-3); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ==================== 7. 视图 03: Token 遥测（8/4 布局 + requestId 锁定） ==================== */
+.al-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
+[data-layout="console"] .al-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-3); }
+.al-kpi {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 3px;
+}
+.al-kpi-lbl { font-size: var(--fs-xs); color: var(--ink-3); font-weight: 500; }
+.al-kpi-val { font-size: var(--fs-kpi); font-weight: 700; color: var(--ink-1); font-family: var(--font-mono); line-height: 1.2; }
+.al-kpi-val.is-ok { color: var(--ok); }
+.al-kpi-sub { font-size: var(--fs-xs); color: var(--ink-3); }
+
+.al-telem-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+[data-layout="console"] .al-telem-split { grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); }
+@media (max-width: 960px) {
+  [data-layout="console"] .al-telem-split { grid-template-columns: minmax(0, 1fr); }
+}
+
+.al-bar-wrap { display: flex; align-items: flex-end; gap: 5px; height: 84px; padding-top: 8px; }
+.al-bar-col {
+  flex: 1; min-width: 8px; max-width: 28px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end;
+  cursor: pointer; border-radius: 4px; padding: 0 2px;
+  transition: background-color 120ms ease;
+}
+.al-bar-col:hover { background: var(--bg-hover); }
+.al-bar-col.is-locked { background: var(--accent-soft); outline: 1px solid var(--accent); }
+.al-bar-fill { width: 100%; border-radius: 3px 3px 1px 1px; background: var(--accent); min-height: 4px; }
+.al-bar-fill.is-rescued { background: var(--ok); }
+
+.al-meter-track { width: 100%; height: 6px; border-radius: var(--r-pill); background: var(--bg-hover); overflow: hidden; }
+.al-meter-fill { height: 100%; border-radius: var(--r-pill); background: var(--ok); transition: width 180ms ease; }
+.al-meter-fill.is-warm { background: var(--warn); }
+.al-meter-fill.is-crit { background: var(--danger); }
+
+.al-quality-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.al-quality-cell {
+  padding: 8px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.al-quality-cell span { font-size: var(--fs-xs); color: var(--ink-3); }
+.al-quality-cell strong { font-family: var(--font-mono); font-size: 15px; color: var(--ink-1); }
+
+/* ==================== 8. 视图 04: 引擎矩阵与控制 ==================== */
+.al-agent-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+[data-layout="console"] .al-agent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1280px) {
+  [data-layout="console"] .al-agent-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.al-agent-card {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: var(--sp-3); display: flex; flex-direction: column; gap: 8px;
+}
+.al-agent-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.al-agent-name { font-size: var(--fs-md); font-weight: 700; color: var(--ink-1); }
+.al-agent-eng { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-3); }
+.al-agent-ev { font-size: var(--fs-xs); color: var(--ink-2); line-height: 1.45; }
+
+.al-setting-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 0; border-bottom: 1px solid var(--border);
+}
+.al-setting-row:last-child { border-bottom: none; }
+.al-switch {
+  position: relative; width: 36px; height: 20px; border-radius: var(--r-pill);
+  border: 1px solid var(--border-hi); background: var(--bg-elevated);
+  cursor: pointer; flex-shrink: 0; padding: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.al-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--ink-2);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+.al-switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.al-switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--accent-ink); }
+
+.al-diff-box {
+  margin-top: 6px; padding: 8px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px solid var(--border); font-family: var(--font-mono); font-size: var(--fs-xs);
+  max-height: 150px; overflow-y: auto;
+}
+.al-diff-add { color: var(--ok); }
+.al-diff-del { color: var(--danger); }
+
+.al-log-box {
+  font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.5;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--r-sm);
+  padding: 10px; max-height: 180px; overflow-y: auto; color: var(--ink-2);
+  white-space: pre-wrap; word-break: break-all;
+}
+
+/* ==================== 9. 独立全局命令面板 Modal (Ctrl/Cmd/Alt+K) ==================== */
+.al-palette-mask {
+  position: fixed; inset: 0; z-index: 2147483050;
+  background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center;
+  padding-top: 12vh;
+}
+.al-palette-mask.is-hidden { display: none; }
+.al-palette-dlg {
+  width: min(520px, calc(100vw - 32px)); background: var(--bg-surface);
+  border: 1px solid var(--border-hi); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-panel); overflow: hidden; display: flex; flex-direction: column;
+}
+.al-palette-in {
+  width: 100%; border: none; border-bottom: 1px solid var(--border);
+  background: transparent; color: var(--ink-1); padding: 14px 16px;
+  font: 14px var(--font-sans); outline: none;
+}
+.al-palette-list { max-height: 320px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.al-palette-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: var(--r-sm); border: none; background: transparent;
+  color: var(--ink-1); font: var(--fs-sm) var(--font-sans); text-align: left; cursor: pointer;
+}
+.al-palette-item:hover, .al-palette-item.is-active { background: var(--bg-active); }
+.al-palette-item small { color: var(--ink-3); font-size: var(--fs-xs); }
+
+.al-toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  z-index: 2147483060; padding: 7px 14px; border-radius: var(--r-pill);
+  background: var(--bg-elevated); border: 1px solid var(--border-hi); color: var(--ink-1);
+  font-size: var(--fs-sm); box-shadow: var(--shadow-panel);
+  pointer-events: none; opacity: 0; transition: opacity 160ms ease;
+}
+.al-toast.is-show { opacity: 1; }
+
+.al-empty {
+  padding: 24px 16px; text-align: center; color: var(--ink-3); font-size: var(--fs-sm);
+  border: 1px dashed var(--border); border-radius: var(--r-md);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-alice-root] *, [data-alice-root] *::before, [data-alice-root] *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
+}

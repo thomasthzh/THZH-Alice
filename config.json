@@ -6,6 +6,8 @@
   "apiUpstream": "https://generativelanguage.googleapis.com",
   "astraUpstream": "https://chatgpt.com",
   "openaiUpstream": "https://api.openai.com",
+  "minimaxUpstream": "https://agent.minimax.cn",
+  "minimaxFallbackModel": "MiniMax-M3.1-Flash",
   "proxy": "",
   "stripOfficialSystem": true,
   "stripUserEnvelopes": true,

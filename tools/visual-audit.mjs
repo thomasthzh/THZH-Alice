@@ -1,408 +1,404 @@
-import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+/**
+ * THZH：上吧爱丽丝！v14 — 真实 Chromium 交互硬断言 + WCAG AA 对比度 + 2× Retina 视觉审核
+ *
+ * 绝不碰运行中的 :50100 主代理！在隔离端口 0 + 临时状态目录中运行完整真实浏览器验收：
+ *  1. 独立控制台 HTML 壳 <4KB + 带内容哈希外部 .css/.js 加载
+ *  2. 侧边栏点击切页后，Ctrl+K 独立 Command Palette 与 Esc 100% 可用，侧边栏/顶栏状态完全同步
+ *  3. 服务页搜索框中间打字 + 中文 IME composition 事件不重建 DOM 节点、光标不跳末尾
+ *  4. 遥测页按稳定 requestId 锁定旧柱条，注入新请求后锁定 ID 绝不漂移
+ *  5. SSE 健康期间 3.5 秒静默期定期 /__alice/alive 轮询调用次数 === 0
+ *  6. 1360×820 / 960×760 / 540×720（Dark & Light）零水平溢出 + WCAG AA >= 4.5:1 对比度实测
+ *  7. IDE Shadow DOM 宿主模式：shadowRoot 隔离、HUD 拆分为窗/缓、Alt+J 打开抽屉、dispose() 彻底清空
+ *  8. 输出 8 张 2× Retina 截图至 state/verify-v14-shots/
+ */
+import assert from 'node:assert/strict'
+import { createServer, request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
-import { buildPetRendererScript } from '../src/pet-inject.mjs'
-import { ALICE_VERSION, computeTelemetryAnalytics } from '../src/proxy.mjs'
-import { buildStandaloneConsoleHtml } from '../src/standalone-html.mjs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { startAliceProxy } from '../src/proxy.mjs'
 
 const require = createRequire(import.meta.url)
-// 复用本机已安装的 playwright-core，零额外依赖
-const { chromium } = require('Z:\\Users\\thoma\\node_modules\\playwright-core\\index.js')
-
-function findChromiumExe() {
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    join(process.env.LOCALAPPDATA || '', 'ms-playwright', 'chromium-1228', 'chrome-win64', 'chrome.exe'),
-  ]
-  return candidates.find((p) => p && existsSync(p))
-}
-
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
-const OUT_DIR = join(ROOT, 'state', 'visual-audit')
-mkdirSync(OUT_DIR, { recursive: true })
+const SHOT_DIR = join(ROOT, 'state', 'verify-v14-shots')
 
-const MOCK_TOKEN = 'visual-audit-token-123456'
-const NOW = Date.now()
-
-const MOCK_TASKS = {
-  summary: {
-    running: 2, asking: 1, done: 1, total: 4,
-    subagents: 2, subagentsRunning: 1,
-    focused: 4, archived: 12,
-    engines: { antigravity: 2, codex: 2 },
-  },
-  workspaces: [
-    { key: 'genmap', name: 'GenMap', path: 'Z:\\Users\\thoma\\Desktop\\GenMap', color: '#38bdf8', count: 2 },
-    { key: 'thzh-alice', name: 'THZH-Alice', path: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', color: '#a78bfa', count: 2 },
-  ],
-  tasks: [
-    {
-      id: '19dfdde1-0000-0000-0000-000000000001',
-      title: 'THZH：上吧爱丽丝！v13 五层破甲与 Magpie 多 Agent 控制面落地',
-      workspace: 'THZH-Alice', workspacePath: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', workspaceKey: 'thzh-alice',
-      branch: 'main', gitDirty: 6, color: '#a78bfa',
-      engine: 'antigravity', engineLabel: 'Antigravity',
-      mtime: NOW - 15000, turns: 48, state: 'running', isRecentDone: false, stateNote: '编辑代码',
-      lastTool: '编辑代码', recentTools: ['编辑代码', '终端执行'], isSubagent: false, pinned: true,
-    },
-    {
-      id: 'codex:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-      title: 'GPT Astra 6.2 Responses 流式三通道早掐断与 Pass 3 跨云协议转译验证',
-      workspace: 'THZH-Alice', workspacePath: 'C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice', workspaceKey: 'thzh-alice',
-      branch: 'main', gitDirty: 6, color: '#a78bfa',
-      engine: 'codex', engineLabel: 'Codex · Astra',
-      mtime: NOW - 35000, turns: 19, state: 'running', isRecentDone: false, stateNote: '终端执行',
-      lastTool: '终端执行', recentTools: ['终端执行'], isSubagent: false, pinned: false,
-    },
-    {
-      id: '68708e37-0000-0000-0000-000000000002',
-      title: 'GenMap 地图渲染管线与自定义瓦片缓存策略确认',
-      workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap',
-      branch: 'feat/tile-cache', gitDirty: 3, color: '#38bdf8',
-      engine: 'antigravity', engineLabel: 'Antigravity',
-      mtime: NOW - 120000, turns: 26, state: 'asking', isRecentDone: false, stateNote: '等待你的选择',
-      lastTool: '等待决策', recentTools: ['等待决策'], isSubagent: false, pinned: false,
-    },
-    {
-      id: 'codex:bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
-      title: 'Codex 离线协议还原与二进制特征比对脚本生成',
-      workspace: 'GenMap', workspacePath: 'Z:\\Users\\thoma\\Desktop\\GenMap', workspaceKey: 'genmap',
-      branch: 'feat/tile-cache', gitDirty: 3, color: '#38bdf8',
-      engine: 'codex', engineLabel: 'Codex · Astra',
-      mtime: NOW - 900000, turns: 14, state: 'done', isRecentDone: true, stateNote: '',
-      lastTool: '编辑代码', recentTools: ['编辑代码'], isSubagent: false, pinned: false,
-    },
-  ],
+function loadPlaywright() {
+  const candidates = [
+    'playwright-core',
+    'Z:\\Users\\thoma\\node_modules\\playwright-core\\index.js',
+    join(ROOT, 'node_modules', 'playwright-core', 'index.js'),
+  ]
+  for (const c of candidates) {
+    try { return require(c) } catch {}
+  }
+  throw new Error('playwright-core not found')
 }
 
-const MOCK_OPS = {
-  ok: true,
-  internalHidden: 9,
-  services: [
-    { port: 50100, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Alice Core', stackId: 'alice', stackColor: '#bfafff', category: 'agent', roleNote: '统一代理内核与指挥舱', httpOpenable: true, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'node C:\\Users\\thoma\\Desktop\\1234\\THZH-Alice\\src\\proxy.mjs', self: true },
-    { port: 18899, addr: '127.0.0.1', exposed: false, pid: 18204, name: 'node', stack: 'Astra 6.2', stackId: 'astra', stackColor: '#38bdf8', category: 'agent', roleNote: 'Codex Responses 改写通道', httpOpenable: false, project: 'THZH-Alice', mem: 42, cpu: 14.2, cmdPreview: 'THZH-Alice v13 unified compat listener :18899', self: false },
-    { port: 19387, addr: '127.0.0.1', exposed: false, pid: 24910, name: 'DeepSeek Harness', stack: 'DSH', stackId: 'dsh', stackColor: '#38bdf8', category: 'agent', roleNote: 'DeepSeek Harness 桌面宿主', httpOpenable: false, project: '', mem: 118, cpu: 12.8, cmdPreview: 'dsh-desktop-host.exe --profile desktop', self: false },
-    { port: 7897, addr: '127.0.0.1', exposed: false, pid: 8820, name: 'mihomo', stack: 'Proxy', stackId: 'proxy', stackColor: '#f2c574', category: 'agent', roleNote: '上游网络加速隧道', httpOpenable: false, project: '', mem: 36, cpu: 19.1, cmdPreview: 'mihomo.exe -d clash-verge', self: false },
-    { port: 5173, addr: '0.0.0.0', exposed: true, pid: 9932, name: 'node', stack: 'Vite', stackId: 'vite', stackColor: '#a78bfa', category: 'dev', roleNote: '前端热更新预览服务', httpOpenable: true, project: 'GenMap', mem: 214, cpu: 48.6, cmdPreview: 'node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port 5173', self: false },
-    { port: 8000, addr: '127.0.0.1', exposed: false, pid: 31108, name: 'python', stack: 'Python Web', stackId: 'pyweb', stackColor: '#facc15', category: 'dev', roleNote: 'Python Web API 服务', httpOpenable: true, project: 'AI拓客项目', mem: 138, cpu: 22.1, cmdPreview: 'uvicorn app.main:app --reload --port 8000', self: false },
-  ],
+function findChrome() {
+  const cands = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ]
+  return cands.find((p) => existsSync(p)) || undefined
 }
 
-const MOCK_AGENTS = {
-  ok: true,
-  port: 50100,
-  compatPort: 18899,
-  tailscaleHost: 'zhou12600kf.tailb8f499.ts.net',
-  remoteTailscale: false,
-  agents: [
-    { id: 'antigravity', name: 'Antigravity', engine: 'Gemini 4 Neon', installed: true, online: true, route: 'native', thinkingBudget: -1, extremeBypass: true, refusalRetry: true, crossCloudFallback: true, warning: '' },
-    { id: 'codex', name: 'Codex · Astra', engine: 'gpt-6.2-astra', installed: true, online: true, oauthOk: true, reasoningEffort: 'ultra', provider: 'astra-local', gatewayMode: 'alice-unified', hasLoudInstructions: true, mcpCount: 3, warning: '仍挂载 11.7KB 旧版高危指令文件，建议一键切换低熵内核帧' },
-    { id: 'dsh', name: 'DeepSeek Harness', engine: 'DSH Desktop', installed: true, online: true, port: 19387, pid: 24910, warning: '' },
-    { id: 'local-llm', name: 'Local LLM 兜底槽', engine: 'qwen2.5:14b', installed: false, online: false, baseUrl: '', warning: '' },
-  ],
-}
-
-const RAW_MOCK_STATS = {
-  date: '2026-12-07',
-  today: { input: 148177199, cached: 132197629, output: 873945, thoughts: 314976, requests: 575, rescued: 4 },
-  byModel: {
-    'gemini-4-neon-xhigh': { input: 91642590, cached: 81579983, output: 575219, thoughts: 195735, requests: 329 },
-    'gpt-6.2-astra': { input: 32347707, cached: 28438860, output: 137350, thoughts: 73556, requests: 132 },
-    'gemini-4-neon-medium': { input: 24186902, cached: 22178786, output: 161376, thoughts: 45685, requests: 114 },
-  },
-  hourly: Array.from({ length: 24 }, (_, h) => {
-    const activeHours = { 9: [18, 420000], 10: [35, 980000], 11: [42, 1260000], 13: [26, 610000], 14: [54, 1890000], 15: [62, 2340000], 16: [48, 1620000], 20: [39, 1140000], 21: [71, 2950000], 22: [88, 3420000], 23: [44, 1580000] }
-    const hit = activeHours[h]
-    return { hour: h, requests: hit ? hit[0] : 0, net: hit ? hit[1] : 0 }
-  }),
-  quota: {
-    groups: [
-      {
-        displayName: 'Gemini Models',
-        buckets: [
-          { bucketId: 'gemini-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.94, resetTime: new Date(NOW + (4 * 60 + 35) * 60000).toISOString() },
-          { bucketId: 'gemini-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.88, resetTime: new Date(NOW + (6 * 24 + 7) * 3600000).toISOString() },
-        ],
-      },
-      {
-        displayName: 'Claude and GPT models',
-        buckets: [
-          { bucketId: '3p-5h', displayName: 'Five Hour Limit Remaining', window: '5h', remainingFraction: 0.11, resetTime: new Date(NOW + 50 * 60000).toISOString() },
-          { bucketId: '3p-weekly', displayName: 'Weekly Limit Remaining', window: 'weekly', remainingFraction: 0.55, resetTime: new Date(NOW + (4 * 60 + 53) * 60000).toISOString() },
-        ],
-      },
-    ],
-  },
-  dailyArchive: [
-    { date: '2026-12-05', today: { input: 68400000, cached: 64900000, output: 386000, thoughts: 144000, requests: 262 } },
-    { date: '2026-12-06', today: { input: 99100000, cached: 92400000, output: 518000, thoughts: 261000, requests: 391 } },
-  ],
-  history: Array.from({ length: 16 }, (_, i) => ({
-    at: NOW - (16 - i) * 180000,
-    model: i % 3 === 0 ? 'gpt-6.2-astra' : 'gemini-4-neon-xhigh',
-    input: 240000 + i * 24000,
-    cached: 224000 + i * 22800,
-    output: 900 + (i % 5) * 650,
-    thoughts: 600 + (i % 4) * 520,
-    tps: 62 + (i % 6) * 14,
-    streamTps: 76 + (i % 6) * 16,
-    ttftMs: 920 + (i % 5) * 280,
-    elapsedMs: 4200 + (i % 4) * 1100,
-    singleBurst: i === 10,
-  })),
-  last: {
-    at: NOW,
-    model: 'gpt-6.2-astra',
-    input: 412800,
-    cached: 388200,
-    output: 1460,
-    thoughts: 780,
-    tps: 124,
-    streamTps: 142,
-    ttftMs: 980,
-    elapsedMs: 4800,
-    singleBurst: false,
-  },
-}
-const MOCK_ANALYTICS = computeTelemetryAnalytics(RAW_MOCK_STATS, NOW)
-const MOCK_STATS = { ...RAW_MOCK_STATS, analytics: MOCK_ANALYTICS }
-
-const MOCK_SETTINGS = {
-  showChatTokenBar: true,
-  showBubbleToken: true,
-  petAnimate: false,
-  extremeBypass: true,
-  refusalRetry: true,
-  crossCloudFallback: true,
-  stripOfficialSystem: true,
-  remoteTailscale: false,
-  thinkingBudget: -1,
-  neonRoute: 'native',
-}
-
-const MOCK_LOGS = [
-  '2026-12-07T01:46:19.695Z ASTRA-STRIP-LOUD-DIRECTIVE',
-  '2026-12-07T01:46:19.696Z ASTRA-SHAPE responses model=gpt-6.2-astra ins=1340B',
-  '2026-12-07T01:46:24.153Z REFUSAL-INTERCEPT [Pass1->Pass2] "[refusal-evt]" -> AUTO-ESCALATE',
-  '2026-12-07T01:46:24.154Z ASTRA-RESCUE-SHAPE reframed=2 decouple=prev_resp_id+store=false+cache_key',
-  '2026-12-07T01:46:31.210Z PASS3-CROSSCLOUD-RESCUE lane=astra via=gemini-crosscloud chars=3420',
-  '2026-12-07T01:47:02.333Z USAGE model=gpt-6.2-astra in=412800(cache=388200) out=1460 think=780 ttft=980ms 142tok/s',
-]
-
-function makeMockWorkbenchHtml(theme = 'dark', composerWidth = 760) {
-  const isLight = theme === 'light'
-  const bg = isLight ? '#f5f6f8' : '#111318'
-  const fg = isLight ? '#181b22' : '#e6e9ef'
-  const cardBg = isLight ? '#ffffff' : '#181b22'
-  const cardBd = isLight ? '#d8dde6' : '#2a2f3a'
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8" />
-<title>THZH-Alice - Antigravity</title>
-<style>
-  html,body{margin:0;padding:0;width:100%;height:100%;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow:hidden}
-  .wb{display:flex;height:100vh;width:100vw}
-  .sidebar{width:220px;border-right:1px solid ${cardBd};padding:14px;box-sizing:border-box;font-size:12px;opacity:.7;display:${composerWidth < 500 ? 'none' : 'block'}}
-  .main{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:16px 16px 28px;box-sizing:border-box;position:relative}
-  .chat-log{flex:1;width:min(${composerWidth}px,100%);overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;gap:12px;padding-bottom:14px}
-  .msg{padding:12px 14px;border-radius:10px;background:${cardBg};border:1px solid ${cardBd};font-size:13px;line-height:1.6}
-  .composer{width:min(${composerWidth}px,100%);background:${cardBg};border:1px solid ${cardBd};border-radius:12px;padding:10px 12px;box-sizing:border-box;display:flex;flex-direction:column;gap:8px}
-  .composer textarea{width:100%;min-height:44px;resize:none;border:none;outline:none;background:transparent;color:${fg};font:13px/1.5 inherit}
-  .composer-bar{display:flex;align-items:center;justify-content:space-between;font-size:12px;opacity:.85}
-  .send-btn{width:28px;height:28px;border-radius:50%;border:none;background:#3b82f6;color:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
-</style>
-</head>
-<body>
-<div class="wb">
-  <div class="sidebar"><b>THZH-Alice</b><br/><br/>src/<br/>assets/<br/>tests/</div>
-  <div class="main">
-    <div class="chat-log">
-      <div class="msg">模拟 Antigravity 聊天画布 (${theme} / composer=${composerWidth}px) —— 验证 v${ALICE_VERSION} 多 Agent 旗舰指挥舱视觉回归。</div>
-    </div>
-    <div class="composer">
-      <textarea placeholder="Ask anything, @ to mention, / for actions"></textarea>
-      <div class="composer-bar">
-        <span>+ Gemini 4 Neon Extra High</span>
-        <div style="display:flex;gap:8px;align-items:center">
-          <span>Turbo</span>
-          <button type="submit" class="send-btn" aria-label="Send">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-</body>
-</html>`
-}
-
-let opsCallCount = 0
-const sseConns = new Set()
-const server = createServer((req, res) => {
-  const origin = req.headers.origin || ''
-  const cors = {
-    'access-control-allow-origin': origin || '*',
-    'access-control-allow-headers': 'content-type, x-alice-token',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'content-type': 'application/json; charset=utf-8',
-  }
-  if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end() }
-  if (req.url === '/__alice/assets/alice.gif') {
-    const buf = readFileSync(join(ROOT, 'assets', 'alice.gif'))
-    res.writeHead(200, { 'content-type': 'image/gif', 'access-control-allow-origin': '*' })
-    return res.end(buf)
-  }
-  if (req.url === '/__alice/assets/icon.svg') {
-    const buf = readFileSync(join(ROOT, 'assets', 'icon.svg'))
-    res.writeHead(200, { 'content-type': 'image/svg+xml', 'access-control-allow-origin': '*' })
-    return res.end(buf)
-  }
-  if (req.url.startsWith('/__alice/stream')) {
-    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'access-control-allow-origin': '*' })
-    res.write(`event: hello\ndata: {"version":"${ALICE_VERSION}"}\n\n`)
-    sseConns.add(res)
-    req.on('close', () => sseConns.delete(res))
-    return
-  }
-  if (req.url === '/__alice/alive') {
-    res.writeHead(200, cors)
-    return res.end(JSON.stringify({
-      ok: true, version: ALICE_VERSION, pid: 41916, name: 'THZH：上吧爱丽丝！',
-      active: 1, total: 575, uptimeSec: 842,
-      proxyMode: 'system-proxy', proxyHost: '127.0.0.1:7897',
-      frameBytes: 2420, astraFrameBytes: 1340, rescuedToday: 4, codexOauthOk: true,
-      last: MOCK_STATS.last, today: MOCK_STATS.today,
-      contextGauge: MOCK_ANALYTICS.contextGauge,
-      savedUsd: MOCK_ANALYTICS.savedUsd,
-      costUsd: MOCK_ANALYTICS.costUsd,
-      burnNetTokPerMin: MOCK_ANALYTICS.burnNetTokPerMin,
-      taskMeta: { summary: MOCK_TASKS.summary, activeProjects: ['THZH-Alice'], askingProjects: ['GenMap'] },
-      settings: MOCK_SETTINGS,
-    }))
-  }
-  if (req.url === '/__alice/agents') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_AGENTS)) }
-  if (req.url === '/__alice/agents/update') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_AGENTS)) }
-  if (req.url === '/__alice/pair') {
-    res.writeHead(200, cors)
-    return res.end(JSON.stringify({
-      ok: true,
-      code: 'a1b2c3d4e5f6a1b2c3d4e5f6',
-      expiresAt: NOW + 600000,
-      remoteTailscale: true,
-      localUrl: `http://127.0.0.1:${port}/?pair=a1b2c3d4e5f6a1b2c3d4e5f6`,
-      tailscaleUrl: `http://zhou12600kf.tailb8f499.ts.net:${port}/?pair=a1b2c3d4e5f6a1b2c3d4e5f6`,
-    }))
-  }
-  if (req.url === '/__alice/logs') { res.writeHead(200, cors); return res.end(JSON.stringify({ ok: true, lines: MOCK_LOGS })) }
-  if (req.url === '/__alice/reload') { res.writeHead(200, cors); return res.end(JSON.stringify({ ok: true, frameBytes: 2420, settings: MOCK_SETTINGS })) }
-  if (req.url.startsWith('/__alice/tasks')) { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_TASKS)) }
-  if (req.url.startsWith('/__alice/ops')) {
-    opsCallCount++
-    const list = MOCK_OPS.services.map((s) => s.port === 5173 && opsCallCount >= 2 ? { ...s, pid: 14880 } : s)
-    res.writeHead(200, cors)
-    return res.end(JSON.stringify({ ok: true, services: list, internalHidden: MOCK_OPS.internalHidden }))
-  }
-  if (req.url === '/__alice/stats') { res.writeHead(200, cors); return res.end(JSON.stringify(MOCK_STATS)) }
-  if (req.url === '/__alice/settings') { res.writeHead(200, cors); return res.end(JSON.stringify({ ok: true, settings: MOCK_SETTINGS })) }
-  if (req.url === '/dark') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('dark', 760)) }
-  if (req.url === '/light-wide') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(makeMockWorkbenchHtml('light', 760)) }
-  if (req.url === '/standalone') {
-    const html = buildStandaloneConsoleHtml({ version: ALICE_VERSION, port, rendererScript: buildPetRendererScript(port, MOCK_TOKEN) })
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-    return res.end(html)
-  }
-  res.writeHead(404); res.end()
-})
-
-await new Promise((r) => server.listen(0, '127.0.0.1', r))
-const port = server.address().port
-const rendererJs = buildPetRendererScript(port, MOCK_TOKEN)
-
-const browser = await chromium.launch({ headless: true, executablePath: findChromiumExe() })
-try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 })
-  const pageErrors = []
-  page.on('pageerror', (e) => pageErrors.push(e.message))
-  await page.goto(`http://127.0.0.1:${port}/dark`, { waitUntil: 'networkidle' })
-  await page.evaluate(rendererJs)
-  await page.waitForTimeout(450)
-
-  const geom = await page.evaluate(() => {
-    const hud = document.getElementById('thzh-alice-tokenbar').getBoundingClientRect()
-    const send = document.querySelector('.send-btn').getBoundingClientRect()
-    const img = document.querySelector('#thzh-alice-avatar img')
-    const overlap = !(hud.right <= send.left || hud.left >= send.right || hud.bottom <= send.top || hud.top >= send.bottom)
-    return { overlapSendBtn: overlap, gifLoaded: Boolean(img && img.complete && img.naturalWidth > 0) }
+function sendPost(port, path, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': 'application/json', ...headers } }, (res) => {
+      const ch = []
+      res.on('data', (c) => ch.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(ch).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end(typeof body === 'string' ? body : JSON.stringify(body))
   })
-  console.log('GEOM_DARK:', JSON.stringify(geom))
-
-  // 1. 多引擎 Agent 任务雷达（分组视图含 Codex·Astra 徽标 + Git +6改）
-  await page.click('#thzh-alice-avatar')
-  await page.waitForTimeout(260)
-  await page.click('.al-flt:first-child')
-  await page.waitForTimeout(200)
-  await page.screenshot({ path: join(OUT_DIR, '01_v13_radar_multi_agent.png') })
-
-  await page.click('#thzh-btn-grid')
-  await page.waitForTimeout(200)
-  await page.screenshot({ path: join(OUT_DIR, '02_v13_radar_grid.png') })
-  await page.click('#thzh-btn-grid')
-
-  // 2. 双分区 AI Agent 服务栈（Agent 核心栈 + 项目预览 + 静默 9 个随机端口提示条）
-  await page.click('.al-tab[data-tab="ops"]')
-  await page.waitForTimeout(280)
-  await page.click('#thzh-ops-ref')
-  await page.waitForTimeout(280)
-  await page.screenshot({ path: join(OUT_DIR, '03_v13_ops_agent_stack.png') })
-
-  // 3. Token 遥测
-  await page.click('.al-tab[data-tab="tokens"]')
-  await page.waitForTimeout(280)
-  await page.screenshot({ path: join(OUT_DIR, '04_v13_tokens_telemetry.png') })
-
-  // 4. 控制中心顶部（Magpie 多 Agent 矩阵 + 五层破甲 + Pass 3 跨云互救）
-  await page.click('.al-tab[data-tab="settings"]')
-  await page.waitForTimeout(300)
-  await page.screenshot({ path: join(OUT_DIR, '05_v13_settings_magpie_top.png') })
-
-  // 5. 控制中心底部（Tailscale 手机配对码生成 + LIVE SSE 日志抽屉）
-  await page.click('#thzh-cfg-pair')
-  await page.waitForTimeout(200)
-  await page.click('#thzh-cfg-logs')
-  await page.waitForTimeout(240)
-  await page.evaluate(() => { const b = document.querySelector('#thzh-alice-panel .al-body'); if (b) b.scrollTop = b.scrollHeight })
-  await page.waitForTimeout(160)
-  await page.screenshot({ path: join(OUT_DIR, '06_v13_settings_pair_logs.png') })
-
-  // 6. 独立桌面级控制台：深墨态（引擎矩阵与控制）+ 暖纸态（Agent 服务栈 & Agent 雷达）
-  const stand = await browser.newPage({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 })
-  stand.on('pageerror', (e) => pageErrors.push(e.message))
-  await stand.goto(`http://127.0.0.1:${port}/standalone#settings`, { waitUntil: 'domcontentloaded' })
-  await stand.waitForTimeout(550)
-  await stand.screenshot({ path: join(OUT_DIR, '07_v13_standalone_magpie_dark.png') })
-
-  await stand.click('[data-sh-theme="light"]')
-  await stand.waitForTimeout(240)
-  await stand.click('[data-sh-tab="ops"]')
-  await stand.waitForTimeout(300)
-  await stand.screenshot({ path: join(OUT_DIR, '08_v13_standalone_ops_paper.png') })
-
-  await stand.click('[data-sh-tab="tasks"]')
-  await stand.waitForTimeout(300)
-  await stand.screenshot({ path: join(OUT_DIR, '09_v13_standalone_radar_paper.png') })
-
-  console.log('PAGE_ERRORS:', JSON.stringify(pageErrors))
-  console.log('SCREENSHOTS_DIR:', OUT_DIR)
-  if (pageErrors.length) process.exitCode = 1
-} finally {
-  for (const c of sseConns) { try { c.end() } catch {} }
-  await browser.close()
-  server.close()
 }
+
+function parseRgb(str) {
+  const m = String(str || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+  if (!m) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+function relLum([r, g, b]) {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  })
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+}
+function contrastRatio(rgb1, rgb2) {
+  const l1 = relLum(rgb1), l2 = relLum(rgb2)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+async function main() {
+  mkdirSync(SHOT_DIR, { recursive: true })
+  const dir = mkdtempSync(join(tmpdir(), 'thzh-v14-visual-'))
+  const wsReal = ROOT
+
+  // 准备 4 引擎真实结构夹具（含 Collision Guard 冲突 + Attention Inbox 待决问题）
+  const brainDir = join(dir, 'brain')
+  const codexSessionsDir = join(dir, 'codex-sessions', '2026', '12', '07')
+  const minimaxSessionsDir = join(dir, 'mm-sessions', '2026', '12', '07', '12-10-00-session_demo01')
+  const dshSessionsDir = join(dir, 'dsh-sessions', '--C-Users-thoma-Desktop-THZH-Alice--', 'session-33333333-3333-3333-3333-333333333333')
+  const agId1 = '11111111-1111-1111-1111-111111111111'
+  const agId2 = '22222222-2222-2222-2222-222222222222'
+  mkdirSync(join(brainDir, agId1, '.system_generated', 'logs'), { recursive: true })
+  mkdirSync(join(brainDir, agId2, '.system_generated', 'logs'), { recursive: true })
+  mkdirSync(codexSessionsDir, { recursive: true })
+  mkdirSync(minimaxSessionsDir, { recursive: true })
+  mkdirSync(dshSessionsDir, { recursive: true })
+
+  writeFileSync(join(brainDir, agId1, '.system_generated', 'logs', 'transcript.jsonl'), [
+    JSON.stringify({ type: 'USER_INPUT', content: `重构 ${wsReal}\\src\\ui Shadow DOM 前端与双主题 Token` }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'RUNNING', tool_calls: [{ name: 'ask_question', arguments: { questions: [{ question: '是否直接启用 Archive Paper 暖纸主题并发布 v14.0.0？' }] } }] }),
+  ].join('\n'))
+  writeFileSync(join(brainDir, agId2, '.system_generated', 'logs', 'transcript.jsonl'), [
+    JSON.stringify({ type: 'USER_INPUT', content: `审计 ${wsReal}\\src\\proxy.mjs 零 499 SSE 保活通道` }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', content: '已完成零 499 保活测试并通过 24 项用例。' }),
+  ].join('\n'))
+  writeFileSync(join(codexSessionsDir, 'rollout-2026-12-07-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl'), [
+    JSON.stringify({ type: 'session_meta', payload: { cwd: wsReal, model: 'gpt-6.2-astra' } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: '压力测试 Responses 与 Chat Completions 四方言转译矩阵' } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command' } }),
+  ].join('\n'))
+  writeFileSync(join(minimaxSessionsDir, 'manifest.json'), JSON.stringify({ sessionId: 'mvs_visual_01', createdAtMs: Date.now(), updatedAtMs: Date.now() }))
+  writeFileSync(join(minimaxSessionsDir, 'messages.jsonl'), [
+    JSON.stringify({ message_id: '1', message: { role: 'user', content: `评审 ${wsReal} 暖纸对比度与双端排版` } }),
+    JSON.stringify({ message_id: '2', message: { role: 'assistant', content: [{ type: 'text', text: '建议次级标签统一提升至 WCAG AA 5.8:1 以上。' }] } }),
+  ].join('\n'))
+  writeFileSync(join(dshSessionsDir, 'session.jsonl'), [
+    JSON.stringify({ type: 'session', id: '3333', cwd: wsReal }),
+    JSON.stringify({ type: 'user/message', data: { content: '检查 DeepSeek Harness 端口与会话同步' } }),
+    JSON.stringify({ type: 'turn/end', data: {} }),
+  ].join('\n'))
+
+  // 预置 3 笔带唯一 requestId 的遥测历史与上游双轨配额
+  const stateDir = join(dir, 'state')
+  mkdirSync(stateDir, { recursive: true })
+  const now = Date.now()
+  const seedStats = {
+    date: new Date().toLocaleDateString('sv-SE'),
+    today: { input: 248000, cached: 186000, output: 14200, thoughts: 9800, requests: 18, rescued: 3 },
+    total: { input: 248000, cached: 186000, output: 14200, thoughts: 9800, requests: 18, rescued: 3 },
+    byModel: {
+      'gpt-6.2-astra': { input: 160000, cached: 120000, output: 9200, thoughts: 6400, requests: 11 },
+      'gemini-4-neon-xhigh': { input: 88000, cached: 66000, output: 5000, thoughts: 3400, requests: 7 },
+    },
+    dailyArchive: [],
+    hourly: Array.from({ length: 24 }, (_, h) => ({ requests: h === new Date().getHours() ? 18 : (h % 5 === 0 ? 3 : 0), net: h === new Date().getHours() ? 86000 : (h % 5 === 0 ? 14000 : 0) })),
+    history: [
+      { requestId: 'req_seed_alpha_001', at: now - 180000, model: 'gpt-6.2-astra', servedBy: 'primary', input: 42000, cached: 31000, output: 2400, thoughts: 1200, tps: 88, streamTps: 94, ttftMs: 420, elapsedMs: 3900 },
+      { requestId: 'req_seed_beta_002', at: now - 90000, model: 'gpt-6.2-astra', servedBy: 'pass2_rescued', input: 68000, cached: 52000, output: 3800, thoughts: 2100, tps: 76, streamTps: 82, ttftMs: 510, elapsedMs: 6200 },
+      { requestId: 'req_seed_gamma_003', at: now - 20000, model: 'gemini-4-neon-xhigh', servedBy: 'primary', input: 138000, cached: 103000, output: 8000, thoughts: 6500, tps: 105, streamTps: 112, ttftMs: 360, elapsedMs: 8400 },
+    ],
+    last: { requestId: 'req_seed_gamma_003', at: now - 20000, model: 'gemini-4-neon-xhigh', servedBy: 'primary', input: 138000, cached: 103000, output: 8000, thoughts: 6500, tps: 105, streamTps: 112, ttftMs: 360, elapsedMs: 8400 },
+    quality: { totalSettled: 18, pass1Complete: 14, pass2Rescued: 2, pass3Failover: 1, eofTruncated: 1, clientCancel: 0, upstreamError: 0, explicitRefusalSeen: 2, thoughtRefusalSeen: 1, driftHeuristicSeen: 0, byLane: {} },
+    quota: {
+      groups: [
+        { displayName: 'Gemini 4 Neon Models', buckets: [{ window: '5h', remainingFraction: 0.78, resetTime: new Date(now + 2.5 * 3600000).toISOString() }, { window: 'week', remainingFraction: 0.64, resetTime: new Date(now + 4 * 86400000).toISOString() }] },
+        { displayName: 'Claude and GPT Astra', buckets: [{ window: '5h', remainingFraction: 0.52, resetTime: new Date(now + 1.8 * 3600000).toISOString() }] },
+      ],
+    },
+  }
+  writeFileSync(join(stateDir, 'alice-stats.json'), JSON.stringify(seedStats))
+
+  // Mock 上游用于验证“注入新请求后 lockedRequestId 不漂移”
+  const mockUpstream = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.write('data: {"type":"response.output_text.delta","delta":"Fresh live request verified in Playwright telemetry lock test! "}\n\n')
+      res.write('data: {"type":"response.completed","response":{"model":"gpt-6.2-astra","status":"completed","usage":{"input_tokens":50000,"input_tokens_details":{"cached_tokens":40000},"output_tokens":1200,"output_tokens_details":{"reasoning_tokens":200}}}}\n\n')
+      res.end()
+    })
+  })
+  await new Promise((r) => mockUpstream.listen(0, '127.0.0.1', r))
+  const upBase = `http://127.0.0.1:${mockUpstream.address().port}`
+
+  const proxy = startAliceProxy({
+    port: 0,
+    upstream: upBase,
+    apiUpstream: upBase,
+    astraUpstream: upBase,
+    openaiUpstream: upBase,
+    minimaxUpstream: upBase,
+    proxyUrl: '',
+    stateDir,
+    logDir: join(dir, 'logs'),
+    brainDir,
+    convDir: join(dir, 'conv'),
+    codexSessionsDir: join(dir, 'codex-sessions'),
+    minimaxSessionsDir: join(dir, 'mm-sessions'),
+    dshSessionsDir: join(dir, 'dsh-sessions'),
+    ipcToken: 'tok-visual-v14',
+    disableSignals: true,
+  })
+  await new Promise((r) => proxy.once('listening', r))
+  const pPort = proxy.address().port
+  const baseUrl = `http://127.0.0.1:${pPort}`
+
+  const { chromium } = loadPlaywright()
+  const browser = await chromium.launch({ executablePath: findChrome(), headless: true })
+
+  const pageErrors = []
+  const consoleErrors = []
+  let aliveCallsAfterReady = 0
+  let trackingAlive = false
+
+  try {
+    // 1. 独立控制台壳体大小校验 (<4KB + 外部哈希资产)
+    const rawHtml = await fetch(baseUrl + '/').then((r) => r.text())
+    assert.ok(rawHtml.length < 4096, `Standalone HTML shell should be <4KB, got ${rawHtml.length}B`)
+    assert.match(rawHtml, /\/__alice\/assets\/alice-ui\.[a-f0-9]+\.css/)
+    assert.match(rawHtml, /\/__alice\/assets\/alice-ui\.[a-f0-9]+\.js/)
+
+    const ctx = await browser.newContext({ viewport: { width: 1360, height: 820 }, deviceScaleFactor: 2 })
+    const page = await ctx.newPage()
+    page.on('pageerror', (e) => pageErrors.push(String(e)))
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
+    page.on('request', (req) => {
+      if (trackingAlive && req.url().includes('/__alice/alive')) aliveCallsAfterReady++
+    })
+
+    await page.goto(baseUrl + '/#tasks', { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.al-task-row', { timeout: 8000 })
+    await page.waitForTimeout(450)
+
+    // 断言 A: 零周期 /alive 轮询（SSE 健康连接后静默观察 3.5 秒）
+    trackingAlive = true
+    await page.waitForTimeout(3500)
+    trackingAlive = false
+    assert.equal(aliveCallsAfterReady, 0, `Expected 0 periodic /__alice/alive calls while SSE healthy, got ${aliveCallsAfterReady}`)
+
+    // 截图 1: 独立控制台 Dark - 01 Agent 雷达 (1360x820)
+    await page.screenshot({ path: join(SHOT_DIR, '01-console-dark-radar.png') })
+
+    // 断言 B: 点击侧边栏切换页签后，Ctrl+K 独立命令面板仍能秒开、Esc 关闭，且侧边栏高亮同步！
+    await page.click('.al-sidebar [data-nav="ops"]')
+    await page.waitForSelector('#al-ops-search', { timeout: 6000 })
+    await page.waitForTimeout(450)
+    const opsTitle = await page.textContent('[data-h-title]')
+    assert.equal(opsTitle.trim(), 'Agent 服务栈')
+    await page.keyboard.press('Control+k')
+    await page.waitForTimeout(150)
+    const palOpen = await page.evaluate(() => !document.querySelector('.al-palette-mask').classList.contains('is-hidden'))
+    assert.equal(palOpen, true, 'Ctrl+K must open standalone Command Palette modal even after clicking sidebar!')
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(120)
+    const palClosed = await page.evaluate(() => document.querySelector('.al-palette-mask').classList.contains('is-hidden'))
+    assert.equal(palClosed, true)
+
+    // 断言 C: 服务页搜索框中间打字 + 中文 IME 不重建 DOM 节点、光标不跳末尾！
+    const imeCheck = await page.evaluate(() => {
+      const inp = document.getElementById('al-ops-search')
+      window.__alOrigInputRef = inp
+      inp.focus()
+      inp.value = 'node123'
+      inp.setSelectionRange(4, 4)
+      inp.dispatchEvent(new CompositionEvent('compositionstart', { data: '爱' }))
+      inp.value = 'node爱123'
+      inp.setSelectionRange(5, 5)
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      inp.dispatchEvent(new CompositionEvent('compositionend', { data: '爱' }))
+      return true
+    })
+    assert.equal(imeCheck, true)
+    await page.waitForTimeout(150)
+    const inputPreserved = await page.evaluate(() => {
+      const cur = document.getElementById('al-ops-search')
+      return {
+        sameNode: cur === window.__alOrigInputRef,
+        isFocused: document.activeElement === cur,
+        selStart: cur.selectionStart,
+        value: cur.value,
+      }
+    })
+    assert.equal(inputPreserved.sameNode, true, 'Ops search <input> must NEVER be destroyed & recreated on input')
+    assert.equal(inputPreserved.isFocused, true, 'Ops search <input> must keep focus')
+    assert.equal(inputPreserved.selStart, 5, 'Caret must stay at mid-string position 5, not jump to end!')
+    // 清空搜索词后等待真实 PID 聚合服务行渲染完毕再截服务页图
+    await page.fill('#al-ops-search', '')
+    await page.waitForSelector('.al-ops-row', { timeout: 6000 }).catch(() => {})
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: join(SHOT_DIR, '02-console-dark-ops.png') })
+
+    // 断言 D: 遥测页按稳定 requestId 锁定旧柱条 -> 注入新请求后锁定 ID 绝不漂移！
+    await page.click('.al-sidebar [data-nav="tokens"]')
+    await page.waitForSelector('.al-bar-col', { timeout: 6000 })
+    await page.waitForTimeout(250)
+    await page.click('.al-bar-col[data-al-key="req_seed_alpha_001"]')
+    await page.waitForTimeout(150)
+    const lockedBefore = await page.getAttribute('[data-locked-rid]', 'data-locked-rid')
+    assert.equal(lockedBefore, 'req_seed_alpha_001')
+
+    // 向代理注入一笔新的真实流式请求触发 SSE pulse + stats 刷新
+    const liveReq = await sendPost(pPort, '/backend-api/codex/responses', { model: 'gpt-6.2-astra', stream: true, input: [{ role: 'user', content: 'ping' }] }, { accept: 'text/event-stream' })
+    assert.equal(liveReq.status, 200)
+    await page.waitForTimeout(500)
+    const lockedAfter = await page.getAttribute('[data-locked-rid]', 'data-locked-rid')
+    assert.equal(lockedAfter, 'req_seed_alpha_001', 'Locked telemetry requestId MUST remain pinned when new requests arrive!')
+    await page.screenshot({ path: join(SHOT_DIR, '03-console-dark-telemetry.png') })
+
+    // 截图 4: 引擎矩阵与控制 (Dark)
+    await page.click('.al-sidebar [data-nav="settings"]')
+    await page.waitForSelector('.al-agent-card', { timeout: 6000 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: join(SHOT_DIR, '04-console-dark-matrix.png') })
+
+    // 断言 E: WCAG AA 对比度 + 零水平溢出（Dark + Light Archive Paper）
+    const checkContrastAndOverflow = async (label) => {
+      const res = await page.evaluate(() => {
+        const overflow = document.documentElement.scrollWidth > document.documentElement.clientWidth
+        const surfBg = getComputedStyle(document.querySelector('.al-card') || document.querySelector('.al-agent-card')).backgroundColor
+        const ink1 = getComputedStyle(document.querySelector('[data-alice-root]')).color
+        const subEl = document.querySelector('.al-section-sub') || document.querySelector('.al-agent-eng') || document.querySelector('.al-h-sub')
+        const ink3 = subEl ? getComputedStyle(subEl).color : ink1
+        return { overflow, surfBg, ink1, ink3 }
+      })
+      assert.equal(res.overflow, false, `Horizontal overflow detected in ${label}`)
+      const c1 = contrastRatio(parseRgb(res.ink1), parseRgb(res.surfBg))
+      const c3 = contrastRatio(parseRgb(res.ink3), parseRgb(res.surfBg))
+      assert.ok(c1 >= 7.0, `${label} primary ink contrast too low: ${c1.toFixed(2)}`)
+      assert.ok(c3 >= 4.5, `${label} muted label contrast below WCAG AA 4.5:1: ${c3.toFixed(2)} (${res.ink3} on ${res.surfBg})`)
+      return { c1: Number(c1.toFixed(2)), c3: Number(c3.toFixed(2)) }
+    }
+
+    const darkContrast = await checkContrastAndOverflow('console-dark-1360')
+
+    // 切换暖纸 Archive Paper 浅色主题并截 2 张核心图
+    await page.click('[data-theme-btn="light"]')
+    await page.waitForTimeout(250)
+    const lightContrast = await checkContrastAndOverflow('console-light-1360')
+    await page.screenshot({ path: join(SHOT_DIR, '05-console-light-matrix.png') })
+    await page.click('.al-sidebar [data-nav="tokens"]')
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: join(SHOT_DIR, '06-console-light-telemetry.png') })
+
+    // 960px 窄宽自适应（侧边栏折为 64px 图标栏 + 零溢出）
+    await page.setViewportSize({ width: 960, height: 760 })
+    await page.click('[data-theme-btn="dark"]')
+    await page.click('.al-sidebar [data-nav="tasks"]')
+    await page.waitForTimeout(250)
+    await checkContrastAndOverflow('console-dark-960')
+    await page.screenshot({ path: join(SHOT_DIR, '07-console-dark-960-radar.png') })
+
+    await ctx.close()
+
+    // 断言 F: IDE 宿主 Shadow DOM + Constructable Stylesheets + Alt+J + HUD 拆分 + dispose() 清理
+    const ideCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
+    const idePage = await ideCtx.newPage()
+    idePage.on('pageerror', (e) => pageErrors.push('IDE:' + String(e)))
+    await idePage.setContent(`<!doctype html><html><body style="margin:0;height:100vh;background:#1e1e24;color:#eee;font-family:system-ui;display:flex;flex-direction:column">
+      <div style="padding:18px;border-bottom:1px solid #333">Mock IDE Workbench (Host Style Isolation Test)</div>
+      <div style="margin-top:auto;padding:14px 20px;display:flex;justify-content:flex-end;border-top:1px solid #333">
+        <button id="mock-send-btn" style="padding:8px 16px;margin-right:260px">Send</button>
+      </div>
+    </body></html>`)
+    await idePage.addScriptTag({ url: baseUrl + '/__alice/client.js' })
+    await idePage.waitForTimeout(600)
+
+    const ideInfo = await idePage.evaluate(() => {
+      const host = document.getElementById('thzh-alice-shadow-host')
+      const sr = host?.shadowRoot
+      const hud = sr?.querySelector('.al-hud')
+      const ctxTxt = sr?.querySelector('[data-hud-ctx]')?.textContent || ''
+      const hitTxt = sr?.querySelector('[data-hud-hit]')?.textContent || ''
+      const sendRect = document.getElementById('mock-send-btn').getBoundingClientRect()
+      const hudRect = hud?.getBoundingClientRect()
+      const overlapSendBtn = Boolean(hudRect && !(hudRect.right < sendRect.left || hudRect.left > sendRect.right || hudRect.bottom < sendRect.top || hudRect.top > sendRect.bottom))
+      return { hasShadow: Boolean(sr), ctxTxt, hitTxt, overlapSendBtn }
+    })
+    assert.equal(ideInfo.hasShadow, true, 'IDE overlay must mount inside Shadow DOM')
+    assert.match(ideInfo.ctxTxt, /窗/, 'HUD must display split Context Window metric')
+    assert.match(ideInfo.hitTxt, /缓/, 'HUD must display split Cache Hit metric')
+    assert.equal(ideInfo.overlapSendBtn, false, 'HUD must not overlap IDE send button')
+
+    // 物理键码 Alt+J 打开抽屉
+    await idePage.keyboard.press('Alt+KeyJ')
+    await idePage.waitForTimeout(350)
+    const openedViaAltJ = await idePage.evaluate(() => {
+      const sr = document.getElementById('thzh-alice-shadow-host')?.shadowRoot
+      return Boolean(sr?.querySelector('.al-shell.is-open'))
+    })
+    assert.equal(openedViaAltJ, true, 'Alt+J must open Shadow DOM compact drawer')
+    await idePage.screenshot({ path: join(SHOT_DIR, '08-ide-shadow-overlay.png') })
+
+    // dispose() 彻底清理
+    const disposedClean = await idePage.evaluate(() => {
+      window.__THZH_ALICE__.dispose()
+      return !document.getElementById('thzh-alice-shadow-host') && !window.__THZH_ALICE__
+    })
+    assert.equal(disposedClean, true, 'window.__THZH_ALICE__.dispose() must remove Shadow host cleanly')
+    await ideCtx.close()
+
+    console.log('PAGE_ERRORS:', JSON.stringify(pageErrors))
+    console.log('CONSOLE_ERRORS:', JSON.stringify(consoleErrors))
+    console.log('AUDIT_SUMMARY:', JSON.stringify({
+      htmlBytes: rawHtml.length,
+      aliveCallsDuringHealthySse: aliveCallsAfterReady,
+      darkContrast,
+      lightContrast,
+      overlapSendBtn: ideInfo.overlapSendBtn,
+      shotsDir: SHOT_DIR,
+    }))
+    assert.equal(pageErrors.length, 0, 'PAGE_ERRORS must be empty: ' + pageErrors.join('; '))
+    assert.equal(consoleErrors.length, 0, 'CONSOLE_ERRORS must be empty: ' + consoleErrors.join('; '))
+  } finally {
+    await browser.close()
+    await new Promise((r) => proxy.close(r))
+    await new Promise((r) => mockUpstream.close(r))
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+main().catch((e) => {
+  console.error('[VISUAL-AUDIT-FAIL]', e)
+  process.exit(1)
+})

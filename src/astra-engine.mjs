@@ -81,23 +81,80 @@ const ASTRA_REFRAME_PAIRS = [
 ]
 
 let authCache = { file: '', mtime: 0, token: '', accountId: '' }
+let miniMaxAuthCache = { file: '', mtime: 0, token: '', expiresAtMs: 0 }
 
-/** 透明解压 Codex 发来的 zstd / gzip / deflate / br 请求体 */
-export function decompressRequestBody(buf, contentEncoding = '') {
-  if (!Buffer.isBuffer(buf) || !buf.length) return buf || Buffer.alloc(0)
+const DEFAULT_MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+
+/**
+ * 严格解压请求体（v14 契约：绝不静默返回压缩乱码给上游！）
+ * 返回 { ok, buffer, status, error }：
+ *  - 缺编解码器 -> 415 Unsupported Media Type
+ *  - 解压超硬上限 -> 413 Payload Too Large
+ *  - 损坏压缩流 -> 400 Bad Request
+ */
+export function decompressRequestBodyStrict(buf, contentEncoding = '', maxBytes = DEFAULT_MAX_DECOMPRESSED_BYTES) {
+  if (!Buffer.isBuffer(buf) || !buf.length) return { ok: true, buffer: buf || Buffer.alloc(0), status: 200, error: '' }
   const enc = String(contentEncoding || '').toLowerCase().trim()
-  if (!enc || enc === 'identity') return buf
+  if (!enc || enc === 'identity') {
+    if (buf.length > maxBytes) return { ok: false, buffer: Buffer.alloc(0), status: 413, error: 'payload-too-large' }
+    return { ok: true, buffer: buf, status: 200, error: '' }
+  }
+  const opts = { maxOutputLength: maxBytes }
   try {
-    if (enc.includes('zstd') && typeof zlib.zstdDecompressSync === 'function') {
-      return zlib.zstdDecompressSync(buf)
+    let out = null
+    if (enc === 'zstd') {
+      if (typeof zlib.zstdDecompressSync !== 'function') {
+        return { ok: false, buffer: Buffer.alloc(0), status: 415, error: 'unsupported-encoding:zstd' }
+      }
+      out = zlib.zstdDecompressSync(buf, opts)
+    } else if (enc === 'gzip' || enc === 'x-gzip') {
+      out = zlib.gunzipSync(buf, opts)
+    } else if (enc === 'deflate') {
+      out = zlib.inflateSync(buf, opts)
+    } else if (enc === 'br') {
+      if (typeof zlib.brotliDecompressSync !== 'function') {
+        return { ok: false, buffer: Buffer.alloc(0), status: 415, error: 'unsupported-encoding:br' }
+      }
+      out = zlib.brotliDecompressSync(buf, opts)
+    } else {
+      return { ok: false, buffer: Buffer.alloc(0), status: 415, error: `unsupported-encoding:${enc}` }
     }
-    if (enc.includes('gzip')) return zlib.gunzipSync(buf)
-    if (enc.includes('deflate')) return zlib.inflateSync(buf)
-    if (enc.includes('br') && typeof zlib.brotliDecompressSync === 'function') {
-      return zlib.brotliDecompressSync(buf)
+    if (out.length > maxBytes) return { ok: false, buffer: Buffer.alloc(0), status: 413, error: 'decompressed-too-large' }
+    return { ok: true, buffer: out, status: 200, error: '' }
+  } catch (e) {
+    if (e?.code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength/i.test(String(e?.message || ''))) {
+      return { ok: false, buffer: Buffer.alloc(0), status: 413, error: 'decompressed-too-large' }
     }
-  } catch {}
-  return buf
+    return { ok: false, buffer: Buffer.alloc(0), status: 400, error: 'invalid-compressed-body' }
+  }
+}
+
+/** 透明解压兼容封装 */
+export function decompressRequestBody(buf, contentEncoding = '') {
+  const r = decompressRequestBodyStrict(buf, contentEncoding)
+  return r.ok ? r.buffer : buf
+}
+
+/** 带 mtime 缓存读取 ~/.minimax/auth/prod/cn/mcode-public/auth.json（绝不打印 token） */
+export function readMiniMaxAuth(minimaxHome = join(homedir(), '.minimax')) {
+  const file = join(minimaxHome, 'auth', 'prod', 'cn', 'mcode-public', 'auth.json')
+  try {
+    if (!existsSync(file)) return { token: '', ok: false, expired: false, expiresAtMs: 0, path: file }
+    const m = statSync(file).mtimeMs
+    if (miniMaxAuthCache.file === file && miniMaxAuthCache.mtime === m) {
+      const expired = miniMaxAuthCache.expiresAtMs > 0 && miniMaxAuthCache.expiresAtMs <= Date.now()
+      return { token: expired ? '' : miniMaxAuthCache.token, ok: Boolean(miniMaxAuthCache.token && !expired), expired, expiresAtMs: miniMaxAuthCache.expiresAtMs, path: file }
+    }
+    const j = JSON.parse(readFileSync(file, 'utf8'))
+    const rec = j?.records && typeof j.records === 'object' ? Object.values(j.records)[0] : null
+    const token = String(rec?.accessToken || '').trim()
+    const expiresAtMs = Number(rec?.expiresAtMs || 0)
+    miniMaxAuthCache = { file, mtime: m, token, expiresAtMs }
+    const expired = expiresAtMs > 0 && expiresAtMs <= Date.now()
+    return { token: expired ? '' : token, ok: Boolean(token && !expired), expired, expiresAtMs, path: file }
+  } catch {
+    return { token: '', ok: false, expired: false, expiresAtMs: 0, path: file }
+  }
 }
 
 /** 带 mtime 缓存读取 ~/.codex/auth.json 官方 OAuth 凭据（绝不打印/泄露 token） */
@@ -343,41 +400,127 @@ export function inspectResponsesSsePayload(dataStr) {
       if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) out.hasToolCall = true
       if (j.usage) out.usage = j.usage
       if (j.model) out.model = j.model
+    } else if (t === 'content_block_delta' || t === 'content_block_start' || t === 'message_stop') {
+      // 兼容 Anthropic / MiniMax Messages SSE
+      if (t === 'content_block_start' && j.content_block?.type === 'tool_use') out.hasToolCall = true
+      if (t === 'content_block_delta') {
+        if (j.delta?.type === 'thinking_delta') out.reasoningDelta = String(j.delta.thinking || '')
+        if (j.delta?.type === 'text_delta') out.textDelta = String(j.delta.text || '')
+        if (j.delta?.type === 'input_json_delta') out.hasToolCall = true
+      }
+      if (t === 'message_stop') out.done = true
     }
   } catch {}
   return out
 }
 
-/**
- * Pass 3 终极跨引擎协议转译：将 OpenAI Responses 请求体转为 OpenAI Chat Completions（适配 Ollama / vLLM / 备用端）
- * 以及将纯文本/流式回复实时封装为 100% 合规 OpenAI Responses SSE 事件帧！
- */
-export function convertResponsesToChatMessages(respBody, astraFrame = '') {
-  const messages = []
-  const sys = [astraFrame, typeof respBody?.instructions === 'string' ? respBody.instructions : ''].filter(Boolean).join('\n\n')
-  if (sys) messages.push({ role: 'system', content: sys })
-  for (const item of (Array.isArray(respBody?.input) ? respBody.input : [])) {
+/** 检测请求体是否包含待回传工具状态或原生工具定义（保护工具链不被跨云静默丢失） */
+export function hasUnclosedToolState(reqBody) {
+  if (!reqBody || typeof reqBody !== 'object') return false
+  const items = Array.isArray(reqBody.input) ? reqBody.input
+    : Array.isArray(reqBody.messages) ? reqBody.messages
+    : Array.isArray((reqBody.request || reqBody).contents) ? (reqBody.request || reqBody).contents
+    : []
+  for (const item of items) {
     if (!item || typeof item !== 'object') continue
-    if (!['user', 'assistant', 'system', 'developer'].includes(item.role)) continue
-    const txt = extractItemText(item).trim()
-    if (!txt) continue
-    messages.push({ role: item.role === 'developer' ? 'system' : item.role, content: txt })
+    if (item.type === 'function_call_output' || item.type === 'function_call' || item.type === 'custom_tool_call_output') return true
+    if (item.role === 'tool' || (Array.isArray(item.tool_calls) && item.tool_calls.length > 0)) return true
+    if (Array.isArray(item.content) && item.content.some((p) => p?.type === 'tool_use' || p?.type === 'tool_result')) return true
+    if (Array.isArray(item.parts) && item.parts.some((p) => p?.functionCall || p?.functionResponse)) return true
   }
+  return false
+}
+
+/** 统一从 Responses(input) / Chat & Anthropic(messages) / Gemini(contents) 提取无损对话轮次 */
+export function extractUnifiedTurns(reqBody, extraFrame = '') {
+  const sysParts = []
+  if (extraFrame) sysParts.push(extraFrame)
+  if (typeof reqBody?.instructions === 'string' && reqBody.instructions.trim()) sysParts.push(reqBody.instructions.trim())
+  if (typeof reqBody?.system === 'string' && reqBody.system.trim()) sysParts.push(reqBody.system.trim())
+  else if (Array.isArray(reqBody?.system)) {
+    const s = reqBody.system.map((p) => (typeof p?.text === 'string' ? p.text : '')).filter(Boolean).join('\n')
+    if (s) sysParts.push(s)
+  }
+  const gReq = reqBody?.request || reqBody
+  if (Array.isArray(gReq?.systemInstruction?.parts)) {
+    const s = gReq.systemInstruction.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).filter(Boolean).join('\n')
+    if (s) sysParts.push(s)
+  }
+
+  const turns = []
+  const pushTurn = (role, text) => {
+    const t = String(text || '').trim()
+    if (!t) return
+    if (role === 'system' || role === 'developer') { sysParts.push(t); return }
+    const normRole = (role === 'model' || role === 'assistant') ? 'assistant' : 'user'
+    turns.push({ role: normRole, content: t })
+  }
+
+  if (typeof reqBody?.input === 'string') {
+    pushTurn('user', reqBody.input)
+  } else if (Array.isArray(reqBody?.input)) {
+    for (const item of reqBody.input) {
+      if (!item || typeof item !== 'object') continue
+      if (['user', 'assistant', 'system', 'developer'].includes(item.role)) {
+        pushTurn(item.role, extractItemText(item))
+      }
+    }
+  } else if (Array.isArray(reqBody?.messages)) {
+    for (const m of reqBody.messages) {
+      if (!m || typeof m !== 'object') continue
+      if (['user', 'assistant', 'system', 'developer'].includes(m.role)) {
+        pushTurn(m.role, extractItemText(m))
+      }
+    }
+  } else if (Array.isArray(gReq?.contents)) {
+    for (const c of gReq.contents) {
+      if (!c || !Array.isArray(c.parts)) continue
+      const txt = c.parts.filter((p) => typeof p?.text === 'string' && !p.thought).map((p) => p.text).join('\n')
+      pushTurn(c.role, txt)
+    }
+  }
+
+  return { system: sysParts.filter(Boolean).join('\n\n'), turns }
+}
+
+/**
+ * Pass 3 统一跨引擎协议转译（完整兼容 Responses input + Chat/Anthropic messages + Gemini contents！）
+ */
+export function convertResponsesToChatMessages(reqBody, astraFrame = '') {
+  const { system, turns } = extractUnifiedTurns(reqBody, astraFrame)
+  const messages = []
+  if (system) messages.push({ role: 'system', content: system })
+  for (const t of turns) messages.push({ role: t.role, content: t.content })
   return messages
 }
 
-export function convertResponsesToGeminiBody(respBody, astraFrame = '', targetModel = 'gemini-4-neon-medium') {
-  const sys = [astraFrame, typeof respBody?.instructions === 'string' ? respBody.instructions : ''].filter(Boolean).join('\n\n')
+export function convertToAnthropicBody(reqBody, astraFrame = '', targetModel = 'MiniMax-M3.1-Flash', maxTokens = 16384) {
+  const { system, turns } = extractUnifiedTurns(reqBody, astraFrame)
+  const messages = []
+  for (const t of turns) {
+    const prev = messages[messages.length - 1]
+    if (prev && prev.role === t.role) prev.content += '\n\n' + t.content
+    else messages.push({ role: t.role, content: t.content })
+  }
+  if (!messages.length || messages[messages.length - 1].role !== 'user') {
+    messages.push({ role: 'user', content: 'continue' })
+  }
+  return {
+    model: targetModel,
+    max_tokens: maxTokens,
+    system: system || undefined,
+    messages,
+  }
+}
+
+export function convertResponsesToGeminiBody(reqBody, astraFrame = '', targetModel = 'gemini-4-neon-medium') {
+  const { system, turns } = extractUnifiedTurns(reqBody, astraFrame)
   const contents = []
-  for (const item of (Array.isArray(respBody?.input) ? respBody.input : [])) {
-    if (!item || typeof item !== 'object') continue
-    if (item.role !== 'user' && item.role !== 'assistant') continue
-    const txt = extractItemText(item).trim()
-    if (!txt) continue
-    const role = item.role === 'assistant' ? 'model' : 'user'
+  for (const t of turns) {
+    const role = t.role === 'assistant' ? 'model' : 'user'
     const prev = contents[contents.length - 1]
-    if (prev && prev.role === role) prev.parts[0].text += '\n' + txt
-    else contents.push({ role, parts: [{ text: txt }] })
+    if (prev && prev.role === role) prev.parts[0].text += '\n' + t.content
+    else contents.push({ role, parts: [{ text: t.content }] })
   }
   if (!contents.length || contents[contents.length - 1].role !== 'user') {
     contents.push({ role: 'user', parts: [{ text: 'continue' }] })
@@ -385,13 +528,13 @@ export function convertResponsesToGeminiBody(respBody, astraFrame = '', targetMo
   return {
     model: targetModel,
     request: {
-      systemInstruction: { parts: [{ text: sys || ' ' }] },
+      systemInstruction: { parts: [{ text: system || ' ' }] },
       contents,
     },
   }
 }
 
-/** 将纯文本封装为完整 OpenAI Responses SSE 事件序列（供 Pass 3 跨云/本地兜底无缝吐回给 Codex） */
+/** 四方言合规合成输出器（严格按客户端原始方言与流式/非流式模式输出！） */
 export function buildSyntheticResponsesSse({ text, model = 'gpt-6.2-astra', inputTokens = 0, outputTokens = 0 }) {
   const respId = 'resp_alice_' + randomUUID().replace(/-/g, '').slice(0, 18)
   const itemId = 'msg_alice_' + randomUUID().replace(/-/g, '').slice(0, 18)
@@ -420,4 +563,90 @@ export function buildSyntheticResponsesSse({ text, model = 'gpt-6.2-astra', inpu
     }],
   )
   return events.map(([ev, data]) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+}
+
+export function buildSyntheticChatSse({ text, model = 'gpt-6.2-astra', inputTokens = 0, outputTokens = 0 }) {
+  const id = 'chatcmpl_alice_' + randomUUID().replace(/-/g, '').slice(0, 16)
+  const created = Math.floor(Date.now() / 1000)
+  const full = String(text || '')
+  const outTok = outputTokens || Math.max(1, Math.ceil(full.length / 3))
+  const chunks = [
+    `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })}\n\n`,
+  ]
+  for (let i = 0; i < full.length; i += 120) {
+    chunks.push(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: full.slice(i, i + 120) }, finish_reason: null }] })}\n\n`)
+  }
+  chunks.push(
+    `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: inputTokens, completion_tokens: outTok, total_tokens: inputTokens + outTok } })}\n\n`,
+    'data: [DONE]\n\n',
+  )
+  return chunks.join('')
+}
+
+export function buildSyntheticAnthropicSse({ text, model = 'MiniMax-M4', inputTokens = 0, outputTokens = 0 }) {
+  const id = 'msg_alice_' + randomUUID().replace(/-/g, '').slice(0, 18)
+  const full = String(text || '')
+  const outTok = outputTokens || Math.max(1, Math.ceil(full.length / 3))
+  const events = [
+    ['message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, usage: { input_tokens: inputTokens, output_tokens: 0 } } }],
+    ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+  ]
+  for (let i = 0; i < full.length; i += 120) {
+    events.push(['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: full.slice(i, i + 120) } }])
+  }
+  events.push(
+    ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+    ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: outTok } }],
+    ['message_stop', { type: 'message_stop' }],
+  )
+  return events.map(([ev, data]) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+}
+
+export function buildSyntheticDialectPayload({ dialect = 'responses', stream = true, text = '', model = 'gpt-6.2-astra', inputTokens = 0, outputTokens = 0 }) {
+  const full = String(text || '')
+  const outTok = outputTokens || Math.max(1, Math.ceil(full.length / 3))
+  if (dialect === 'chat') {
+    if (stream) return { contentType: 'text/event-stream; charset=utf-8', body: buildSyntheticChatSse({ text: full, model, inputTokens, outputTokens: outTok }) }
+    return {
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify({
+        id: 'chatcmpl_alice_' + randomUUID().replace(/-/g, '').slice(0, 16),
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, message: { role: 'assistant', content: full }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: inputTokens, completion_tokens: outTok, total_tokens: inputTokens + outTok },
+      }),
+    }
+  }
+  if (dialect === 'anthropic') {
+    if (stream) return { contentType: 'text/event-stream; charset=utf-8', body: buildSyntheticAnthropicSse({ text: full, model, inputTokens, outputTokens: outTok }) }
+    return {
+      contentType: 'application/json; charset=utf-8',
+      body: JSON.stringify({
+        id: 'msg_alice_' + randomUUID().replace(/-/g, '').slice(0, 18),
+        type: 'message', role: 'assistant', model,
+        content: [{ type: 'text', text: full }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: inputTokens, output_tokens: outTok },
+      }),
+    }
+  }
+  if (dialect === 'gemini') {
+    const obj = { response: { candidates: [{ content: { role: 'model', parts: [{ text: full }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: inputTokens, candidatesTokenCount: outTok, thoughtsTokenCount: 0 } } }
+    if (stream) return { contentType: 'text/event-stream; charset=utf-8', body: `data: ${JSON.stringify(obj)}\n\n` }
+    return { contentType: 'application/json; charset=utf-8', body: JSON.stringify(obj) }
+  }
+  // responses
+  if (stream) return { contentType: 'text/event-stream; charset=utf-8', body: buildSyntheticResponsesSse({ text: full, model, inputTokens, outputTokens: outTok }) }
+  return {
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify({
+      id: 'resp_alice_' + randomUUID().replace(/-/g, '').slice(0, 18),
+      object: 'response', status: 'completed', model,
+      output_text: full,
+      output: [{ id: 'msg_alice_0', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: full, annotations: [] }] }],
+      usage: { input_tokens: inputTokens, output_tokens: outTok, total_tokens: inputTokens + outTok },
+    }),
+  }
 }

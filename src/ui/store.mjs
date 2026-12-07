@@ -1,0 +1,119 @@
+/* THZH：上吧爱丽丝！v14 — 规范化单一响应式 Store */
+
+const THEME_KEY = 'thzh_alice_theme_mode'
+
+export function resolveThemeMode(mode) {
+  if (mode === 'light' || mode === 'dark') return mode
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light'
+  } catch {}
+  return 'dark'
+}
+
+export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = {}) {
+  let savedTheme = 'dark'
+  try { savedTheme = localStorage.getItem(THEME_KEY) || 'dark' } catch {}
+
+  const state = {
+    connected: false,
+    sseHealthy: false,
+    sseEpoch: '',
+    sseSeq: 0,
+    alive: null,
+    stats: null,
+    tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
+    opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
+    agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
+    logs: [],
+    ui: {
+      layout,
+      open: layout === 'console',
+      tab: initialTab,
+      themeMode: savedTheme,
+      resolvedTheme: resolveThemeMode(savedTheme),
+      selectedTaskId: '',
+      selectedPid: 0,
+      lockedRequestId: '', // 严格按稳定 requestId 锁定遥测条目，绝不按数组下标漂移！
+      taskSearch: '',
+      taskAgentFilter: 'all',
+      taskShowArchived: false,
+      taskShowSubagents: false,
+      opsSearch: '',
+      opsIncludeInternal: false,
+      opsShowIgnored: false,
+      confirmKillPid: 0,
+      paletteOpen: false,
+      paletteQuery: '',
+      paletteActiveIdx: 0,
+      codexDiff: null,
+      handoffResult: null,
+      pairResult: null,
+      toast: '',
+      toastTimer: 0,
+    },
+  }
+
+  const listeners = new Set()
+  const notify = (slice = 'all') => {
+    for (const fn of listeners) {
+      try { fn(state, slice) } catch {}
+    }
+  }
+
+  const setUi = (patch, slice = 'ui') => {
+    Object.assign(state.ui, patch)
+    notify(slice)
+  }
+
+  const setThemeMode = (mode) => {
+    const valid = ['light', 'dark', 'auto'].includes(mode) ? mode : 'dark'
+    try { localStorage.setItem(THEME_KEY, valid) } catch {}
+    state.ui.themeMode = valid
+    state.ui.resolvedTheme = resolveThemeMode(valid)
+    notify('theme')
+  }
+
+  const showToast = (msg, durationMs = 2200) => {
+    if (state.ui.toastTimer) clearTimeout(state.ui.toastTimer)
+    state.ui.toast = String(msg || '')
+    state.ui.toastTimer = setTimeout(() => {
+      state.ui.toast = ''
+      state.ui.toastTimer = 0
+      notify('toast')
+    }, durationMs)
+    notify('toast')
+  }
+
+  return {
+    state,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    notify,
+    setUi,
+    setThemeMode,
+    showToast,
+    setTab(tab) {
+      if (!['tasks', 'ops', 'tokens', 'settings'].includes(tab)) return
+      if (state.ui.tab !== tab) {
+        state.ui.tab = tab
+        if (state.ui.layout === 'console') {
+          try { history.replaceState(null, '', '#' + tab) } catch {}
+        }
+        notify('tab')
+      }
+    },
+    setOpen(open) {
+      if (state.ui.layout === 'console') {
+        state.ui.open = true
+        return
+      }
+      const next = Boolean(open)
+      if (state.ui.open !== next) {
+        state.ui.open = next
+        notify('open')
+      }
+    },
+  }
+}

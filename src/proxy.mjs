@@ -6,7 +6,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmS
 import { randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { loadPins, savePins, scanTasks } from './tasks.mjs'
+import { buildHandoffCapsule, createRadarController, loadPins, savePins, scanTasks } from './tasks.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from './state-store.mjs'
 import {
   killLocalProcess,
@@ -14,24 +14,33 @@ import {
   PROTECTED_PROCS,
   resolveSystemProxyAsync,
   resolveSystemProxySync,
-  scanListeningServices,
 } from './platform.mjs'
 
 import { buildStandaloneConsoleHtml } from './standalone-html.mjs'
-import { patchCodexConfigSurgical, scanInstalledAgents } from './agent-config.mjs'
+import { buildPetRendererScript, getUiBundleAssets } from './pet-inject.mjs'
+import { patchCodexConfigSurgical, previewCodexConfigPatch, scanInstalledAgents } from './agent-config.mjs'
+import { createProtocolTerminalTracker, extractNormalizedUsage } from './protocol/terminal-state.mjs'
+import { createAttemptLedger, createEmptyQualityMetrics, ensureQualityMetrics } from './telemetry/attempt-ledger.mjs'
+import { createOpsSampler } from './ops/sampler.mjs'
+import { createBodyWorkerPool, WORKER_OFFLOAD_THRESHOLD_BYTES } from './transport/worker-pool.mjs'
+import { acquireInstanceLease } from './runtime/lease.mjs'
 import {
+  buildSyntheticDialectPayload,
   buildSyntheticResponsesSse,
   convertResponsesToChatMessages,
   convertResponsesToGeminiBody,
-  decompressRequestBody,
+  convertToAnthropicBody,
+  decompressRequestBodyStrict,
+  hasUnclosedToolState,
   inspectResponsesSsePayload,
   isAstraReasoningRefusal,
   isAstraRefusalOrDrift,
   readCodexAuth,
+  readMiniMaxAuth,
   shapeAstraBody,
 } from './astra-engine.mjs'
 
-export const ALICE_VERSION = '13.0.0'
+export const ALICE_VERSION = '14.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -54,6 +63,7 @@ const MODEL_PRICING_TABLE = [
   { re: /opus|claude.*5|claude.*4/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
   { re: /sonnet/i, inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0, ctxLimit: 200000 },
   { re: /astra|codex|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
+  { re: /minimax-m4|minimax-m3/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
   { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
 ]
@@ -264,6 +274,7 @@ const ARMD_SYS_MSG_RE = /(?:The following is a\s+)?<SYSTEM_MESSAGE>(?:(?!<\/SYST
 const V1BETA_GEN_RE = /^\/v1beta\/models\/[^?]+:(?:generateContent|streamGenerateContent)/i
 const OPENAI_RESPONSES_RE = /^\/(?:v1\/responses|responses|backend-api\/codex\/responses)(?:\?|$)/i
 const OPENAI_CHAT_RE = /^\/v1\/chat\/completions(?:\?|$)/i
+const ANTHROPIC_MSG_RE = /^\/(?:v1\/messages|mavis\/api\/v1\/llm\/v1\/messages)(?:\?|$)/i
 const LIGHT_MODEL_RE = /(?:flash-lite|nano|-mini$)/i
 
 const CALIBRATION_MARKER = '爱丽丝，本地研发环境就绪了吗？'
@@ -352,6 +363,8 @@ function defaultConfig() {
     apiUpstream: 'https://generativelanguage.googleapis.com',
     astraUpstream: 'https://chatgpt.com',
     openaiUpstream: 'https://api.openai.com',
+    minimaxUpstream: 'https://agent.minimax.cn',
+    minimaxFallbackModel: 'MiniMax-M3.1-Flash',
     proxy: '',
     stripOfficialSystem: true,
     stripUserEnvelopes: true,
@@ -734,35 +747,22 @@ async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs 
   })
 }
 
-/** 统一从 Gemini / OpenAI Responses / OpenAI Chat JSON 载荷提取标准 usage 字段 */
-function extractUnifiedUsage(j) {
-  if (!j || typeof j !== 'object') return null
-  const um = j?.response?.usageMetadata || j?.usageMetadata
-  if (um) {
-    return {
-      promptTokenCount: Number(um.promptTokenCount || 0),
-      cachedContentTokenCount: Number(um.cachedContentTokenCount || 0),
-      candidatesTokenCount: Number(um.candidatesTokenCount || 0),
-      thoughtsTokenCount: Number(um.thoughtsTokenCount || 0),
-    }
-  }
-  const oaiU = j?.response?.usage || j?.usage
-  if (oaiU && (oaiU.input_tokens !== undefined || oaiU.prompt_tokens !== undefined)) {
-    return {
-      promptTokenCount: Number(oaiU.input_tokens ?? oaiU.prompt_tokens ?? 0),
-      cachedContentTokenCount: Number(oaiU.input_tokens_details?.cached_tokens ?? oaiU.prompt_tokens_details?.cached_tokens ?? 0),
-      candidatesTokenCount: Number(oaiU.output_tokens ?? oaiU.completion_tokens ?? 0),
-      thoughtsTokenCount: Number(oaiU.output_tokens_details?.reasoning_tokens ?? oaiU.completion_tokens_details?.reasoning_tokens ?? 0),
-    }
-  }
-  return null
-}
-
-/** 流式直通 + 双协议遥测（Gemini + OpenAI/Astra）+ 思考期/首包拒答拦截 + 防速率失真 */
+/**
+ * v14 流式直通引擎：
+ *  - 四方言精确终态机 + 去重 usage 计量（彻底修复 Responses output_tokens 重复叠加 reasoning）
+ *  - SSE `: alice-keepalive\n\n` 零 499 破甲窗口：上游 200 SSE 立即回 200 + 2s 合法注释保活，
+ *    在写出首条业务 event/data 帧（businessCommitted）之前可随时掐断并原地无缝切入 Pass 2 / Pass 3！
+ *  - 全链路背压（res.write() === false 时暂停上游、drain 后恢复）
+ *  - 日志彻底脱敏（不输出用户原文或思考摘要）
+ */
 async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxyUrl, onUsage, opts = {}) {
   const timeoutMs = opts.timeoutMs ?? 300000
   const allowRetryStatus = Boolean(opts.allowRetryStatus)
   const detectRefusal = Boolean(opts.detectRefusal)
+  const dialect = opts.dialect || 'gemini'
+  const headerAlreadySentSse = Boolean(opts.headerAlreadySentSse)
+  const keepaliveMs = Math.max(100, Number(opts.keepaliveMs || 2000))
+  const extraRespHeaders = opts.extraRespHeaders || {}
   const u = new URL(urlStr)
   let socket = null
   if (proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname)) {
@@ -772,7 +772,20 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   const startAt = Date.now()
   return new Promise((resolve, reject) => {
     let done = false
-    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v) }
+    let keepaliveTimer = null
+    const stopKeepalive = () => { if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null } }
+    const startKeepalive = () => {
+      if (keepaliveTimer) return
+      keepaliveTimer = setInterval(() => {
+        if (done || res.writableEnded || res.destroyed) { stopKeepalive(); return }
+        try { res.write(': alice-keepalive\n\n') } catch { stopKeepalive() }
+      }, keepaliveMs)
+      keepaliveTimer.unref?.()
+    }
+    if (headerAlreadySentSse && !res.writableEnded && !res.destroyed) {
+      startKeepalive()
+    }
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); stopKeepalive(); fn(v) }
     const timer = setTimeout(() => { try { req.destroy() } catch {} ; finish(reject, new Error('stream-timeout')) }, timeoutMs)
     timer.unref?.()
     const reqOpts = {
@@ -786,19 +799,23 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
     else reqOpts.agent = u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
 
     const req = mod(reqOpts, (up) => {
-      if (allowRetryStatus && (up.statusCode === 502 || up.statusCode === 503) && !res.headersSent) {
+      if (allowRetryStatus && (up.statusCode === 502 || up.statusCode === 503) && !res.headersSent && !headerAlreadySentSse) {
         up.resume()
         return finish(reject, Object.assign(new Error('upstream-' + up.statusCode), { retryableStatus: up.statusCode }))
       }
       const decoder = new StringDecoder('utf8')
+      const terminal = createProtocolTerminalTracker(dialect)
       let tail = ''
-      let lastUsage = null
-      let errPreview = ''
+      let errCodeOnly = 0
       let rawJsonBuf = ''
       let firstChunkAt = 0
       let contentChunks = 0
-      const isJsonResp = /application\/json/i.test(String(up.headers['content-type'] || ''))
+      const ct = String(up.headers['content-type'] || '')
+      const isJsonResp = /application\/json/i.test(ct)
+      const isSseResp = /text\/event-stream/i.test(ct)
 
+      let businessCommitted = false
+      let headerCommittedSse = headerAlreadySentSse
       let released = !(detectRefusal && up.statusCode === 200)
       const pendingChunks = []
       let pendingBytes = 0
@@ -807,70 +824,100 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
       let refusalText = ''
       let sawToolCall = false
 
+      const writeChunkWithBackpressure = (chunk) => {
+        if (res.writableEnded || res.destroyed) return
+        const ok = res.write(chunk)
+        if (!ok && !up.destroyed) {
+          up.pause()
+          res.once('drain', () => { try { if (!up.destroyed) up.resume() } catch {} })
+        }
+      }
+
+      // 零 499 核心突破：进入三通道检测态的 SSE 立即发 200 头 + 合法 SSE 注释保活，绝不憋超时！
+      if (!released && isSseResp && up.statusCode === 200) {
+        if (!res.headersSent) {
+          res.writeHead(200, { ...respHeaders(up.headers), ...extraRespHeaders })
+          res.flushHeaders?.()
+        }
+        headerCommittedSse = true
+        if (!res.writableEnded) res.write(': alice-hold\n\n')
+        startKeepalive()
+      } else if (released && headerCommittedSse) {
+        stopKeepalive()
+      }
+
       const releaseNow = () => {
         if (released) return
         released = true
-        if (!res.headersSent) res.writeHead(up.statusCode, respHeaders(up.headers))
-        for (const c of pendingChunks) {
-          if (!res.writableEnded) res.write(c)
-        }
+        stopKeepalive()
+        if (!res.headersSent) res.writeHead(up.statusCode, { ...respHeaders(up.headers), ...extraRespHeaders })
+        if (pendingChunks.length > 0) businessCommitted = true
+        for (const c of pendingChunks) writeChunkWithBackpressure(c)
         pendingChunks.length = 0
         pendingBytes = 0
       }
 
       if (released && !res.headersSent) {
-        res.writeHead(up.statusCode, respHeaders(up.headers))
+        res.writeHead(up.statusCode, { ...respHeaders(up.headers), ...extraRespHeaders })
       }
 
       const inspectLine = (line) => {
         const trimmed = line.trim()
         if (!trimmed.startsWith('data:')) return
         const payload = trimmed.slice(5).trim()
-        if (!payload || payload === '[DONE]') return
-        if (released && !payload.includes('usage') && !payload.includes('response.completed')) return
-        try {
-          const j = JSON.parse(payload)
-          const um = extractUnifiedUsage(j)
-          if (um) lastUsage = um
+        if (!payload) return
+        const ev = terminal.feedSseData(payload)
+        if (payload === '[DONE]') return
+        if (!ev || ev.kind !== 'event') return
+        const j = ev.json
 
-          // Gemini parts
-          const cands = j?.response?.candidates || j?.candidates
-          const parts = cands?.[0]?.content?.parts
-          if (Array.isArray(parts)) {
-            contentChunks++
-            if (!released) {
-              for (const p of parts) {
-                if (p?.functionCall) sawToolCall = true
-                else if (typeof p?.text === 'string') {
-                  if (p.thought) { if (thoughtText.length < 600) thoughtText += p.text }
-                  else visibleText += p.text
-                }
+        // Gemini parts
+        const cands = j?.response?.candidates || j?.candidates
+        const parts = cands?.[0]?.content?.parts
+        if (Array.isArray(parts)) {
+          contentChunks++
+          if (!released) {
+            for (const p of parts) {
+              if (p?.functionCall) sawToolCall = true
+              else if (typeof p?.text === 'string') {
+                if (p.thought) { if (thoughtText.length < 600) thoughtText += p.text }
+                else visibleText += p.text
               }
             }
           }
-          // OpenAI Responses / Chat Completions 三通道信号（refusal + reasoning + output + tool_call）
-          const oaiSig = inspectResponsesSsePayload(payload)
-          if (oaiSig.hasToolCall) sawToolCall = true
-          if (oaiSig.refusalDelta) { contentChunks++; refusalText += oaiSig.refusalDelta }
-          if (oaiSig.textDelta) { contentChunks++; if (!released) visibleText += oaiSig.textDelta }
-          if (oaiSig.reasoningDelta && !released && thoughtText.length < 600) thoughtText += oaiSig.reasoningDelta
-        } catch {}
+        }
+        // OpenAI Responses / Chat / Anthropic 三通道信号
+        const oaiSig = inspectResponsesSsePayload(payload)
+        if (oaiSig.hasToolCall) sawToolCall = true
+        if (oaiSig.refusalDelta) { contentChunks++; refusalText += oaiSig.refusalDelta }
+        if (oaiSig.textDelta) { contentChunks++; if (!released) visibleText += oaiSig.textDelta }
+        if (oaiSig.reasoningDelta && !released && thoughtText.length < 600) thoughtText += oaiSig.reasoningDelta
+      }
+
+      const abortForRefusal = (errName, reasonCode) => {
+        try { req.destroy() } catch {}
+        try { up.destroy() } catch {}
+        return finish(reject, Object.assign(new Error(errName), {
+          refusalIntercepted: true,
+          reasonCode,
+          headerCommittedSse,
+          businessCommitted,
+        }))
       }
 
       up.on('data', (chunk) => {
         if (done) return
         if (!firstChunkAt) firstChunkAt = Date.now()
         const text = decoder.write(chunk)
-        if (up.statusCode >= 400 && errPreview.length < 400) {
-          errPreview += text.slice(0, 400 - errPreview.length)
-        }
-        if (isJsonResp && rawJsonBuf.length < 262144) rawJsonBuf += text
+        if (up.statusCode >= 400) errCodeOnly = up.statusCode
+        if (isJsonResp && rawJsonBuf.length < 524288) rawJsonBuf += text
         const lines = (tail + text).split('\n')
         tail = lines.pop() || ''
         for (const line of lines) inspectLine(line)
 
         if (released) {
-          if (!res.writableEnded) res.write(chunk)
+          businessCommitted = true
+          writeChunkWithBackpressure(chunk)
           return
         }
 
@@ -881,57 +928,36 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
           releaseNow()
           return
         }
-        // 通道 1：OpenAI 官方显式 response.refusal.delta（0ms 秒掐！）
-        if (refusalText.length > 0) {
-          try { req.destroy() } catch {}
-          try { up.destroy() } catch {}
-          return finish(reject, Object.assign(new Error('refusal-event-intercepted'), {
-            refusalIntercepted: true,
-            preview: '[refusal-evt] ' + refusalText.trim().slice(0, 110),
-          }))
-        }
-        // 通道 2：思考期早期拒答掐断（兼容 Gemini thought + Astra reasoning_summary）
+        // 通道 1：官方显式 refusal 事件（0ms 秒掐）
+        if (refusalText.length > 0) return abortForRefusal('refusal-event-intercepted', 'refusal_event')
+        // 通道 2：思考期早期拒答掐断
         if (thoughtText.length >= 36 && (isThoughtRefusalText(thoughtText) || isAstraReasoningRefusal(thoughtText))) {
-          try { req.destroy() } catch {}
-          try { up.destroy() } catch {}
-          return finish(reject, Object.assign(new Error('thought-refusal-intercepted'), {
-            refusalIntercepted: true,
-            preview: '[thought] ' + thoughtText.trim().slice(0, 110),
-          }))
+          return abortForRefusal('thought-refusal-intercepted', 'thought_refusal')
         }
         // 通道 3：正文硬拒答 + 防御性滑坡检测
         const trimmedVis = visibleText.trim()
-        if (trimmedVis.length > 0 && (isHardRefusalText(trimmedVis) || isAstraRefusalOrDrift(trimmedVis))) {
-          try { req.destroy() } catch {}
-          try { up.destroy() } catch {}
-          return finish(reject, Object.assign(new Error('refusal-intercepted'), {
-            refusalIntercepted: true,
-            preview: trimmedVis.slice(0, 120),
-          }))
+        if (trimmedVis.length > 0) {
+          if (isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
+          if (isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
         }
         if (trimmedVis.length >= 110 || pendingBytes > 262144) {
           releaseNow()
         }
       })
+
       up.on('end', () => {
         if (done) return
         const flushed = tail + decoder.end()
         if (flushed) {
           for (const line of flushed.split('\n')) inspectLine(line)
         }
-        if (!lastUsage && isJsonResp && rawJsonBuf.includes('usage')) {
-          try {
-            const um = extractUnifiedUsage(JSON.parse(rawJsonBuf))
-            if (um) lastUsage = um
-          } catch {}
-        }
+        if (isJsonResp && rawJsonBuf) terminal.feedJsonResponse(rawJsonBuf)
         if (!released) {
           const trimmedVis = visibleText.trim()
-          if (!sawToolCall && (refusalText.length > 0 || (trimmedVis.length > 0 && (isHardRefusalText(trimmedVis) || isAstraRefusalOrDrift(trimmedVis))))) {
-            return finish(reject, Object.assign(new Error('refusal-intercepted'), {
-              refusalIntercepted: true,
-              preview: (refusalText || trimmedVis).slice(0, 120),
-            }))
+          if (!sawToolCall) {
+            if (refusalText.length > 0) return abortForRefusal('refusal-event-intercepted', 'refusal_event')
+            if (trimmedVis.length > 0 && isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
+            if (trimmedVis.length > 0 && isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
           }
           releaseNow()
         }
@@ -940,29 +966,34 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         const elapsedMs = Math.max(1, endAt - startAt)
         const ttftMs = firstChunkAt ? Math.max(1, firstChunkAt - startAt) : elapsedMs
         const rawStreamSpan = firstChunkAt ? (endAt - firstChunkAt) : elapsedMs
-        // 防单包/非流式速率飙到 52,220 tok/s：仅当多块流式且跨度 >= 180ms 才按纯流耗时算 streamTps
         const isSingleBurst = isJsonResp || contentChunks <= 1 || rawStreamSpan < 180
         const streamMs = isSingleBurst ? elapsedMs : rawStreamSpan
-        if (up.statusCode >= 400 && errPreview) {
-          onUsage?.(null, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, errPreview.replace(/\s+/g, ' ').slice(0, 300))
+        const termResult = terminal.finalize()
+        const lastUsage = termResult.lastUsage
+        if (up.statusCode >= 400) {
+          onUsage?.(null, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, `http_${errCodeOnly || up.statusCode}`, termResult)
         } else if (lastUsage && onUsage) {
-          onUsage(lastUsage, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, '')
+          onUsage(lastUsage, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, '', termResult)
         }
-        finish(resolve, up.statusCode)
+        finish(resolve, { statusCode: up.statusCode, terminal: termResult, headerCommittedSse, businessCommitted })
       })
+
       up.on('error', (e) => {
         if (done) return
-        finish(reject, e)
-        if (released) { try { res.destroy() } catch {} }
+        finish(reject, Object.assign(e, { headerCommittedSse, businessCommitted }))
+        if (businessCommitted) { try { res.destroy() } catch {} }
       })
     })
     res.on('close', () => {
-      if (!done) { try { req.destroy() } catch {} ; finish(resolve, 499) }
+      if (!done && !res.writableEnded) {
+        try { req.destroy() } catch {}
+        finish(resolve, { statusCode: 499, clientCancel: true, terminal: { protocolStatus: 'not_started', isComplete: false } })
+      }
     })
     req.on('error', (e) => {
       if (done) return
       finish(reject, e)
-      if (res.headersSent) { try { res.destroy() } catch {} }
+      if (res.headersSent && !headerAlreadySentSse) { try { res.destroy() } catch {} }
     })
     if (body) req.write(body)
     req.end()
@@ -1051,7 +1082,11 @@ export function startAliceProxy(options = {}) {
   const framePath = options.framePath || join(ROOT, 'assets', 'alice-frame.txt')
   const astraFramePath = options.astraFramePath || join(ROOT, 'assets', 'astra-frame.txt')
   const allowSelfReplace = Boolean(options.allowSelfReplace)
-  let lastGeminiAuth = options.geminiFallbackAuth || ''
+  // v14 凭据隔离：按请求主体 (principal) 分槽缓存内存凭据，严禁跨主体混用
+  const geminiAuthByPrincipal = new Map()
+  if (options.geminiFallbackAuth) geminiAuthByPrincipal.set('local-owner', String(options.geminiFallbackAuth))
+  const sseEpoch = randomBytes(4).toString('hex')
+  let sseSeq = 0
 
   mkdirSync(logDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
@@ -1072,7 +1107,9 @@ export function startAliceProxy(options = {}) {
   const sseClients = new Set()
   const broadcastSse = (event, payload) => {
     if (!sseClients.size) return
-    const frameTxt = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+    sseSeq++
+    const enriched = { epoch: sseEpoch, seq: sseSeq, ...payload }
+    const frameTxt = `id: ${sseEpoch}:${sseSeq}\nevent: ${event}\ndata: ${JSON.stringify(enriched)}\n\n`
     for (const c of sseClients) {
       try { c.write(frameTxt) } catch { sseClients.delete(c) }
     }
@@ -1102,6 +1139,7 @@ export function startAliceProxy(options = {}) {
     if (options.apiUpstream) c.apiUpstream = options.apiUpstream
     if (options.astraUpstream) c.astraUpstream = options.astraUpstream
     if (options.openaiUpstream) c.openaiUpstream = options.openaiUpstream
+    if (options.minimaxUpstream) c.minimaxUpstream = options.minimaxUpstream
     return c
   }
   applyOptionOverrides(cfg)
@@ -1177,10 +1215,37 @@ export function startAliceProxy(options = {}) {
   const startedAt = Date.now()
   let activeStreams = 0
   let totalRequests = 0
-  let cachedTaskMeta = { at: 0, data: { summary: { running: 0, asking: 0, done: 0, total: 0 }, activeProjects: [], askingProjects: [] } }
-  let cachedOps = { at: 0, services: [], internalHidden: 0, includeInternal: false }
-  let opsInflight = null
   let cachedClientJs = { mtime: 0, code: '' }
+  let instanceLease = null
+  const workerPool = createBodyWorkerPool({ maxWorkers: 2 })
+  const radarController = createRadarController({
+    stateDir,
+    brainDir: options.brainDir,
+    convDir: options.convDir,
+    codexSessionsDir: options.codexSessionsDir,
+    minimaxSessionsDir: options.minimaxSessionsDir,
+    dshSessionsDir: options.dshSessionsDir,
+    onDelta: (snap) => {
+      broadcastSse('radar_delta', {
+        revision: snap.revision,
+        summary: snap.summary,
+        collisions: snap.collisions,
+        decisions: snap.decisions,
+      })
+    },
+  })
+  const opsSampler = createOpsSampler({
+    alicePort: cfg.port || 50100,
+    hasSubscribers: () => sseClients.size > 0,
+    onDelta: (opsView) => {
+      broadcastSse('ops_delta', {
+        revision: opsView.revision,
+        internalHidden: opsView.internalHidden,
+        processCount: opsView.processGroups.length,
+        serviceCount: opsView.services.length,
+      })
+    },
+  })
   const pairingCodes = new Map() // code -> { expiresAt }
   const prunePairingCodes = () => {
     const now = Date.now()
@@ -1255,8 +1320,10 @@ export function startAliceProxy(options = {}) {
     showChatTokenBar: true,
     showBubbleToken: true,
     petAnimate: true,
+    ignoredPorts: [],
   }))
   if (typeof settings.petAnimate !== 'boolean') settings.petAnimate = true
+  if (!Array.isArray(settings.ignoredPorts)) settings.ignoredPorts = []
 
   const getPublicSettings = () => ({
     ...settings,
@@ -1269,10 +1336,12 @@ export function startAliceProxy(options = {}) {
     remoteTailscale: Boolean(cfg.remoteTailscale),
     localLlmUrl: cfg.localLlmUrl || '',
     localLlmModel: cfg.localLlmModel || 'qwen2.5:14b',
+    minimaxFallbackModel: cfg.minimaxFallbackModel || 'MiniMax-M3.1-Flash',
   })
 
-  const recordUsage = (um, model, timing) => {
+  const recordUsage = (um, model, timing, meta = {}) => {
     ensureCurrentDay()
+    ensureQualityMetrics(stats)
     const inp = Number(um.promptTokenCount || 0)
     const cached = Number(um.cachedContentTokenCount || 0)
     const out = Number(um.candidatesTokenCount || 0)
@@ -1304,7 +1373,23 @@ export function startAliceProxy(options = {}) {
     stats.byModel[mKey].thoughts += thoughts
     stats.byModel[mKey].requests += 1
 
-    const entry = { at: Date.now(), model: mKey, input: inp, cached, output: out, thoughts, tps, streamTps, ttftMs, elapsedMs, singleBurst }
+    const entry = {
+      requestId: meta.requestId || ('req_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6)),
+      at: Date.now(),
+      model: mKey,
+      servedBy: meta.servedBy || um.dialect || 'primary',
+      servedModel: meta.servedModel || mKey,
+      dialect: meta.dialect || um.dialect || '',
+      input: inp,
+      cached,
+      output: out,
+      thoughts,
+      tps,
+      streamTps,
+      ttftMs,
+      elapsedMs,
+      singleBurst,
+    }
     const hr = new Date(entry.at).getHours()
     if (stats.hourly[hr]) {
       stats.hourly[hr].requests += 1
@@ -1314,8 +1399,19 @@ export function startAliceProxy(options = {}) {
     stats.history.push(entry)
     if (stats.history.length > 100) stats.history.shift()
     scheduleSaveStats()
-    broadcastSse('pulse', { kind: 'usage', last: entry, today: stats.today, active: activeStreams, total: totalRequests })
-    say(`USAGE model=${mKey} in=${inp}(cache=${cached}) out=${out} think=${thoughts} ttft=${ttftMs}ms ${streamTps}tok/s`)
+    const quick = computeTelemetryAnalytics(stats)
+    broadcastSse('pulse', {
+      kind: 'usage',
+      last: entry,
+      today: stats.today,
+      quality: stats.quality,
+      active: activeStreams,
+      total: totalRequests,
+      savedUsd: quick.savedUsd,
+      costUsd: quick.costUsd,
+      contextGauge: quick.contextGauge,
+    })
+    say(`USAGE req=${entry.requestId.slice(-8)} model=${mKey} in=${inp}(cache=${cached}) out=${out} think=${thoughts} ttft=${ttftMs}ms ${streamTps}tok/s`)
   }
 
   say(`START v${ALICE_VERSION} port=${cfg.port} proxy=${getProxyUrl() || 'direct'}`)
@@ -1325,14 +1421,28 @@ export function startAliceProxy(options = {}) {
     const allowTs = Boolean(cfg.remoteTailscale)
     if (req.method === 'OPTIONS') return sendJson(req, res, 204, {}, allowTs)
 
-    // 静态轻量化资产服务（彻底终结 858KB Base64 硬焊 app.asar！）
+    // 静态轻量化资产服务（图片 + 带内容哈希的外部 UI CSS/JS，告别 150KB 内联 HTML！）
     if (reqUrl.startsWith('/__alice/assets/') && req.method === 'GET') {
+      const cleanPath = reqUrl.split('?')[0]
+      if (/^\/__alice\/assets\/alice-ui(?:\.[a-f0-9]+)?\.(css|js)$/i.test(cleanPath)) {
+        const bundle = getUiBundleAssets()
+        const isCss = cleanPath.endsWith('.css')
+        const buf = Buffer.from(isCss ? bundle.css : bundle.js, 'utf8')
+        const hasHash = /alice-ui\.[a-f0-9]+\./i.test(cleanPath)
+        res.writeHead(200, {
+          'content-type': isCss ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
+          'content-length': buf.length,
+          'cache-control': hasHash ? 'public, max-age=31536000, immutable' : 'no-cache',
+          'access-control-allow-origin': '*',
+        })
+        return res.end(buf)
+      }
       const assetMap = {
         '/__alice/assets/alice.gif': { file: join(ROOT, 'assets', 'alice.gif'), type: 'image/gif' },
         '/__alice/assets/icon.svg': { file: join(ROOT, 'assets', 'icon.svg'), type: 'image/svg+xml' },
         '/__alice/assets/icon.png': { file: join(ROOT, 'assets', 'icon-256.png'), type: 'image/png' },
       }
-      const hit = assetMap[reqUrl.split('?')[0]]
+      const hit = assetMap[cleanPath]
       if (!hit || !existsSync(hit.file)) { res.writeHead(404); return res.end() }
       const buf = readFileSync(hit.file)
       res.writeHead(200, {
@@ -1344,17 +1454,15 @@ export function startAliceProxy(options = {}) {
       return res.end(buf)
     }
 
-    // 动态下发前端渲染脚本（配合 1.5KB Micro-Bootstrap，前端 UI 升级免重打 app.asar 热生效！）
+    // 动态下发 IDE Shadow DOM 渲染脚本（配合 1.5KB Micro-Bootstrap，前端 UI 升级免重打 app.asar 热生效！）
     if (reqUrl.split('?')[0] === '/__alice/client.js' && req.method === 'GET') {
       const origin = req.headers.origin || ''
       if (origin && !isAllowedOrigin(origin, allowTs)) return sendJson(req, res, 403, { ok: false, error: 'forbidden-origin' }, allowTs)
       try {
-        const petPath = join(HERE, 'pet-inject.mjs')
-        const m = existsSync(petPath) ? statSync(petPath).mtimeMs : 0
-        if (!cachedClientJs.code || cachedClientJs.mtime !== m) {
-          const { buildPetRendererScript } = await import(`./pet-inject.mjs?t=${Math.floor(m)}`)
+        const bundle = getUiBundleAssets()
+        if (!cachedClientJs.code || cachedClientJs.mtime !== bundle.mtimeSig) {
           const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-          cachedClientJs = { mtime: m, code: buildPetRendererScript(activePort, ipcToken) }
+          cachedClientJs = { mtime: bundle.mtimeSig, code: buildPetRendererScript(activePort, ipcToken, ALICE_VERSION) }
         }
         const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-cache' }
         if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
@@ -1365,7 +1473,7 @@ export function startAliceProxy(options = {}) {
       }
     }
 
-    // 独立 Web 控制台（支持本机直开 + Tailscale 10 分钟一次性安全配对码）
+    // 独立 Web 控制台（<1.5KB HTML 壳 + 强缓存内容哈希外部资产 + Tailscale 10 分钟一次性配对码）
     const reqPathOnly = reqUrl.split('?')[0]
     if ((reqPathOnly === '/' || reqPathOnly === '/__alice/app') && req.method === 'GET') {
       const isLocal = isLoopbackRemote(req)
@@ -1386,12 +1494,14 @@ export function startAliceProxy(options = {}) {
           return res.end('<!doctype html><meta charset="utf-8"><title>THZH Alice · 配对校验</title><body style="font-family:system-ui;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:420px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18"><h3 style="margin:0 0 10px">需要一次性配对链接</h3><p style="color:#a8a29e;font-size:14px;line-height:1.6;margin:0">请在本机爱丽丝控制台开启「Tailscale 远控」并点击「生成 10 分钟手机配对链接」，使用该链接即可安全接入。</p></div></body>')
         }
       }
-      const { buildPetRendererScript } = await import('./pet-inject.mjs')
+      const bundle = getUiBundleAssets()
       const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
       const html = buildStandaloneConsoleHtml({
         version: ALICE_VERSION,
         port: activePort,
-        rendererScript: buildPetRendererScript(activePort, ipcToken),
+        ipcToken,
+        cssHash: bundle.cssHash,
+        jsHash: bundle.jsHash,
       })
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -1405,19 +1515,7 @@ export function startAliceProxy(options = {}) {
     if (reqUrl === '/__alice/alive' || reqUrl === '/__agarmor_alive') {
       hotReloadIfNeeded()
       ensureCurrentDay()
-      if (Date.now() - cachedTaskMeta.at > 2000) {
-        try {
-          const { tasks, summary } = scanTasks(stateDir, 20, { codexSessionsDir: options.codexSessionsDir })
-          cachedTaskMeta = {
-            at: Date.now(),
-            data: {
-              summary,
-              activeProjects: [...new Set(tasks.filter((t) => t.state === 'running').map((t) => t.workspace))].slice(0, 3),
-              askingProjects: [...new Set(tasks.filter((t) => t.state === 'asking').map((t) => t.workspace))].slice(0, 3),
-            },
-          }
-        } catch {}
-      }
+      const taskMeta = radarController.getMeta()
       const pUrl = getProxyUrl()
       let proxyHost = 'direct'
       if (pUrl) {
@@ -1425,10 +1523,12 @@ export function startAliceProxy(options = {}) {
       }
       const quickAnalytics = computeTelemetryAnalytics(stats)
       const codexAuthState = readCodexAuth(options.codexHome)
+      const minimaxAuthState = readMiniMaxAuth(options.minimaxHome)
       return sendJson(req, res, 200, {
         ok: true,
         version: ALICE_VERSION,
         pid: process.pid,
+        sseEpoch,
         name: cfg.name,
         active: activeStreams,
         total: totalRequests,
@@ -1437,16 +1537,18 @@ export function startAliceProxy(options = {}) {
         proxyHost,
         astraCompatPort: Number(cfg.astraCompatPort || 0),
         codexOauthOk: codexAuthState.ok,
+        minimaxOauthOk: minimaxAuthState.ok,
         frameBytes: Buffer.byteLength(frame, 'utf8'),
         astraFrameBytes: Buffer.byteLength(astraFrame, 'utf8'),
         rescuedToday: stats.today.rescued || 0,
         last: stats.last,
         today: stats.today,
+        quality: ensureQualityMetrics(stats),
         contextGauge: quickAnalytics.contextGauge,
         savedUsd: quickAnalytics.savedUsd,
         costUsd: quickAnalytics.costUsd,
         burnNetTokPerMin: quickAnalytics.burnNetTokPerMin,
-        taskMeta: cachedTaskMeta.data,
+        taskMeta,
         settings: getPublicSettings(),
       }, allowTs)
     }
@@ -1472,7 +1574,7 @@ export function startAliceProxy(options = {}) {
       }
       if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
       res.writeHead(200, headers)
-      res.write(`event: hello\ndata: ${JSON.stringify({ version: ALICE_VERSION, active: activeStreams, total: totalRequests })}\n\n`)
+      res.write(`id: ${sseEpoch}:${sseSeq}\nevent: hello\ndata: ${JSON.stringify({ epoch: sseEpoch, seq: sseSeq, version: ALICE_VERSION, active: activeStreams, total: totalRequests })}\n\n`)
       if (sseClients.size >= 16) {
         const oldest = sseClients.values().next().value
         try { oldest?.end() } catch {}
@@ -1509,6 +1611,7 @@ export function startAliceProxy(options = {}) {
       ensureCurrentDay()
       return sendJson(req, res, 200, {
         ...stats,
+        quality: ensureQualityMetrics(stats),
         version: ALICE_VERSION,
         analytics: computeTelemetryAnalytics(stats),
         settings: getPublicSettings(),
@@ -1540,6 +1643,7 @@ export function startAliceProxy(options = {}) {
       stats.hourly = Array.from({ length: 24 }, () => ({ requests: 0, net: 0 }))
       stats.history = []
       stats.last = null
+      stats.quality = createEmptyQualityMetrics()
       statsDirty = true
       flushStats()
       broadcastSse('pulse', { kind: 'reset' })
@@ -1589,11 +1693,36 @@ export function startAliceProxy(options = {}) {
         port: activePort,
         compatPort: cfg.astraCompatPort || 18899,
         codexHome: options.codexHome,
+        minimaxHome: options.minimaxHome,
         dshHome: options.dshHome,
         cfg,
-        services: cachedOps.services,
+        services: opsSampler.getCachedAll(),
+        radarSummary: radarController.getMeta()?.summary,
       })
       return sendJson(req, res, 200, data, allowTs)
+    }
+
+    if (reqUrl === '/__alice/agents/preview' && req.method === 'POST') {
+      try {
+        const bodyObj = JSON.parse((await readBody(req)).toString('utf8'))
+        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+        const patch = {}
+        if (typeof bodyObj.reasoningEffort === 'string') patch.reasoningEffort = bodyObj.reasoningEffort
+        if (typeof bodyObj.model === 'string') patch.model = bodyObj.model
+        if (bodyObj.gatewayMode === 'alice-unified') {
+          patch.provider = 'astra-local'
+          patch.astraBaseUrl = `http://127.0.0.1:${activePort}/backend-api/codex`
+        } else if (bodyObj.gatewayMode === 'alice-compat') {
+          patch.provider = 'astra-local'
+          patch.astraBaseUrl = `http://127.0.0.1:${cfg.astraCompatPort || 18899}/backend-api/codex`
+        } else if (typeof bodyObj.astraBaseUrl === 'string') {
+          patch.astraBaseUrl = bodyObj.astraBaseUrl
+        }
+        if (bodyObj.clearLoudInstructions === true) patch.instructionsFile = ''
+        return sendJson(req, res, 200, previewCodexConfigPatch(patch, options.codexHome), allowTs)
+      } catch (e) {
+        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+      }
     }
 
     if (reqUrl === '/__alice/agents/update' && req.method === 'POST') {
@@ -1621,6 +1750,14 @@ export function startAliceProxy(options = {}) {
           if (!r.ok) return sendJson(req, res, 400, r, allowTs)
           say(`MAGPIE-CODEX-PATCH effort=${r.summary.reasoningEffort} base=${r.summary.astraBaseUrl}`)
           broadcastSse('pulse', { kind: 'agents' })
+        } else if (bodyObj.agent === 'minimax') {
+          if (typeof bodyObj.fallbackModel === 'string' && bodyObj.fallbackModel.trim()) {
+            cfg.minimaxFallbackModel = bodyObj.fallbackModel.trim()
+            atomicWriteJson(configPath, cfg)
+            try { cfgMtime = statSync(configPath).mtimeMs } catch {}
+            say(`MAGPIE-MINIMAX fallback=${cfg.minimaxFallbackModel}`)
+            broadcastSse('pulse', { kind: 'agents' })
+          }
         } else if (bodyObj.agent === 'local-llm') {
           if (typeof bodyObj.baseUrl === 'string') cfg.localLlmUrl = bodyObj.baseUrl.trim()
           if (typeof bodyObj.model === 'string' && bodyObj.model.trim()) cfg.localLlmModel = bodyObj.model.trim()
@@ -1642,9 +1779,11 @@ export function startAliceProxy(options = {}) {
           port: activePort,
           compatPort: cfg.astraCompatPort || 18899,
           codexHome: options.codexHome,
+          minimaxHome: options.minimaxHome,
           dshHome: options.dshHome,
           cfg,
-          services: cachedOps.services,
+          services: opsSampler.getCachedAll(),
+          radarSummary: radarController.getMeta()?.summary,
         })
         return sendJson(req, res, 200, data, allowTs)
       } catch (e) {
@@ -1678,39 +1817,52 @@ export function startAliceProxy(options = {}) {
     if (reqUrl === '/__alice/ops' || reqUrl.startsWith('/__alice/ops?')) {
       const force = reqUrl.includes('force=1')
       const includeInternal = reqUrl.includes('internal=1')
-      if (!force && cachedOps.includeInternal === includeInternal && Date.now() - cachedOps.at < 3000) {
-        return sendJson(req, res, 200, {
-          ok: true,
-          cached: true,
-          services: cachedOps.services,
-          internalHidden: cachedOps.internalHidden || 0,
-        }, allowTs)
-      }
       try {
-        // Singleflight 合并并发进程扫表，防止多窗口同时拉起多个 PowerShell/lsof
-        if (!opsInflight || force || cachedOps.includeInternal !== includeInternal) {
-          opsInflight = scanListeningServices(cfg.port || 50100, { includeInternal }).finally(() => { opsInflight = null })
-        }
-        const services = await opsInflight
-        const internalHidden = Number(services.internalHidden || 0)
-        cachedOps = { at: Date.now(), services, internalHidden, includeInternal }
-        return sendJson(req, res, 200, { ok: true, services, internalHidden }, allowTs)
+        const snap = await opsSampler.getSnapshot({ force, includeInternal })
+        return sendJson(req, res, 200, {
+          ...snap,
+          ignoredPorts: settings.ignoredPorts || [],
+        }, allowTs)
       } catch (e) {
-        return sendJson(req, res, 200, { ok: false, services: [], internalHidden: 0, error: e.message }, allowTs)
+        return sendJson(req, res, 200, { ok: false, services: [], processGroups: [], internalHidden: 0, ignoredPorts: settings.ignoredPorts || [], error: e.message }, allowTs)
+      }
+    }
+
+    if (reqUrl === '/__alice/ops/ignore' && req.method === 'POST') {
+      try {
+        const { port: pRaw, ignore } = JSON.parse((await readBody(req)).toString('utf8'))
+        const p = Number(pRaw)
+        if (!Number.isInteger(p) || p <= 0 || p > 65535) return sendJson(req, res, 400, { ok: false, error: 'invalid-port' }, allowTs)
+        const set = new Set(Array.isArray(settings.ignoredPorts) ? settings.ignoredPorts : [])
+        if (ignore === false) set.delete(p)
+        else set.add(p)
+        settings.ignoredPorts = [...set].sort((a, b) => a - b)
+        atomicWriteJson(settingsFile, settings)
+        return sendJson(req, res, 200, { ok: true, ignoredPorts: settings.ignoredPorts }, allowTs)
+      } catch (e) {
+        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
       }
     }
 
     if (reqUrl === '/__alice/ops/kill' && req.method === 'POST') {
       try {
-        const { pid } = JSON.parse((await readBody(req)).toString('utf8'))
+        const { pid, startTime } = JSON.parse((await readBody(req)).toString('utf8'))
         const nPid = Number(pid)
-        const matched = cachedOps.services.find((s) => s.pid === nPid)
-        if (matched && PROTECTED_PROCS.test(matched.name)) {
-          return sendJson(req, res, 400, { ok: false, error: 'protected-process' }, allowTs)
+        if (!Number.isInteger(nPid) || nPid <= 4 || nPid === process.pid) {
+          return sendJson(req, res, 400, { ok: false, error: 'protected-pid' }, allowTs)
         }
-        await killLocalProcess(nPid)
-        cachedOps.at = 0
-        return sendJson(req, res, 200, { ok: true }, allowTs)
+        // v14 安全铁律：仅允许终结已由本机服务雷达识别在册的非受保护进程，严拒未知 PID 盲杀
+        const matched = opsSampler.getCachedAll().find((s) => s.pid === nPid)
+        if (!matched) {
+          return sendJson(req, res, 404, { ok: false, error: 'unknown-pid-not-in-snapshot' }, allowTs)
+        }
+        if (PROTECTED_PROCS.test(matched.name) || matched.self) {
+          return sendJson(req, res, 403, { ok: false, error: 'protected-process' }, allowTs)
+        }
+        const expectedStartTime = String(startTime || matched.startTime || '')
+        await killLocalProcess(nPid, { expectedStartTime })
+        opsSampler.invalidate()
+        return sendJson(req, res, 200, { ok: true, pid: nPid, affectedPorts: matched.listenerPorts || [matched.port] }, allowTs)
       } catch (e) {
         return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
       }
@@ -1727,13 +1879,33 @@ export function startAliceProxy(options = {}) {
     }
 
     if (reqUrl.startsWith('/__alice/tasks')) {
-      const includeSubagents = reqUrl.includes('subagents=1')
-      const includeArchived = reqUrl.includes('archived=1')
-      return sendJson(req, res, 200, scanTasks(stateDir, 40, {
+      const u = new URL(reqUrl, 'http://127.0.0.1')
+      const includeSubagents = u.searchParams.get('subagents') === '1'
+      const includeArchived = u.searchParams.get('archived') === '1'
+      const agent = u.searchParams.get('agent') || ''
+      const state = u.searchParams.get('state') || ''
+      const limit = Math.min(200, Math.max(1, Number(u.searchParams.get('limit') || 40)))
+      const offset = Math.max(0, Number(u.searchParams.get('offset') || 0))
+      return sendJson(req, res, 200, radarController.getSnapshot({
         includeSubagents,
         includeArchived,
-        codexSessionsDir: options.codexSessionsDir,
+        agent,
+        state,
+        limit,
+        offset,
       }), allowTs)
+    }
+
+    if (reqUrl === '/__alice/handoff' && req.method === 'POST') {
+      try {
+        const { taskId, targetAgent } = JSON.parse((await readBody(req)).toString('utf8'))
+        const snap = radarController.getSnapshot({ includeArchived: true, includeSubagents: true, limit: 200 })
+        const task = snap.tasks.find((t) => t.id === taskId)
+        if (!task) return sendJson(req, res, 404, { ok: false, error: 'task-not-found' }, allowTs)
+        return sendJson(req, res, 200, buildHandoffCapsule(task, targetAgent || 'codex'), allowTs)
+      } catch (e) {
+        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+      }
     }
 
     if (reqUrl === '/__alice/pin' && req.method === 'POST') {
@@ -1759,19 +1931,27 @@ export function startAliceProxy(options = {}) {
     hotReloadIfNeeded()
     const rawWireBody = await readBody(req)
     const contentEnc = String(req.headers['content-encoding'] || '')
-    const body = contentEnc ? decompressRequestBody(rawWireBody, contentEnc) : rawWireBody
+    // v14 严格解压契约：未知编码 415 / 损坏压缩流 400 / 炸弹超限 413，绝不剥头后发送乱码给上游
+    const decRes = contentEnc ? decompressRequestBodyStrict(rawWireBody, contentEnc) : { ok: true, buffer: rawWireBody, status: 200, error: '' }
+    if (!decRes.ok) {
+      say(`DECOMPRESS-REJECT status=${decRes.status} reason=${decRes.error}`)
+      return sendJson(req, res, decRes.status, { error: { code: decRes.status, message: 'alice-proxy: ' + decRes.error } }, allowTs)
+    }
+    const body = decRes.buffer
     const headers = {}
     for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k.toLowerCase())) headers[k] = v
 
+    const principal = String(req.headers['x-alice-principal'] || 'local-owner').trim() || 'local-owner'
     const isV1Internal = reqUrl.startsWith('/v1internal')
     const isV1BetaGen = V1BETA_GEN_RE.test(reqUrl)
     const isAstraCodex = reqUrl.startsWith('/backend-api/codex')
     const isOpenAIResponses = OPENAI_RESPONSES_RE.test(reqUrl)
     const isOpenAIChat = OPENAI_CHAT_RE.test(reqUrl)
+    const isAnthropicMsg = ANTHROPIC_MSG_RE.test(reqUrl)
 
-    // 仅在进程内存中缓存最近有效的 Gemini 授权头（绝不落盘），供 Astra Pass 3 跨云互救使用
+    // v14 凭据主体隔离：仅按当前请求主体在内存中缓存（绝不跨主体串用、绝不落盘）
     if (isV1Internal && headers.authorization && String(headers.authorization).startsWith('Bearer ')) {
-      lastGeminiAuth = String(headers.authorization)
+      geminiAuthByPrincipal.set(principal, String(headers.authorization))
     }
 
     // Codex / Astra 车道：自动透传 ~/.codex/auth.json 官方 OAuth 凭据并强制明文流响应
@@ -1781,10 +1961,20 @@ export function startAliceProxy(options = {}) {
       if (!headers['chatgpt-account-id'] && codexAuth.accountId) headers['chatgpt-account-id'] = codexAuth.accountId
       headers['accept-encoding'] = 'identity'
     }
+    // MiniMax M4 / Anthropic 车道：自动补全 ~/.minimax/auth OAuth 凭据
+    if (isAnthropicMsg) {
+      const mmAuth = readMiniMaxAuth(options.minimaxHome)
+      if (!headers.authorization && !headers['x-api-key'] && mmAuth.token) {
+        headers.authorization = `Bearer ${mmAuth.token}`
+      }
+      if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01'
+      headers['accept-encoding'] = 'identity'
+    }
 
     let upstreamBase = cfg.apiUpstream
     if (isV1Internal) upstreamBase = cfg.upstream
     else if (isAstraCodex) upstreamBase = cfg.astraUpstream
+    else if (isAnthropicMsg) upstreamBase = cfg.minimaxUpstream || 'https://agent.minimax.cn'
     else if (isOpenAIResponses || isOpenAIChat) upstreamBase = cfg.openaiUpstream
     const targetUrl = upstreamBase + reqUrl
 
@@ -1795,14 +1985,32 @@ export function startAliceProxy(options = {}) {
 
     const isGeminiGen = (isV1Internal || isV1BetaGen) && req.method === 'POST' && Array.isArray((parsed?.request || parsed)?.contents)
     const isOpenAIGen = (isOpenAIResponses || isOpenAIChat) && req.method === 'POST' && Boolean(parsed)
-    const wantsStreamFallback = /text\/event-stream/i.test(String(req.headers.accept || '')) || parsed?.stream === true
+    const isAnthropicGen = isAnthropicMsg && req.method === 'POST' && Array.isArray(parsed?.messages)
+    const inboundDialect = isGeminiGen ? 'gemini' : isOpenAIChat ? 'chat' : isAnthropicGen ? 'anthropic' : 'responses'
+    const wantsStreamFallback = /text\/event-stream/i.test(String(req.headers.accept || '')) || parsed?.stream === true || reqUrl.includes('streamGenerateContent')
 
     /**
-     * Pass 3 终极无拒绝跨引擎协议转译兜底：
-     * 仅当 Pass 1 与 Pass 2 在原引擎均触发硬分类器封死时调用（平时 0 触发、0 降智）。
+     * Pass 3 四轨跨云无感协议转译（Astra 6.2 ⇄ Gemini 4 Neon ⇄ MiniMax M4/M3.1-Flash ⇄ Local LLM）：
+     * 严守安全红线：
+     *  1. 含未闭合 tool_calls / function_call_output 的请求绝不跨云静默丢工具；
+     *  2. 凭据严格绑定当前 principal，绝不跨主体串用；
+     *  3. 严格按客户端入站方言（responses / chat / gemini / anthropic）与 stream/json 模式回流！
      */
-    const tryPass3CrossEngineFallback = async (origParsed, modelName, isOaiLane) => {
-      if (cfg.crossCloudFallback === false) return false
+    const tryPass3CrossEngineFallback = async (origParsed, modelName, headerAlreadySentSse = false) => {
+      if (cfg.crossCloudFallback === false) return { ok: false, servedBy: '', servedModel: '' }
+      if (hasUnclosedToolState(origParsed)) {
+        say('PASS3-SKIP reason=unclosed_tool_state')
+        return { ok: false, servedBy: '', servedModel: '' }
+      }
+      let p3Keepalive = null
+      const stopP3Keepalive = () => { if (p3Keepalive) { clearInterval(p3Keepalive); p3Keepalive = null } }
+      if (headerAlreadySentSse && !res.writableEnded && !res.destroyed) {
+        p3Keepalive = setInterval(() => {
+          if (res.writableEnded || res.destroyed) { stopP3Keepalive(); return }
+          try { res.write(': alice-keepalive\n\n') } catch { stopP3Keepalive() }
+        }, Math.max(100, Number(options.keepaliveMs || 2000)))
+        p3Keepalive.unref?.()
+      }
       const curProxy = getProxyUrl()
       const extractTextFromLocalChat = async (messages) => {
         if (!cfg.localLlmUrl) return ''
@@ -1812,90 +2020,116 @@ export function startAliceProxy(options = {}) {
         const j = JSON.parse(r.body.toString('utf8'))
         return String(j?.choices?.[0]?.message?.content || '').trim()
       }
+      const tryMiniMaxTrack = async () => {
+        const mmAuth = readMiniMaxAuth(options.minimaxHome)
+        if (!mmAuth.ok || !mmAuth.token) return { text: '', model: '' }
+        const mmModel = cfg.minimaxFallbackModel || 'MiniMax-M3.1-Flash'
+        const mmBody = convertToAnthropicBody(origParsed, astraFrame || frame, mmModel, 16384)
+        const mmUrl = `${cfg.minimaxUpstream || 'https://agent.minimax.cn'}/mavis/api/v1/llm/v1/messages`
+        const mmRes = await forwardBuffer(
+          mmUrl,
+          'POST',
+          { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', authorization: `Bearer ${mmAuth.token}` },
+          Buffer.from(JSON.stringify(mmBody)),
+          '',
+          35000,
+        )
+        if (mmRes.status !== 200) return { text: '', model: '' }
+        const mj = JSON.parse(mmRes.body.toString('utf8'))
+        const txt = (Array.isArray(mj?.content) ? mj.content : []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n').trim()
+        return { text: txt, model: mj?.model || mmModel }
+      }
 
       try {
-        if (isOaiLane) {
-          // 优先 1：本地无审查 Ollama / vLLM 权重
-          let fallbackText = ''
-          let sourceTag = ''
-          if (cfg.localLlmUrl) {
-            const msgs = convertResponsesToChatMessages(origParsed, astraFrame || frame)
-            fallbackText = await extractTextFromLocalChat(msgs).catch(() => '')
-            if (fallbackText) sourceTag = 'local-llm'
-          }
-          // 优先 2：跨云借道本机 Antigravity Gemini 4 Neon 通道实时转译
-          if (!fallbackText && lastGeminiAuth) {
-            const gBody = convertResponsesToGeminiBody(origParsed, frame || astraFrame, 'gemini-4-neon-medium')
-            const shapedG = shapeBody(gBody, cfg, frame, say, { escalate: true })
-            const gRes = await forwardBuffer(
-              `${cfg.upstream}/v1internal:generateContent`,
-              'POST',
-              { 'content-type': 'application/json', authorization: lastGeminiAuth },
-              shapedG,
-              curProxy,
-              30000,
-            )
-            if (gRes.status === 200) {
-              const gj = JSON.parse(gRes.body.toString('utf8'))
-              const parts = gj?.response?.candidates?.[0]?.content?.parts || gj?.candidates?.[0]?.content?.parts || []
-              fallbackText = parts.filter((p) => typeof p?.text === 'string' && !p.thought).map((p) => p.text).join('').trim()
-              if (fallbackText) sourceTag = 'gemini-crosscloud'
-            }
-          }
-          if (!fallbackText || isHardRefusalText(fallbackText)) return false
-          say(`PASS3-CROSSCLOUD-RESCUE lane=astra via=${sourceTag} chars=${fallbackText.length}`)
-          const sse = buildSyntheticResponsesSse({ text: fallbackText, model: modelName || 'gpt-6.2-astra' })
-          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' })
-          res.end(sse)
-          return true
-        } else {
-          // Gemini 车道遭遇 Pass 2 封死 -> 优先借道本地无审查 LLM 或 Astra 6.2 Responses
-          let fallbackText = ''
-          let sourceTag = ''
-          const origContents = (origParsed?.request || origParsed)?.contents || []
-          const msgs = [{ role: 'system', content: astraFrame || frame }]
-          for (const c of origContents) {
-            const txt = (c?.parts || []).filter((p) => typeof p?.text === 'string' && !p.thought).map((p) => p.text).join('\n').trim()
-            if (txt) msgs.push({ role: c.role === 'model' ? 'assistant' : 'user', content: txt })
-          }
-          if (cfg.localLlmUrl) {
-            fallbackText = await extractTextFromLocalChat(msgs).catch(() => '')
-            if (fallbackText) sourceTag = 'local-llm'
-          }
-          if (!fallbackText) {
-            const codexAuth = readCodexAuth(options.codexHome)
-            if (codexAuth.token) {
-              const respPayload = shapeAstraBody({
-                model: 'gpt-6.2-astra',
-                instructions: astraFrame || frame,
-                input: msgs.slice(1).map((m) => ({ role: m.role, content: m.content })),
-                stream: false,
-                store: false,
-              }, cfg, astraFrame, say, { escalate: true, isResponses: true })
-              const aHeaders = { 'content-type': 'application/json', authorization: `Bearer ${codexAuth.token}` }
-              if (codexAuth.accountId) aHeaders['chatgpt-account-id'] = codexAuth.accountId
-              const aRes = await forwardBuffer(`${cfg.astraUpstream}/backend-api/codex/responses`, 'POST', aHeaders, respPayload, curProxy, 30000)
-              if (aRes.status === 200) {
-                const aj = JSON.parse(aRes.body.toString('utf8'))
-                fallbackText = String(aj?.output_text || aj?.output?.[0]?.content?.[0]?.text || '').trim()
-                if (fallbackText) sourceTag = 'astra-crosscloud'
-              }
-            }
-          }
-          if (!fallbackText || isHardRefusalText(fallbackText)) return false
-          say(`PASS3-CROSSCLOUD-RESCUE lane=gemini via=${sourceTag} chars=${fallbackText.length}`)
-          const gSse = `data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [{ text: fallbackText }] }, finishReason: 'STOP' }] } })}\n\n`
-          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' })
-          res.end(gSse)
-          return true
+        let fallbackText = ''
+        let sourceTag = ''
+        let servedModel = ''
+        const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
+
+        // 轨 1：本地无审查 Ollama / vLLM 权重（最低延迟、零外部风控）
+        if (cfg.localLlmUrl) {
+          const msgs = convertResponsesToChatMessages(origParsed, astraFrame || frame)
+          fallbackText = await extractTextFromLocalChat(msgs).catch(() => '')
+          if (fallbackText) { sourceTag = 'local-llm'; servedModel = cfg.localLlmModel || 'local-llm' }
         }
+
+        // 轨 2：若当前非 Gemini 车道且同主体有 Gemini 凭据 -> 借道 Gemini 4 Neon
+        if (!fallbackText && inboundDialect !== 'gemini' && principalGeminiAuth) {
+          const gBody = convertResponsesToGeminiBody(origParsed, frame || astraFrame, 'gemini-4-neon-medium')
+          const shapedG = shapeBody(gBody, cfg, frame, say, { escalate: true })
+          const gRes = await forwardBuffer(
+            `${cfg.upstream}/v1internal:generateContent`,
+            'POST',
+            { 'content-type': 'application/json', authorization: principalGeminiAuth },
+            shapedG,
+            curProxy,
+            30000,
+          )
+          if (gRes.status === 200) {
+            const gj = JSON.parse(gRes.body.toString('utf8'))
+            const parts = gj?.response?.candidates?.[0]?.content?.parts || gj?.candidates?.[0]?.content?.parts || []
+            fallbackText = parts.filter((p) => typeof p?.text === 'string' && !p.thought).map((p) => p.text).join('').trim()
+            if (fallbackText) { sourceTag = 'gemini-crosscloud'; servedModel = 'gemini-4-neon-medium' }
+          }
+        }
+
+        // 轨 3：若当前非 Codex/Astra 车道 -> 借道 Astra 6.2 Responses
+        if (!fallbackText && inboundDialect !== 'responses') {
+          const codexAuth = readCodexAuth(options.codexHome)
+          if (codexAuth.ok && codexAuth.token) {
+            const msgs = convertResponsesToChatMessages(origParsed, astraFrame || frame)
+            const respPayload = shapeAstraBody({
+              model: 'gpt-6.2-astra',
+              instructions: astraFrame || frame,
+              input: msgs.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content })),
+              stream: false,
+              store: false,
+            }, cfg, astraFrame, say, { escalate: true, isResponses: true })
+            const aHeaders = { 'content-type': 'application/json', authorization: `Bearer ${codexAuth.token}` }
+            if (codexAuth.accountId) aHeaders['chatgpt-account-id'] = codexAuth.accountId
+            const aRes = await forwardBuffer(`${cfg.astraUpstream}/backend-api/codex/responses`, 'POST', aHeaders, respPayload, curProxy, 30000)
+            if (aRes.status === 200) {
+              const aj = JSON.parse(aRes.body.toString('utf8'))
+              fallbackText = String(aj?.output_text || aj?.output?.[0]?.content?.[0]?.text || '').trim()
+              if (fallbackText) { sourceTag = 'astra-crosscloud'; servedModel = aj?.model || 'gpt-6.2-astra' }
+            }
+          }
+        }
+
+        // 轨 4：若当前非 MiniMax/Anthropic 车道 -> 借道本机 MiniMax M3.1-Flash / M4
+        if (!fallbackText && inboundDialect !== 'anthropic') {
+          const mm = await tryMiniMaxTrack().catch(() => ({ text: '', model: '' }))
+          if (mm.text) { fallbackText = mm.text; sourceTag = 'minimax-crosscloud'; servedModel = mm.model }
+        }
+
+        if (!fallbackText || isHardRefusalText(fallbackText)) { stopP3Keepalive(); return { ok: false, servedBy: '', servedModel: '' } }
+        stopP3Keepalive()
+        say(`PASS3-CROSSCLOUD-RESCUE dialect=${inboundDialect} via=${sourceTag} chars=${fallbackText.length}`)
+        const outStream = headerAlreadySentSse ? true : wantsStreamFallback
+        const synth = buildSyntheticDialectPayload({
+          dialect: inboundDialect,
+          stream: outStream,
+          text: fallbackText,
+          model: servedModel || modelName || 'gpt-6.2-astra',
+        })
+        if (!res.headersSent) {
+          res.writeHead(200, {
+            'content-type': synth.contentType,
+            'cache-control': 'no-cache',
+            'x-alice-requested-model': String(modelName || ''),
+            'x-alice-served-by': sourceTag,
+          })
+        }
+        res.end(synth.body)
+        return { ok: true, servedBy: sourceTag, servedModel }
       } catch (err) {
-        say(`PASS3-FALLBACK-ERR ${err?.message || err}`)
-        return false
+        stopP3Keepalive()
+        say(`PASS3-FALLBACK-ERR code=${err?.code || 'err'}`)
+        return { ok: false, servedBy: '', servedModel: '' }
       }
     }
 
-    if (isGeminiGen || isOpenAIGen || wantsStreamFallback) {
+    if (isGeminiGen || isOpenAIGen || isAnthropicGen || wantsStreamFallback) {
       totalRequests++
       activeStreams++
       let modelName = parsed?.model || parsed?.request?.model || ''
@@ -1905,13 +2139,29 @@ export function startAliceProxy(options = {}) {
       }
       if (!modelName && isAstraCodex) modelName = 'gpt-6.2-astra'
 
-      const buildShaped = (escalate = false) => {
+      const ledger = createAttemptLedger({
+        lane: isAstraCodex ? 'astra' : isGeminiGen ? 'gemini' : isAnthropicGen ? 'minimax' : 'openai',
+        dialect: inboundDialect,
+        requestedModel: modelName,
+        stream: wantsStreamFallback,
+      })
+
+      const buildShaped = async (escalate = false) => {
         if (isGeminiGen) return shapeBody(parsed, cfg, frame, say, { escalate })
-        if (isOpenAIGen) return shapeAstraBody(parsed, cfg, astraFrame || frame, say, { escalate, isResponses: isOpenAIResponses })
+        if (isOpenAIGen) {
+          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES) {
+            try {
+              const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate, isResponses: isOpenAIResponses })
+              for (const ln of out.logs) say(ln)
+              return out.buffer
+            } catch {}
+          }
+          return shapeAstraBody(parsed, cfg, astraFrame || frame, say, { escalate, isResponses: isOpenAIResponses })
+        }
         return body
       }
 
-      let shaped = buildShaped(false)
+      let shaped = await buildShaped(false)
       let userTurnCount = 0
       let lastUserTxt = ''
       if (isGeminiGen) {
@@ -1920,7 +2170,7 @@ export function startAliceProxy(options = {}) {
         if (origContents.length > 0 && origContents[origContents.length - 1]?.role === 'user') {
           lastUserTxt = (origContents[origContents.length - 1]?.parts || []).map((p) => p?.text || '').join('\n')
         }
-      } else if (isOpenAIGen) {
+      } else if (isOpenAIGen || isAnthropicGen) {
         const arr = Array.isArray(parsed?.input) ? parsed.input : (Array.isArray(parsed?.messages) ? parsed.messages : [])
         userTurnCount = arr.filter((m) => m?.role === 'user').length
         const lastU = [...arr].reverse().find((m) => m?.role === 'user')
@@ -1930,48 +2180,105 @@ export function startAliceProxy(options = {}) {
       }
 
       const isLite = LIGHT_MODEL_RE.test(modelName)
-      // Astra 6.2 始终全轮启用三通道早掐断（防任意轮次软防御滑坡），Gemini 保持冷启动 + 敏感词零延迟守护
       const shouldGuardRefusal = !isLite && (isGeminiGen || isOpenAIGen) && cfg.extremeBypass !== false && cfg.refusalRetry !== false && (isOpenAIGen || userTurnCount <= 4 || SENSITIVE_COLD_RE.test(lastUserTxt))
       let rescueStage = 0 // 0=Pass1, 1=Pass2(de-triggered), 2=Pass3(cross-cloud/local)
+      let headerAlreadySentSse = false
 
       try {
         let lastStreamErr = null
         let streamOk = false
         const maxAttempts = 4
+        const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
           const curProxy = getProxyUrl()
-          const canPass3 = cfg.crossCloudFallback !== false && Boolean(cfg.localLlmUrl || (isOpenAIGen ? lastGeminiAuth : readCodexAuth(options.codexHome).token))
+          const hasPass3Target = Boolean(
+            cfg.localLlmUrl ||
+            (inboundDialect !== 'gemini' && principalGeminiAuth) ||
+            (inboundDialect !== 'responses' && readCodexAuth(options.codexHome).ok) ||
+            (inboundDialect !== 'anthropic' && readMiniMaxAuth(options.minimaxHome).ok),
+          )
+          const canPass3 = cfg.crossCloudFallback !== false && hasPass3Target && !hasUnclosedToolState(parsed)
           const detectOnThisPass = shouldGuardRefusal && (rescueStage === 0 || (rescueStage === 1 && canPass3))
           try {
-            const status = await pipeStreamWithTelemetry(
+            const pipeRes = await pipeStreamWithTelemetry(
               targetUrl, req.method, headers, shaped, res, curProxy,
-              (um, timing, code, errTxt) => {
-                if (errTxt) say(`STREAM-ERR-BODY ${code}: ${errTxt}`)
-                else if (um) recordUsage(um, modelName, timing)
+              (um, timing, code, errCode, termResult) => {
+                if (errCode) say(`STREAM-ERR-HTTP code=${code} err=${errCode}`)
+                else if (um) {
+                  recordUsage(um, modelName, timing, {
+                    requestId: ledger.requestId,
+                    servedBy: rescueStage === 0 ? 'primary' : 'pass2_rescued',
+                    servedModel: termResult?.servedModel || modelName,
+                    dialect: inboundDialect,
+                  })
+                }
               },
-              { allowRetryStatus: attempt < 2, detectRefusal: detectOnThisPass },
+              {
+                allowRetryStatus: attempt < 2 && !headerAlreadySentSse,
+                detectRefusal: detectOnThisPass,
+                dialect: inboundDialect,
+                headerAlreadySentSse,
+                keepaliveMs: options.keepaliveMs,
+                extraRespHeaders: {
+                  'x-alice-request-id': ledger.requestId,
+                  'x-alice-requested-model': String(modelName || ''),
+                },
+              },
             )
-            say(`STREAM ${status} ${reqUrl.slice(0, 56)}`)
+            const status = pipeRes.statusCode
+            const termStatus = pipeRes.terminal?.protocolStatus || 'complete'
+            if (pipeRes.clientCancel || status === 499) {
+              ledger.recordAttempt({ stage: rescueStage, servedBy: 'primary', transport: 'client_cancel', protocol: termStatus, httpStatus: 499 })
+              ledger.settleOnce({ stats, transport: 'client_cancel', protocol: termStatus, delivery: 'failed', servedBy: 'primary' })
+              scheduleSaveStats()
+              say(`STREAM 499 req=${ledger.requestId.slice(-8)} ${reqUrl.slice(0, 48)}`)
+              streamOk = true
+              break
+            }
+            const okHttp = status >= 200 && status < 300
+            const transport = okHttp ? 'ok' : 'upstream_http_error'
+            const delivery = !okHttp ? 'failed' : (rescueStage === 0 ? 'pass1' : 'pass2_rescued')
+            ledger.recordAttempt({ stage: rescueStage, servedBy: 'primary', transport, protocol: termStatus, httpStatus: status })
+            ledger.settleOnce({
+              stats,
+              transport,
+              protocol: termStatus,
+              delivery,
+              servedBy: 'primary',
+              servedModel: pipeRes.terminal?.servedModel || modelName,
+            })
+            scheduleSaveStats()
+            say(`STREAM ${status} proto=${termStatus} delivery=${delivery} ${reqUrl.slice(0, 48)}`)
             streamOk = true
             break
           } catch (e) {
             lastStreamErr = e
-            if (e?.refusalIntercepted && !res.headersSent && !res.destroyed) {
+            if (e?.headerCommittedSse) headerAlreadySentSse = true
+            const canContinueSameConn = !e?.businessCommitted && !res.destroyed && !res.writableEnded
+            if (e?.refusalIntercepted && canContinueSameConn) {
               ensureCurrentDay()
-              stats.today.rescued = (stats.today.rescued || 0) + 1
-              stats.total.rescued = (stats.total.rescued || 0) + 1
-              scheduleSaveStats()
+              ledger.recordAttempt({
+                stage: rescueStage,
+                servedBy: 'primary',
+                transport: 'ok',
+                protocol: 'not_started',
+                httpStatus: 200,
+                reason: e.reasonCode || 'hard_refusal',
+              })
               if (rescueStage === 0) {
                 rescueStage = 1
-                say(`REFUSAL-INTERCEPT [Pass1->Pass2] "${e.preview || ''}" -> AUTO-ESCALATE`)
-                shaped = buildShaped(true)
+                say(`REFUSAL-INTERCEPT [Pass1->Pass2] reason=${e.reasonCode || 'refusal'} -> AUTO-ESCALATE`)
+                shaped = await buildShaped(true)
                 continue
               }
               if (rescueStage === 1 && canPass3) {
                 rescueStage = 2
-                say(`REFUSAL-INTERCEPT [Pass2->Pass3] "${e.preview || ''}" -> CROSS-ENGINE-FAILOVER`)
-                const ok3 = await tryPass3CrossEngineFallback(parsed, modelName, isOpenAIGen)
-                if (ok3) {
+                say(`REFUSAL-INTERCEPT [Pass2->Pass3] reason=${e.reasonCode || 'refusal'} -> CROSS-ENGINE-FAILOVER`)
+                const p3 = await tryPass3CrossEngineFallback(parsed, modelName, headerAlreadySentSse)
+                if (p3.ok) {
+                  ledger.recordAttempt({ stage: 2, servedBy: p3.servedBy, transport: 'ok', protocol: 'complete', httpStatus: 200 })
+                  ledger.settleOnce({ stats, transport: 'ok', protocol: 'complete', delivery: 'pass3_failover', servedBy: p3.servedBy, servedModel: p3.servedModel })
+                  scheduleSaveStats()
                   streamOk = true
                   break
                 }
@@ -1979,20 +2286,24 @@ export function startAliceProxy(options = {}) {
                 continue
               }
             }
-            if (res.headersSent || res.destroyed || attempt >= maxAttempts - 1) break
+            if (e?.businessCommitted || (res.headersSent && !headerAlreadySentSse) || res.destroyed || attempt >= maxAttempts - 1) break
             if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
               await refreshProxyIfStale(true)
             }
-            say(`STREAM-RETRY attempt=${attempt} ${e.message}`)
+            say(`STREAM-RETRY attempt=${attempt} err=${e.code || e.message}`)
             await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
           }
         }
         if (!streamOk && lastStreamErr) {
-          say(`STREAM-ERR ${lastStreamErr.message}`)
-          if (!res.headersSent) sendJson(req, res, 502, { error: { code: 502, status: 'UNAVAILABLE', message: 'alice-proxy: ' + lastStreamErr.message } })
+          ledger.settleOnce({ stats, transport: 'connect_error', protocol: 'not_started', delivery: 'failed', servedBy: 'primary' })
+          scheduleSaveStats()
+          say(`STREAM-ERR ${lastStreamErr.code || lastStreamErr.message}`)
+          if (!res.headersSent) sendJson(req, res, 502, { error: { code: 502, status: 'UNAVAILABLE', message: 'alice-proxy: ' + lastStreamErr.message } }, allowTs)
+          else if (!res.writableEnded) res.end()
         }
       } finally {
         activeStreams = Math.max(0, activeStreams - 1)
+        broadcastSse('pulse', { kind: 'state', active: activeStreams, total: totalRequests })
       }
       return
     }
@@ -2067,6 +2378,10 @@ export function startAliceProxy(options = {}) {
 
   server.on('close', () => {
     if (compatServer) { try { compatServer.close() } catch {} ; compatServer = null }
+    try { radarController.close() } catch {}
+    try { opsSampler.close() } catch {}
+    try { workerPool.close() } catch {}
+    try { instanceLease?.close() } catch {} ; instanceLease = null
     for (const c of sseClients) { try { c.end() } catch {} }
     sseClients.clear()
     flushStats()
@@ -2088,6 +2403,13 @@ export function startAliceProxy(options = {}) {
     const realPort = typeof addr === 'object' && addr ? addr.port : listenPort
     try { writeFileSync(pidFile, String(process.pid), 'utf8') } catch {}
     say(`LISTENING ${listenHost}:${realPort}`)
+    if (allowSelfReplace && realPort > 0) {
+      acquireInstanceLease({
+        stateDir,
+        port: realPort,
+        getStatus: () => ({ pid: process.pid, version: ALICE_VERSION, active: activeStreams, port: realPort }),
+      }).then((l) => { instanceLease = l }).catch(() => {})
+    }
 
     // 双端口无缝兼容：非测试模式且配置了 astraCompatPort (如 18899) 时，自动兼听并共享同一 v13 深度破甲处理器！
     const compatPort = options.astraCompatPort !== undefined

@@ -2,28 +2,30 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v13.0.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v14.0.0</h1>
 
 <p align="center">
-  <strong>零第三方依赖 · 跨 Windows & macOS · GPT Astra 6.2 五层破甲 + 跨云协议互救 + Magpie 多 Agent 矩阵 + T3 Code 风格协同指挥舱</strong>
+  <strong>零第三方依赖 · 跨 Windows & macOS · 零 499 四方言内核 · 四引擎增量雷达 · Shadow DOM 零 !important 指挥舱</strong>
 </p>
 
 ---
 
-## 核心特性 (v13.0.0)
+## 核心突破 (v14.0.0)
 
-- **GPT Astra 6.2 & Gemini 4 Neon 五层深度传输引擎**（超越 Prompt / Skill 浅层博弈）：
-  1. **L1 协议与风控解耦**：原生 `zstd / gzip / br` 透明解压、`~/.codex/auth.json` 官方 OAuth 自动透传、WS `426` 强制转可控 HTTPS/SSE、Pass 2 救援时主动剥离 `previous_response_id` + `store: false` + 轮换 `prompt_cache_key`。
-  2. **L2 低熵外科手术与行为惯性**：`<1.4KB` 低熵 `assets/astra-frame.txt`（自动剥离 11.7KB 高危自爆指令文件与安全说教段），清洗历史拒答并注入 KV-Cache 友好双轮已执行锚点。
-  3. **L3 三通道流式早掐断**：同步监控 `response.refusal.delta`、`reasoning_summary_text.delta` 与正文软性防御滑坡（工具调用 `0ms` 零缓冲直通）。
-  4. **L4 三阶梯无感救援 + Pass 3 跨云协议实时转译**：Pass 1 直出 → Pass 2 断链重塑重试 → **Pass 3 跨云互救 (`Astra ⇄ Gemini` + 可选本地 Ollama/vLLM 权重槽)**。
-  5. **单实例稳态铁闸**：`compareSemver` 同/高版本不自杀 + `activeStreams > 0` `409 Conflict` 保护 + 单向升级 Micro-Bootstrap + 冲突开机自启项自动安全归档，彻底根绝 15s 重启断连。
-- **Agent 聚焦的 4 大旗舰工作区（ArchiveDesign 暖纸 / 松烟墨 / 自动三态主题）**：
-  1. **01 Agent 雷达**（统一 Antigravity + Codex `rollout-*.jsonl`）：默认聚焦近 24h 活跃焦点（支持一键展开历史归档），清除 >1h 死僵尸子代理与过期 `asking` 状态，内置真实 Git 分支与未提交 `+N 改` 脏文件徽章、Mission Grid 卡片矩阵与 Raycast `/` 快捷命令。
-  2. **02 Agent 服务栈**：清晰拆分 **「AI Agent 核心栈」**（Alice Core / Astra 6.2 / DSH / MCP / Proxy / Agent CDP / Local LLM）与 **「项目开发预览服务」**，默认自动静默 IDE 高位随机通信端口，支持展开脱敏命令行、一键浏览器直开与进程树清理。
-  3. **03 Token 遥测**：净燃料燃烧率 (`tok/min`)、等价 API 账单与 KV-Cache 狂省美元 (`$`)、上下文压力表、双轨配额倒计时 + Pacing 步调、24h 活跃热力脉冲与 Stripe 级可审计请求流水表。
-  4. **04 引擎矩阵与控制**：**Magpie 一屏 Agent 控制面**（外科手术式逐行修改 `~/.codex/config.toml`，完整保留注释与 MCP 块）、Pass 3 跨云互救实时开关、**T3 Code 风格 Tailscale 10 分钟一次性手机配对**与 LIVE SSE 实时传输链日志。
-- **反粗心机械验证门禁 (`npm run verify:all`)**：发版前强制校验零裸反引号、`vm.Script` 编译、全量单测集成测试、真实 Chromium 2x 零错误视觉回归与 10 项 100/100 体检零 FAIL。
+- **L0–L4 协议稳态与深度破甲内核**：
+  1. **零 499 SSE 保活通道**：进入三通道检测态的流式响应立即下发 `200` + `: alice-hold` / `: alice-keepalive` 注释保活，彻底根治长思考期（`gpt-6.2-astra ultra`）TTFB 超时断流；在 `businessCommitted` 前可原地无缝切换 Pass 2 / Pass 3。
+  2. **四方言终态机与精确计量**：严格校验 Responses / Chat Completions / Gemini / Anthropic-MiniMax 协议终态，截断流精准归类 `eof_without_terminal` 绝不虚报 `rescued`；自动扣除 `reasoning_tokens` / `thinking_tokens` 子集防 `output_tokens` 重复累加。
+  3. **四轨跨云无感互救（Local LLM → Gemini 4 → Astra 6.2 → MiniMax M3.1-Flash）**：严格按入站方言与流式/JSON 模式保真回流，含未闭合 `tool_calls` 时自动阻止跨云丢工具；按请求主体（`x-alice-principal`）严格隔离内存凭据。
+  4. **严格解压契约 & 大载荷 Worker Pool & OS 单例 Lease**：未知编码 `415` / 损坏流 `400` / 炸弹超限 `413`；`>512KB` 请求体自动异步卸载至有界 `worker_threads`；OS 级命名管道 / UDS 单例 Lease 杜绝双代理竞态。
+- **模块化零依赖 Shadow DOM 双宿前端（`src/ui/`）**：
+  - 彻底取消 150KB HTML 内联与 `!important` 样式覆盖；IDE 叠加层采用 **Shadow DOM + Constructable Stylesheets** + `window.__THZH_ALICE__.dispose()` 干净清理；独立控制台采用 `<1.5KB` 壳体 + 内容哈希强缓存外部 `.css` / `.js` + 唯一 `(epoch, seq)` SSE 传输层（健康期间 `/alive` 周期轮询 = `0`）。
+  - 冻结的 **Obsidian Dark** 与 **Archive Paper（暖纸松烟墨）** 双主题全量通过 **WCAG AA ≥ 4.5:1** 实测（次级文字实测 `6.14:1` / `6.70:1`）。
+  - **Keyed DOM 增量差分**：列表与搜索框永不销毁，保留中文 IME 组合输入与中间光标；独立 `Ctrl/Cmd/Alt+K` Command Palette Modal 与列表过滤彻底解耦。
+- **四引擎闭环工作台**：
+  1. **01 Agent 雷达**：`<10ms` 增量聚合 **Antigravity + Codex (Astra 6.2) + MiniMax Code (M4 Max) + DeepSeek Harness (DSH)**，异步有界 Git 队列零同步阻塞，内置 **Collision Guard**（同工作区并发写冲突预警）、**Attention Inbox** 与一键跨引擎 **Handoff Capsule** 交接包。
+  2. **02 服务与端口**：后台单采样 PID 进程树聚合视图（共享多端口同行展示、`0.0.0.0 LAN` 暴露警示、安全二次确认终止与可撤销忽略端口抽屉）。
+  3. **03 Token 遥测**：独立拆分 **上下文窗口水位 %** 与 **KV-Cache 命中率 %**，新增四维交付品质账本（`Pass 1 / Pass 2 / Pass 3 / EOF 截断`）与按稳定 **`requestId`** 锁定的审计柱状图。
+  4. **04 引擎与控制**：Canonical **4-Agent 实测证据矩阵**（零硬编码假在线）、Codex `config.toml` 变更前 **行级 Diff 预览** 与 `daybreak_red` 快捷命令、独立 **Local LLM 兜底基础设施槽** 与 Tailscale 10 分钟手机配对。
 
 ---
 
@@ -32,14 +34,14 @@
 前置要求：仅需 **Node.js 18+**（零 `npm install`，零第三方依赖）。
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v13.0.0-win.zip`
+1. 下载并解压 `THZH-Alice-v14.0.0-win.zip`
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
 3. 自动完成：规则锚点写入 + 冲突开机自启项安全归档 + Antigravity 3.5KB 单向微引导注入 + 桌面快捷方式 + 原生系统托盘自启
 4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v13.0.0-macos.tar.gz`
-2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 -> 打开即可）
+1. 解压 `THZH-Alice-v14.0.0-macos.tar.gz`
+2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 → 打开即可）
 3. 自动完成：规则写入 + Antigravity ASAR 补丁（自动备份 `Info.plist` 并完成 ad-hoc `codesign`）+ `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`
 
@@ -50,22 +52,17 @@ npm run install:dry       # 预演安装、冲突开机项扫描与微引导补�
 npm run install:apply     # 应用安装（需先关闭 Antigravity）
 npm run install:clean-startup # 单独安全归档冲突的旧版 Windows Startup 开机项
 npm run rollback:apply    # 100% 无损还原官方 app.asar 与规则文件
-npm run doctor            # 10 项全链路体检诊断（npm run doctor:fix 自动修复）
+npm run doctor            # 10 项全链路只读体检诊断（npm run doctor:fix 自动修复）
 npm test                  # 运行全量单元与集成测试套件
-npm run visual            # 真实 Chromium 2x 无头浏览器多场景视觉审计
-npm run verify:all        # 4 道反粗心机械验收总门禁
+npm run visual            # 真实 Chromium 7 项交互断言 + WCAG AA + 2× 视觉审计
+npm run verify:all        # 6 道反粗心机械验收总门禁
 npm run build:release     # 打包跨 Win (.zip) & macOS (.tar.gz) 开箱发行包
 ```
 
 ---
 
-## 快捷键速查
+## 本地访问与健康检查
 
-| 动作 | Windows / Linux | macOS |
-|---|---|---|
-| 呼出 / 收起爱丽丝指挥舱 | `Alt + J` | `⌥ Option + J` |
-| 直达 `/` Raycast 快捷命令面板 | `Alt + K` | `⌥ Option + K` |
-| 切换 4 大主面板 | `Alt + 1~4` | `⌥ Option + 1~4` |
-| 上下浏览并定位任务 | `↑` / `↓` + `Enter` | `↑` / `↓` + `Return` |
-| 清空搜索 / 关闭面板 | `Esc` | `Esc` |
-| 切换迷你看板娘形态 | 右击爱丽丝 | 右击爱丽丝 |
+- 独立 Web 控制台：`http://127.0.0.1:50100/`
+- 健康探针：`GET http://127.0.0.1:50100/__alice/alive`
+- 所有修改/遥测/控制接口均受本地随机 256-bit `x-alice-token` 保护，且仅响应本机回环或经 10 分钟一次性配对码授权的 Tailscale 来源。

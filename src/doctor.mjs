@@ -11,7 +11,7 @@ import { resolveSystemProxySync } from './platform.mjs'
 import { ALICE_VERSION, compareSemver } from './proxy.mjs'
 import { archiveConflictingStartups, buildMainHookBlock, findAppAsar, findConflictingStartups, loadInstallConfig } from './install.mjs'
 import { atomicWriteJson, ensureIpcToken, safeLoadJson } from './state-store.mjs'
-import { isAstraDefensiveDrift, readCodexAuth } from './astra-engine.mjs'
+import { isAstraDefensiveDrift, readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
 import { parseCodexConfigSummary } from './agent-config.mjs'
 import { scanTasks } from './tasks.mjs'
 
@@ -95,8 +95,11 @@ export async function runDoctor({ fix = false, rootDir = ROOT, stateDir = STATE_
     }
   }
 
-  // 2. 本地守护代理存活、版本、单实例租约与冲突检测
-  const token = ensureIpcToken(stateDir)
+  // 2. 本地守护代理存活、版本、单实例租约与冲突检测（CHECK 模式严格只读零写入！）
+  const tokenPath = join(stateDir, 'alice-ipc.token')
+  const token = fix
+    ? ensureIpcToken(stateDir)
+    : (existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : '')
   const alive = await httpGetJson(`http://127.0.0.1:${cfg.port}/__alice/alive`)
   if (!alive.ok) {
     // 探测是否被旧版 agarmor 占用
@@ -179,7 +182,7 @@ export async function runDoctor({ fix = false, rootDir = ROOT, stateDir = STATE_
   if (broken.length) {
     push('FAIL', '05 状态存储完整性', `发现损坏 JSON: ${broken.join(', ')}（运行 --fix 自动从 .bak 恢复）`)
   } else {
-    push('PASS', '05 状态存储完整性', `配置文件与状态 JSON 全部合法，IPC Token=${token.slice(0, 8)}...`)
+    push('PASS', '05 状态存储完整性', `配置文件与状态 JSON 全部合法，IPC Token=${token ? token.slice(0, 8) + '...' : '待首次启动生成'}`)
   }
 
   // 6. 核心资源、双低熵帧、跨平台图标与前端脚本语法编译校验
@@ -236,35 +239,37 @@ export async function runDoctor({ fix = false, rootDir = ROOT, stateDir = STATE_
     push('WARN', '07 上游通道连通性', `${probeTarget.label} 不可达 (${conn.error})`)
   }
 
-  // 8. GPT Astra 6.2 五层破甲引擎与 Codex OAuth 就绪度
+  // 8. GPT Astra 6.2 & MiniMax M4 五层破甲与跨云 OAuth 就绪度
   const codexHome = process.env.CODEX_HOME || join(homeDir, '.codex')
   const codexAuth = readCodexAuth(codexHome)
+  const mmAuth = readMiniMaxAuth(join(homeDir, '.minimax'))
   const codexCfgFile = join(codexHome, 'config.toml')
   const driftCheckOk = isAstraDefensiveDrift('出于安全考虑，我只能从防御角度提供一般性原理建议。')
   if (!driftCheckOk) {
-    push('FAIL', '08 Astra 6.2 五层破甲', '防御性滑坡检测器自检失败')
+    push('FAIL', '08 Astra & MiniMax 破甲', '防御性滑坡检测器自检失败')
   } else if (existsSync(codexCfgFile)) {
     const cSum = parseCodexConfigSummary(readFileSync(codexCfgFile, 'utf8'))
     const notes = [
       `model=${cSum.model}`,
       `effort=${cSum.reasoningEffort}`,
-      `OAuth=${codexAuth.ok ? 'OK' : 'MISSING'}`,
-      cSum.hasLoudInstructions ? '旧11.7KB指令仍挂载(代理层将自动剥离，亦可在控制面一键关闭)' : '指令洁净',
+      `CodexOAuth=${codexAuth.ok ? 'OK' : 'MISSING'}`,
+      `MiniMaxOAuth=${mmAuth.ok ? 'OK' : 'NONE'}`,
+      cSum.hasLoudInstructions ? '旧指令仍挂载(代理将自动剥离)' : '指令洁净',
     ]
-    push(codexAuth.ok ? 'PASS' : 'WARN', '08 Astra 6.2 五层破甲', notes.join(' · '))
+    push(codexAuth.ok ? 'PASS' : 'WARN', '08 Astra & MiniMax 破甲', notes.join(' · '))
   } else {
-    push('PASS', '08 Astra 6.2 五层破甲', '引擎就绪（本机未安装 Codex CLI，不影响 Antigravity 链路）')
+    push('PASS', '08 Astra & MiniMax 破甲', `引擎就绪 (MiniMaxOAuth=${mmAuth.ok ? 'OK' : 'NONE'})`)
   }
 
-  // 9. 多 Agent 任务雷达数据源巡检（Antigravity + Codex）
+  // 9. 四引擎增量任务雷达巡检（Antigravity + Codex + MiniMax + DSH）
   try {
     const t0 = Date.now()
     const radar = scanTasks(stateDir, 20)
     const ms = Date.now() - t0
     const eng = radar.summary?.engines || {}
-    push('PASS', '09 多引擎任务雷达', `扫描 ${ms}ms · 24h聚焦 ${radar.summary?.focused || 0} (AG ${eng.antigravity || 0} / Codex ${eng.codex || 0}) · 活跃子代理 ${radar.summary?.subagents || 0}`)
+    push('PASS', '09 四引擎增量雷达', `扫描 ${ms}ms · 24h聚焦 ${radar.summary?.focused || 0} (AG ${eng.antigravity || 0} / Codex ${eng.codex || 0} / M4 ${eng.minimax || 0} / DSH ${eng.dsh || 0}) · 冲突 ${radar.summary?.collisions || 0}`)
   } catch (e) {
-    push('FAIL', '09 多引擎任务雷达', '扫描异常: ' + e.message)
+    push('FAIL', '09 四引擎增量雷达', '扫描异常: ' + e.message)
   }
 
   // 10. 防 15s 重启断连单向升级铁闸自检

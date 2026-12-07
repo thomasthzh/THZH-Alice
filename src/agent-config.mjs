@@ -1,16 +1,17 @@
 /**
- * THZH：上吧爱丽丝！ — Magpie 级多 Agent 控制面 & 外科手术式 TOML 编辑器
+ * THZH：上吧爱丽丝！v14 — Canonical 4-Agent 证据驱动控制面 & 外科手术式 TOML 编辑器
  *
- * 特点：
- *  1. 扫描本机真实存在的 Agent 栈（Antigravity / Codex Astra 6.2 / DeepSeek Harness / Local LLM）。
- *  2. 外科手术级逐行修改 ~/.codex/config.toml：严格按 TOML Section 状态机定位，
- *     绝不误改 [profiles.*] 里的同名键，完整保留注释、空行、所有 [mcp_servers.*] 与 [projects.*]，
- *     首次写入前自动备份 config.toml.thzh-alice.bak 并原子替换落盘。
+ * 升级亮点：
+ *  1. 统一 Canonical 四主力 Agent 矩阵：Antigravity / Codex Astra 6.2 / MiniMax Code M4 Max / DeepSeek Harness。
+ *  2. 彻底取消硬编码 `online: true`：每个 Agent 附带结构化实时证据（installed / recentSessionAt / serviceReachable / oauthOk / observedAt），
+ *     清楚区分 active（运行中）、ready（凭据与环境就绪）、idle（已安装休眠）、needs_auth（缺凭据）、not_installed（未安装）。
+ *  3. Local LLM 独立作为 `failoverSlot` 基础设施兜底槽，不混充主力 Agent。
+ *  4. Codex 外科手术式 TOML 编辑新增变更前 Diff 预览（previewCodexConfigPatch）与 cyber_access_program 快捷档位。
  */
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
-import { readCodexAuth } from './astra-engine.mjs'
+import { readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
 
 const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max'])
 
@@ -22,9 +23,7 @@ function stripTomlQuotes(val) {
   return s
 }
 
-/**
- * 纯函数解析 Codex config.toml 核心摘要（不依赖第三方 TOML 解析器）
- */
+/** 纯函数解析 Codex config.toml 核心摘要 */
 export function parseCodexConfigSummary(raw = '') {
   const lines = String(raw || '').split(/\r?\n/)
   let section = ''
@@ -57,7 +56,6 @@ export function parseCodexConfigSummary(raw = '') {
     const kv = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/)
     if (!kv) continue
     const key = kv[1].trim()
-    // 去掉行尾裸注释（避开引号内部 #）
     let valRaw = kv[2].trim()
     if (!valRaw.startsWith('"') && !valRaw.startsWith("'") && !valRaw.startsWith('[')) {
       valRaw = valRaw.replace(/\s+#.*$/, '').trim()
@@ -83,9 +81,7 @@ export function parseCodexConfigSummary(raw = '') {
   }
 }
 
-/**
- * 纯函数：外科手术式逐行更新 TOML，保留原始换行、注释、空行及所有其他节
- */
+/** 纯函数：外科手术式逐行更新 TOML，保留原始换行、注释、空行及所有其他节 */
 export function patchTomlContent(raw = '', patch = {}) {
   const eol = String(raw).includes('\r\n') ? '\r\n' : '\n'
   const lines = String(raw || '').split(/\r?\n/)
@@ -143,7 +139,7 @@ export function patchTomlContent(raw = '', patch = {}) {
           if (instructionsVal) {
             out.push(`model_instructions_file = '${instructionsVal.replace(/'/g, '')}'`)
           } else {
-            out.push(`# model_instructions_file disabled by THZH-Alice v13 (replaced by low-entropy proxy frame)`)
+            out.push('# model_instructions_file disabled by THZH-Alice v14 (replaced by low-entropy proxy frame)')
           }
           updatedTop.add('model_instructions_file')
           continue
@@ -160,7 +156,6 @@ export function patchTomlContent(raw = '', patch = {}) {
     out.push(rawLine)
   }
 
-  // 补写原本缺失的顶层字段（插在第一个 [section] 之前）
   const missingTopLines = []
   for (const [k, v] of Object.entries(topTargets)) {
     if (!updatedTop.has(k)) missingTopLines.push(`${k} = ${v}`)
@@ -176,7 +171,6 @@ export function patchTomlContent(raw = '', patch = {}) {
     }
   }
 
-  // 补写缺失的 [model_providers.astra-local] 或其 base_url
   if (hasBaseUrlPatch && !updatedBaseUrl) {
     if (sawAstraSection) {
       const insertAt = astraSectionEndIdx === -1 ? out.length : astraSectionEndIdx
@@ -198,9 +192,33 @@ export function patchTomlContent(raw = '', patch = {}) {
   return out.join(eol)
 }
 
-/**
- * 原子更新 ~/.codex/config.toml（首次自动创建 .thzh-alice.bak 备份）
- */
+/** 变更前预览 Codex config.toml 精确行级 Diff（只读无副作用） */
+export function previewCodexConfigPatch(patch = {}, codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')) {
+  const cfgPath = join(codexHome, 'config.toml')
+  if (!existsSync(cfgPath)) return { ok: false, error: 'codex-config-not-found', path: cfgPath, diffLines: [] }
+  const before = readFileSync(cfgPath, 'utf8')
+  const after = patchTomlContent(before, patch)
+  const bLines = before.split(/\r?\n/)
+  const aLines = after.split(/\r?\n/)
+  const diffLines = []
+  const maxLen = Math.max(bLines.length, aLines.length)
+  for (let i = 0; i < maxLen; i++) {
+    if (bLines[i] !== aLines[i]) {
+      if (bLines[i] !== undefined) diffLines.push({ type: 'del', line: i + 1, text: bLines[i] })
+      if (aLines[i] !== undefined) diffLines.push({ type: 'add', line: i + 1, text: aLines[i] })
+    }
+  }
+  return {
+    ok: true,
+    changed: before !== after,
+    path: cfgPath,
+    diffLines: diffLines.slice(0, 24),
+    beforeSummary: parseCodexConfigSummary(before),
+    afterSummary: parseCodexConfigSummary(after),
+  }
+}
+
+/** 原子更新 ~/.codex/config.toml（首次自动创建 .thzh-alice.bak 备份） */
 export function patchCodexConfigSurgical(patch = {}, codexHome = process.env.CODEX_HOME || join(homedir(), '.codex')) {
   const cfgPath = join(codexHome, 'config.toml')
   if (!existsSync(cfgPath)) {
@@ -226,18 +244,48 @@ export function patchCodexConfigSurgical(patch = {}, codexHome = process.env.COD
   }
 }
 
+function probeRecentDirMtime(dirPath) {
+  if (!dirPath || !existsSync(dirPath)) return 0
+  try {
+    let best = statSync(dirPath).mtimeMs
+    const ents = readdirSync(dirPath, { withFileTypes: true }).slice(0, 20)
+    for (const e of ents) {
+      try {
+        const t = statSync(join(dirPath, e.name)).mtimeMs
+        if (t > best) best = t
+      } catch {}
+    }
+    return Math.round(best)
+  } catch {
+    return 0
+  }
+}
+
 /**
- * 扫描本机多 Agent 矩阵状态（Magpie 单屏控制面数据源）
+ * 扫描本机 Canonical 4-Agent 证据矩阵 + 独立 Local LLM 兜底槽
  */
 export function scanInstalledAgents(opts = {}) {
   const home = homedir()
+  const nowMs = Date.now()
   const port = Number(opts.port || 50100)
   const compatPort = Number(opts.compatPort || 18899)
   const codexHome = opts.codexHome || process.env.CODEX_HOME || join(home, '.codex')
+  const minimaxHome = opts.minimaxHome || join(home, '.minimax')
   const dshHome = opts.dshHome || join(home, '.dsh')
+  const agHome = opts.antigravityHome || join(home, '.gemini', 'antigravity')
   const cfg = opts.cfg || {}
   const services = Array.isArray(opts.services) ? opts.services : []
+  const radarSummary = opts.radarSummary || null
 
+  // 1. Antigravity 实时证据（彻底告别硬编码 online: true）
+  const agInstalled = existsSync(agHome)
+  const agService = services.find((s) => s.stackId === 'antigravity' || s.port === 9222 || /antigravity|language_server/i.test(String(s.name || '')))
+  const agRecentSessionAt = probeRecentDirMtime(join(agHome, 'brain'))
+  const agActiveRecent = agRecentSessionAt > 0 && (nowMs - agRecentSessionAt) < 30 * 60 * 1000
+  const agOnline = Boolean(agService || agActiveRecent)
+  const agStatus = !agInstalled ? 'not_installed' : agService ? 'active' : agActiveRecent ? 'ready' : 'idle'
+
+  // 2. Codex · Astra 6.2 实时证据
   const codexCfgPath = join(codexHome, 'config.toml')
   const codexExists = existsSync(codexCfgPath)
   let codexSummary = null
@@ -245,16 +293,31 @@ export function scanInstalledAgents(opts = {}) {
     try { codexSummary = parseCodexConfigSummary(readFileSync(codexCfgPath, 'utf8')) } catch {}
   }
   const codexAuth = readCodexAuth(codexHome)
+  const codexService = services.find((s) => s.stackId === 'codex' || /codex/i.test(String(s.name || '')))
+  const codexRecentSessionAt = probeRecentDirMtime(join(codexHome, 'sessions'))
   const unifiedUrl = `http://127.0.0.1:${port}/backend-api/codex`
   const compatUrl = `http://127.0.0.1:${compatPort}/backend-api/codex`
-
   let gatewayMode = 'custom'
   if (codexSummary?.astraBaseUrl) {
     if (codexSummary.astraBaseUrl.includes(`:${port}/`)) gatewayMode = 'alice-unified'
     else if (codexSummary.astraBaseUrl.includes(`:${compatPort}/`)) gatewayMode = 'alice-compat'
   }
+  const codexStatus = !codexExists ? 'not_installed' : !codexAuth.ok ? 'needs_auth' : (codexService || (nowMs - codexRecentSessionAt < 15 * 60000)) ? 'active' : 'ready'
 
+  // 3. MiniMax Code · M4 Max 实时证据
+  const mmInstalled = existsSync(minimaxHome)
+  const mmAuth = readMiniMaxAuth(minimaxHome)
+  const mmService = services.find((s) => s.stackId === 'minimax' || /minimax/i.test(String(s.name || '')))
+  const mmRecentSessionAt = probeRecentDirMtime(join(minimaxHome, 'v2', 'sessions'))
+  const mmStatus = !mmInstalled ? 'not_installed' : !mmAuth.ok ? 'needs_auth' : (mmService || (nowMs - mmRecentSessionAt < 15 * 60000)) ? 'active' : 'ready'
+
+  // 4. DeepSeek Harness (DSH) 实时证据
   const dshService = services.find((s) => s.stackId === 'dsh' || s.port === 19387)
+  const dshInstalled = existsSync(dshHome) || Boolean(dshService)
+  const dshRecentSessionAt = probeRecentDirMtime(join(dshHome, 'sessions'))
+  const dshStatus = !dshInstalled ? 'not_installed' : dshService ? 'active' : (nowMs - dshRecentSessionAt < 30 * 60000) ? 'ready' : 'idle'
+
+  // 独立基础设施兜底槽：Local LLM + 旧代理检测
   const localLlmService = services.find((s) => s.stackId === 'local-llm' || s.port === 11434)
   const legacyProxy = services.find((s) => s.stackId === 'legacy-proxy')
 
@@ -263,15 +326,19 @@ export function scanInstalledAgents(opts = {}) {
       id: 'antigravity',
       name: 'Antigravity',
       engine: 'Gemini 4 Neon',
-      installed: existsSync(join(home, '.gemini', 'antigravity')),
-      online: true,
+      installed: agInstalled,
+      online: agOnline,
+      status: agStatus,
+      statusReason: agService ? `CDP/服务在线 (:${agService.port})` : (agActiveRecent ? '30 分钟内有活跃轨迹' : (agInstalled ? '已安装，等待会话触发' : '未检测到安装目录')),
+      evidence: { installed: agInstalled, serviceReachable: Boolean(agService), recentSessionAt: agRecentSessionAt, oauthOk: agInstalled, observedAt: nowMs },
+      sessionCount: Number(radarSummary?.engines?.antigravity || 0),
       route: cfg.neonRoute || 'native',
       thinkingBudget: cfg.thinkingBudget ?? -1,
       extremeBypass: cfg.extremeBypass !== false,
       refusalRetry: cfg.refusalRetry !== false,
       crossCloudFallback: cfg.crossCloudFallback !== false,
       gateway: `http://127.0.0.1:${port}`,
-      warning: legacyProxy ? `检测到旧版 agarmor (PID ${legacyProxy.pid})，建议切换统一内核` : '',
+      warning: legacyProxy ? `检测到旧版残留代理 (PID ${legacyProxy.pid})，建议切换统一内核` : '',
     },
     {
       id: 'codex',
@@ -279,6 +346,10 @@ export function scanInstalledAgents(opts = {}) {
       engine: codexSummary?.model || 'gpt-6.2-astra',
       installed: codexExists,
       online: Boolean(codexExists && codexAuth.ok),
+      status: codexStatus,
+      statusReason: !codexExists ? '未发现 ~/.codex/config.toml' : !codexAuth.ok ? 'OAuth 凭据缺失或过期' : (gatewayMode === 'alice-unified' ? `已接入统一网关 :${port}` : `OAuth 就绪 (${gatewayMode})`),
+      evidence: { installed: codexExists, serviceReachable: Boolean(codexService), recentSessionAt: codexRecentSessionAt, oauthOk: codexAuth.ok, observedAt: nowMs },
+      sessionCount: Number(radarSummary?.engines?.codex || 0),
       oauthOk: codexAuth.ok,
       reasoningEffort: codexSummary?.reasoningEffort || 'ultra',
       provider: codexSummary?.provider || 'astra-local',
@@ -289,37 +360,60 @@ export function scanInstalledAgents(opts = {}) {
       hasLoudInstructions: Boolean(codexSummary?.hasLoudInstructions),
       mcpCount: codexSummary?.mcpCount || 0,
       projectCount: codexSummary?.projectCount || 0,
+      cyberAccessHint: 'codex --cyber-access-program daybreak_red',
       warning: codexSummary?.hasLoudInstructions
-        ? '仍挂载 11.7KB 旧版高危指令文件，建议一键切换低熵内核帧'
-        : (!codexAuth.ok && codexExists ? '未检测到 ~/.codex/auth.json 登录凭据' : ''),
+        ? '仍挂载高熵旧指令文件，建议一键切换低熵内核帧'
+        : (!codexAuth.ok && codexExists ? '未检测到有效 ~/.codex/auth.json 登录凭据' : ''),
+    },
+    {
+      id: 'minimax',
+      name: 'MiniMax · M4',
+      engine: cfg.minimaxFallbackModel ? `MiniMax-M4 / ${cfg.minimaxFallbackModel}` : 'MiniMax-M4',
+      installed: mmInstalled,
+      online: Boolean(mmInstalled && mmAuth.ok),
+      status: mmStatus,
+      statusReason: !mmInstalled ? '未检测到 ~/.minimax 目录' : !mmAuth.ok ? 'MiniMax OAuth 已过期或缺失' : `OAuth 有效 · Pass 3 兜底模型 ${cfg.minimaxFallbackModel || 'MiniMax-M3.1-Flash'}`,
+      evidence: { installed: mmInstalled, serviceReachable: Boolean(mmService), recentSessionAt: mmRecentSessionAt, oauthOk: mmAuth.ok, observedAt: nowMs },
+      sessionCount: Number(radarSummary?.engines?.minimax || 0),
+      oauthOk: mmAuth.ok,
+      expiresAtMs: mmAuth.expiresAtMs || 0,
+      fallbackModel: cfg.minimaxFallbackModel || 'MiniMax-M3.1-Flash',
+      gateway: `http://127.0.0.1:${port}/mavis/api/v1/llm/v1/messages`,
+      warning: mmInstalled && !mmAuth.ok ? 'MiniMax OAuth 令牌缺失或过期，请重新登录 MiniMax Code' : '',
     },
     {
       id: 'dsh',
       name: 'DeepSeek Harness',
       engine: 'DSH Desktop',
-      installed: existsSync(dshHome) || Boolean(dshService),
+      installed: dshInstalled,
       online: Boolean(dshService),
+      status: dshStatus,
+      statusReason: dshService ? `桌面守护进程在线 (:${dshService.port})` : (dshInstalled ? '已安装，桌面进程当前未监听 :19387' : '未检测到 ~/.dsh 目录'),
+      evidence: { installed: dshInstalled, serviceReachable: Boolean(dshService), recentSessionAt: dshRecentSessionAt, oauthOk: existsSync(join(dshHome, '.credentials.yaml')), observedAt: nowMs },
+      sessionCount: Number(radarSummary?.engines?.dsh || 0),
       port: dshService?.port || 19387,
       pid: dshService?.pid || 0,
       gateway: 'http://127.0.0.1:19387',
       warning: '',
     },
-    {
-      id: 'local-llm',
-      name: 'Local LLM 兜底槽',
-      engine: cfg.localLlmModel || 'qwen2.5:14b',
-      installed: Boolean(cfg.localLlmUrl || localLlmService),
-      online: Boolean(localLlmService),
-      baseUrl: cfg.localLlmUrl || (localLlmService ? `http://127.0.0.1:${localLlmService.port}/v1/chat/completions` : ''),
-      model: cfg.localLlmModel || 'qwen2.5:14b',
-      note: 'Pass 3 离线权重槽（支持 Ollama / vLLM / llama-server）',
-      warning: '',
-    },
   ]
+
+  const failoverSlot = {
+    id: 'local-llm',
+    name: 'Local LLM 离线兜底槽',
+    engine: cfg.localLlmModel || 'qwen2.5:14b',
+    installed: Boolean(cfg.localLlmUrl || localLlmService),
+    online: Boolean(localLlmService || cfg.localLlmUrl),
+    baseUrl: cfg.localLlmUrl || (localLlmService ? `http://127.0.0.1:${localLlmService.port}/v1/chat/completions` : ''),
+    model: cfg.localLlmModel || 'qwen2.5:14b',
+    note: 'Pass 3 离线权重槽（支持 Ollama / vLLM / llama-server），优先级高于云端跨引擎转译',
+  }
 
   return {
     ok: true,
+    observedAt: nowMs,
     agents,
+    failoverSlot,
     codexConfigPath: codexCfgPath,
     tailscaleHost: process.env.ALICE_TAILSCALE_HOST || `${hostname().toLowerCase()}.tailb8f499.ts.net`,
     remoteTailscale: Boolean(cfg.remoteTailscale),
