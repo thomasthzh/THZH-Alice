@@ -1,5 +1,6 @@
-/* THZH：上吧爱丽丝！v14 — 视图 01: 四引擎增量任务雷达 + Attention Inbox + Collision Guard + Handoff Capsule */
+/* THZH：上吧爱丽丝！v14.2 — 视图 01: 四引擎增量任务雷达（带专属 Agent 品牌图标 + Attention Inbox + Collision Guard + Handoff Capsule） */
 import { copyTextSafe, escHtml, fmtAge, patchKeyedList, setText } from '../dom-patch.mjs'
+import { getAgentIconHtml, getAgentInlineSvg } from '../agent-icons.mjs'
 
 const AGENT_FILTERS = [
   { id: 'all', label: '全部引擎' },
@@ -41,8 +42,9 @@ export function createRadarView({ store, transport }) {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'al-chip'
-    btn.textContent = f.label
     btn.dataset.agentFilter = f.id
+    const ico = f.id === 'all' ? '' : `<span class="al-chip-ico">${getAgentInlineSvg(f.id)}</span>`
+    btn.innerHTML = `${ico}<span class="al-chip-lbl">${f.label}</span>`
     btn.addEventListener('click', () => store.setUi({ taskAgentFilter: f.id }, 'tasks'))
     filterRow.appendChild(btn)
     filterBtns.set(f.id, btn)
@@ -105,14 +107,17 @@ export function createRadarView({ store, transport }) {
     row.setAttribute('role', 'option')
     row.tabIndex = 0
     row.innerHTML = `
-      <div class="al-task-main">
-        <div class="al-task-title"></div>
-        <div class="al-task-meta">
-          <span class="al-ws-dot"></span>
-          <span class="al-m-agent"></span>
-          <span class="al-m-ws"></span>
-          <span class="al-m-branch al-mono"></span>
-          <span class="al-m-age al-mono"></span>
+      <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1">
+        <div class="al-m-ico" style="margin-top:2px"></div>
+        <div class="al-task-main">
+          <div class="al-task-title"></div>
+          <div class="al-task-meta">
+            <span class="al-ws-dot"></span>
+            <span class="al-m-agent"></span>
+            <span class="al-m-ws"></span>
+            <span class="al-m-branch al-mono"></span>
+            <span class="al-m-age al-mono"></span>
+          </div>
         </div>
       </div>
       <div class="al-task-right" style="display:flex;align-items:center;gap:6px;flex-shrink:0">
@@ -137,6 +142,12 @@ export function createRadarView({ store, transport }) {
     const isSel = store.state.ui.selectedTaskId === t.id
     row.classList.toggle('is-selected', isSel)
     row.setAttribute('aria-selected', isSel ? 'true' : 'false')
+    const icoWrap = row.querySelector('.al-m-ico')
+    const agKey = t.agent || 'antigravity'
+    if (icoWrap && icoWrap.dataset.agent !== agKey) {
+      icoWrap.dataset.agent = agKey
+      icoWrap.innerHTML = getAgentIconHtml(agKey, 26)
+    }
     setText(row.querySelector('.al-task-title'), (t.pinned ? '★ ' : '') + (t.title || t.id))
     const dot = row.querySelector('.al-ws-dot')
     if (dot) dot.style.background = t.color || 'var(--accent)'
@@ -191,16 +202,19 @@ export function createRadarView({ store, transport }) {
 
     inspectorEl.innerHTML = `
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
-        <div style="min-width:0">
-          <div style="font-size:15px;font-weight:700;color:var(--ink-1);word-break:break-word">${escHtml(task.title)}</div>
-          <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--ink-3)">
-            <span>${escHtml(task.agentLabel)}</span>
-            <span>·</span>
-            <span class="al-mono">${escHtml(task.model || '')}</span>
-            <span>·</span>
-            <span>${escHtml(String(task.turns || 1))} 轮</span>
-            <span>·</span>
-            <span>${escHtml(fmtAge(task.mtime))}</span>
+        <div style="display:flex;align-items:flex-start;gap:10px;min-width:0">
+          ${getAgentIconHtml(task.agent || 'antigravity', 30)}
+          <div style="min-width:0">
+            <div style="font-size:15px;font-weight:700;color:var(--ink-1);word-break:break-word">${escHtml(task.title)}</div>
+            <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--ink-3)">
+              <span>${escHtml(task.agentLabel)}</span>
+              <span>·</span>
+              <span class="al-mono">${escHtml(task.model || '')}</span>
+              <span>·</span>
+              <span>${escHtml(String(task.turns || 1))} 轮</span>
+              <span>·</span>
+              <span>${escHtml(fmtAge(task.mtime))}</span>
+            </div>
           </div>
         </div>
         <span class="${badge.cls}">${escHtml(badge.text)}</span>
@@ -271,13 +285,13 @@ export function createRadarView({ store, transport }) {
         collisionBox.style.display = 'none'
       }
 
-      // 更新筛选按钮激活态与计数
+      // 更新筛选按钮激活态与计数（保留专属图标不覆写 innerHTML）
       for (const f of AGENT_FILTERS) {
         const btn = filterBtns.get(f.id)
         if (!btn) continue
         btn.classList.toggle('is-active', u.taskAgentFilter === f.id)
         const cnt = f.id === 'all' ? (sum.total || 0) : (eng[f.id] || 0)
-        setText(btn, cnt > 0 ? `${f.label} (${cnt})` : f.label)
+        setText(btn.querySelector('.al-chip-lbl'), cnt > 0 ? `${f.label} (${cnt})` : f.label)
       }
       subBtn.classList.toggle('is-active', u.taskShowSubagents)
       setText(subBtn, `子代理 (${sum.subagents || 0})`)

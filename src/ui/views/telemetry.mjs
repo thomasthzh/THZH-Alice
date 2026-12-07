@@ -1,5 +1,13 @@
-/* THZH：上吧爱丽丝！v14 — 视图 03: Token 遥测（8/4 宽屏布局 + 稳定 requestId 锁定 + 独立窗口%/缓存% + 四维品质卡） */
-import { escHtml, fmtK, fmtTimeShort, patchKeyedList } from '../dom-patch.mjs'
+/* THZH：上吧爱丽丝！v14.2 — 视图 03: 双擎 Token 监控（爱丽丝实时流遥测 + Rust Tokscale 全机跨引擎账单全景） */
+import { escHtml, fmtAge, fmtK, fmtTimeShort, patchKeyedList } from '../dom-patch.mjs'
+import { getAgentIconHtml } from '../agent-icons.mjs'
+
+const TOK_RANGES = [
+  { id: 'today', label: '今日' },
+  { id: 'week', label: '近 7 天' },
+  { id: 'month', label: '本月' },
+  { id: 'all', label: '累计全部' },
+]
 
 export function createTelemetryView({ store, transport }) {
   const root = document.createElement('div')
@@ -78,6 +86,46 @@ export function createTelemetryView({ store, transport }) {
   rightCol.append(reqInspector, quotaCard)
   split.append(leftCol, rightCol)
   root.appendChild(split)
+
+  // 重磅新增：全机跨引擎 Token 监控全景（驱动本机 Rust tokscale --json --offline）
+  const tokscaleCard = document.createElement('section')
+  tokscaleCard.className = 'al-card'
+  const tsHead = document.createElement('div')
+  tsHead.className = 'al-section-hd'
+  tsHead.style.flexWrap = 'wrap'
+  const tsTitleWrap = document.createElement('div')
+  tsTitleWrap.innerHTML = `
+    <h3 class="al-section-title">全机跨引擎 Token 监控全景（Rust Tokscale 离线直扫）</h3>
+    <span class="al-section-sub" data-ts-meta>穿透统计本机 Codex · Antigravity · DSH · MiniMax · Kimi 等全部本地会话（含未走代理的历史用量）</span>
+  `
+  const tsControls = document.createElement('div')
+  tsControls.style.display = 'flex'
+  tsControls.style.alignItems = 'center'
+  tsControls.style.gap = '5px'
+  const tsRangeBtns = new Map()
+  for (const rg of TOK_RANGES) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'al-chip'
+    b.textContent = rg.label
+    b.addEventListener('click', () => {
+      store.setUi({ tokscaleRange: rg.id }, 'tokscale')
+      transport.refreshTokscale(rg.id, false)
+    })
+    tsControls.appendChild(b)
+    tsRangeBtns.set(rg.id, b)
+  }
+  const tsRefreshBtn = document.createElement('button')
+  tsRefreshBtn.type = 'button'
+  tsRefreshBtn.className = 'al-btn al-btn-sm'
+  tsRefreshBtn.textContent = '重新扫描'
+  tsRefreshBtn.addEventListener('click', () => transport.refreshTokscale(store.state.ui.tokscaleRange, true))
+  tsControls.appendChild(tsRefreshBtn)
+  tsHead.append(tsTitleWrap, tsControls)
+
+  const tsBody = document.createElement('div')
+  tokscaleCard.append(tsHead, tsBody)
+  root.appendChild(tokscaleCard)
 
   const createBar = () => {
     const col = document.createElement('div')
@@ -224,6 +272,74 @@ export function createTelemetryView({ store, transport }) {
         `
       } else {
         quotaCard.innerHTML = '<div class="al-section-hd"><h3 class="al-section-title">上游双轨配额</h3></div><div class="al-section-sub">等待上游 quota.groups 数据同步。</div>'
+      }
+
+      // 渲染全机跨引擎 Rust Tokscale 监控面板
+      const activeRange = state.ui.tokscaleRange || 'today'
+      for (const rg of TOK_RANGES) {
+        tsRangeBtns.get(rg.id)?.classList.toggle('is-active', activeRange === rg.id)
+      }
+      const ts = state.tokscale
+      const metaEl = tsTitleWrap.querySelector('[data-ts-meta]')
+      if (state.tokscaleLoading && (!ts || ts.range !== activeRange)) {
+        tsBody.innerHTML = '<div class="al-section-sub" style="padding:12px 0">Rust Tokscale 引擎正在高速扫描本机全量 Agent 会话日志...</div>'
+      } else if (ts && ts.ok) {
+        const tot = ts.totals || {}
+        if (metaEl) {
+          metaEl.textContent = `Rust Tokscale 直扫 · 耗时 ${ts.processingTimeMs || 0}ms · 更新于 ${fmtAge(ts.updatedAt)}${ts.refreshing ? ' · 后台静默更新中...' : ''}`
+        }
+        const clients = Array.isArray(ts.byClient) ? ts.byClient : []
+        const maxCost = Math.max(0.01, ...clients.map((c) => Number(c.cost || 0)))
+        const clientCardsHtml = clients.length
+          ? `<div class="al-tok-clients">${clients.map((c) => {
+              const share = Math.max(4, Math.min(100, Math.round((Number(c.cost || 0) / maxCost) * 100)))
+              return `
+                <div class="al-tok-client-card">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                    <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:12px">${getAgentIconHtml(c.agent, 20)}${escHtml(c.label)}</span>
+                    <b class="al-mono" style="color:var(--ok)">$${Number(c.cost || 0).toFixed(2)}</b>
+                  </div>
+                  <div class="al-mono" style="font-size:11px;color:var(--ink-3)">${c.messages} 条 · 入 ${fmtK(c.input)} / 缓 ${fmtK(c.cacheRead)} / 出 ${fmtK(c.output)}</div>
+                  <div class="al-meter-track"><div class="al-meter-fill" style="width:${share}%"></div></div>
+                </div>
+              `
+            }).join('')}</div>`
+          : ''
+
+        const rows = Array.isArray(ts.entries) ? ts.entries.slice(0, 12) : []
+        const tableHtml = rows.length
+          ? `<div style="overflow-x:auto"><table class="al-tok-table">
+              <thead><tr><th>客户端</th><th>模型</th><th class="al-tok-num">输入</th><th class="al-tok-num">缓存读</th><th class="al-tok-num">输出</th><th class="al-tok-num">推理</th><th class="al-tok-num">速度</th><th class="al-tok-num">等价费用</th></tr></thead>
+              <tbody>
+                ${rows.map((r) => `
+                  <tr>
+                    <td><span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--font-sans)">${getAgentIconHtml(r.agent, 18)}${escHtml(r.clientLabel)}</span></td>
+                    <td>${escHtml(r.model)}</td>
+                    <td class="al-tok-num">${fmtK(r.input)}</td>
+                    <td class="al-tok-num">${fmtK(r.cacheRead)}</td>
+                    <td class="al-tok-num">${fmtK(r.output)}</td>
+                    <td class="al-tok-num">${fmtK(r.reasoning)}</td>
+                    <td class="al-tok-num">${r.msPer1K ? r.msPer1K + 'ms/1K' : '--'}</td>
+                    <td class="al-tok-num" style="color:var(--ok);font-weight:600">$${Number(r.cost || 0).toFixed(2)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table></div>`
+          : '<div class="al-empty">该时间范围内暂无离线会话消耗记录。</div>'
+
+        tsBody.innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;gap:14px;padding:6px 0 10px;font-size:12px;color:var(--ink-2)">
+            <span>总等价费用 <b class="al-mono" style="color:var(--ok)">$${Number(tot.cost || 0).toFixed(2)}</b></span>
+            <span>总消息 <b class="al-mono" style="color:var(--ink-1)">${fmtK(tot.messages || 0)}</b></span>
+            <span>净输入 <b class="al-mono" style="color:var(--ink-1)">${fmtK(tot.input || 0)}</b></span>
+            <span>缓存读 <b class="al-mono" style="color:var(--ink-1)">${fmtK(tot.cacheRead || 0)}</b></span>
+            <span>总输出 <b class="al-mono" style="color:var(--ink-1)">${fmtK(tot.output || 0)}</b></span>
+          </div>
+          ${clientCardsHtml}
+          ${tableHtml}
+        `
+      } else {
+        tsBody.innerHTML = `<div class="al-section-sub" style="padding:8px 0">未检测到本机 Rust Tokscale 引擎（可执行 <code class="al-mono">bun add -g tokscale</code> 开启 60+ 客户端离线账单全景，当前实时代理统计仍完整可用）。</div>`
       }
     },
   }

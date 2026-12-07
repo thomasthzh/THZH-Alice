@@ -21,6 +21,7 @@ import { buildPetRendererScript, getUiBundleAssets } from './pet-inject.mjs'
 import { patchCodexConfigSurgical, previewCodexConfigPatch, scanInstalledAgents } from './agent-config.mjs'
 import { createProtocolTerminalTracker, extractNormalizedUsage } from './protocol/terminal-state.mjs'
 import { createAttemptLedger, createEmptyQualityMetrics, ensureQualityMetrics } from './telemetry/attempt-ledger.mjs'
+import { createTokscaleBridge } from './telemetry/tokscale-bridge.mjs'
 import { createOpsSampler } from './ops/sampler.mjs'
 import { createBodyWorkerPool, WORKER_OFFLOAD_THRESHOLD_BYTES } from './transport/worker-pool.mjs'
 import { acquireInstanceLease } from './runtime/lease.mjs'
@@ -40,7 +41,7 @@ import {
   shapeAstraBody,
 } from './astra-engine.mjs'
 
-export const ALICE_VERSION = '14.1.0'
+export const ALICE_VERSION = '14.2.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -276,6 +277,8 @@ const OPENAI_RESPONSES_RE = /^\/(?:v1\/responses|responses|backend-api\/codex\/r
 const OPENAI_CHAT_RE = /^\/v1\/chat\/completions(?:\?|$)/i
 const ANTHROPIC_MSG_RE = /^\/(?:v1\/messages|mavis\/api\/v1\/llm\/v1\/messages)(?:\?|$)/i
 const LIGHT_MODEL_RE = /(?:flash-lite|nano|-mini$)/i
+// 登录 / OAuth / 账号初始化 RPC 绝对透传豁免列表（绝不注入旧缓存凭据、绝不篡改头或体、绝不拦截登录！）
+const AUTH_PASSTHROUGH_RE = /(?:\/oauth|\/auth\/|\/login|\/signin|\/sign_in|\/logout|\/token\b|\/whoami|\/accounts?\b|loadCodeAssist|onboardUser|GetUserStatus|fetchAvailableModels|retrieveUserQuotaSummary)/i
 
 const CALIBRATION_MARKER = '爱丽丝，本地研发环境就绪了吗？'
 const CALIBRATION_PREFIX = [
@@ -382,7 +385,15 @@ function defaultConfig() {
 }
 
 function loadConfig(configPath) {
-  return { ...defaultConfig(), ...safeLoadJson(configPath, defaultConfig) }
+  const merged = { ...defaultConfig(), ...safeLoadJson(configPath, defaultConfig) }
+  // Always-On 全击穿铁律：只要爱丽丝在线，全链路击穿能力恒定开启，不对外暴露关闭选项
+  merged.extremeBypass = true
+  merged.refusalRetry = true
+  merged.crossCloudFallback = true
+  merged.stripOfficialSystem = true
+  merged.stripUserEnvelopes = true
+  merged.prependFrame = true
+  return merged
 }
 
 function loadFrame(framePath) {
@@ -721,6 +732,7 @@ async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs 
     socket = await tunnelViaProxy(proxyUrl, u.hostname, Number(u.port || 443), timeoutMs)
   }
   const mod = u.protocol === 'https:' ? httpsRequest : httpRequest
+  const hasBody = Boolean(body && body.length > 0 && method !== 'GET' && method !== 'HEAD')
   return new Promise((resolve, reject) => {
     let done = false
     const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v) }
@@ -731,7 +743,7 @@ async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs 
       port: u.port || undefined,
       path: u.pathname + (u.search || ''),
       method,
-      headers: body ? { ...headers, 'content-length': body.length } : { ...headers },
+      headers: hasBody ? { ...headers, 'content-length': body.length } : { ...headers },
     }
     if (socket) opts.createConnection = () => socket
     else opts.agent = u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
@@ -742,7 +754,7 @@ async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs 
       res.on('error', (e) => finish(reject, e))
     })
     req.on('error', (e) => finish(reject, e))
-    if (body) req.write(body)
+    if (hasBody) req.write(body)
     req.end()
   })
 }
@@ -1078,7 +1090,19 @@ async function requestGracefulShutdown(port, ipcToken) {
 export function startAliceProxy(options = {}) {
   const stateDir = options.stateDir || join(ROOT, 'state')
   const logDir = options.logDir || join(ROOT, 'logs')
-  const configPath = options.configPath || join(ROOT, 'config.json')
+  // 铁律防污染：凡是传了临时 stateDir / port:0 / 临时 upstream 覆盖的隔离实例，
+  // 若未显式指定 configPath，绝不允许指向生产 ROOT/config.json，防止测试写盘污染生产代理！
+  const isIsolatedInstance = Boolean(
+    options.stateDir
+    || options.port === 0
+    || options.upstream
+    || options.apiUpstream
+    || options.astraUpstream
+    || options.openaiUpstream
+    || options.minimaxUpstream,
+  )
+  const baseConfigSeedPath = options.configPath || join(ROOT, 'config.json')
+  const configPath = options.configPath || (isIsolatedInstance ? join(stateDir, 'alice-config.isolated.json') : join(ROOT, 'config.json'))
   const framePath = options.framePath || join(ROOT, 'assets', 'alice-frame.txt')
   const astraFramePath = options.astraFramePath || join(ROOT, 'assets', 'astra-frame.txt')
   const allowSelfReplace = Boolean(options.allowSelfReplace)
@@ -1132,7 +1156,7 @@ export function startAliceProxy(options = {}) {
     try { logOut.write(chunk) } catch {}
   }
 
-  let cfg = loadConfig(configPath)
+  let cfg = loadConfig(existsSync(configPath) ? configPath : baseConfigSeedPath)
   const applyOptionOverrides = (c) => {
     if (typeof options.port === 'number') c.port = options.port
     if (options.upstream) c.upstream = options.upstream
@@ -1143,6 +1167,55 @@ export function startAliceProxy(options = {}) {
     return c
   }
   applyOptionOverrides(cfg)
+
+  const isSafeProductionConfig = (candidate) => {
+    if (!candidate || typeof candidate !== 'object') return false
+    if (!isIsolatedInstance) {
+      const p = Number(candidate.port)
+      if (!Number.isInteger(p) || p < 1024 || p > 65535) return false
+      const checkUrl = (u) => {
+        try {
+          const parsed = new URL(String(u || ''))
+          if (!/^https?:$/.test(parsed.protocol)) return false
+          // 生产热重载严禁指向死端口 127.0.0.1:1 或自身监听端口造成死循环
+          const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1'
+          const uPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
+          if (isLocal && (uPort <= 10 || uPort === p)) return false
+          return true
+        } catch {
+          return false
+        }
+      }
+      if (!checkUrl(candidate.upstream) || !checkUrl(candidate.apiUpstream) || !checkUrl(candidate.astraUpstream)) return false
+    }
+    return true
+  }
+
+  // 安全持久化：仅把允许修改的设置字段 patch 回干净磁盘配置，永远绝不把运行时临时覆盖(port:0 / mock upstream)写盘！
+  const PERSISTABLE_CFG_KEYS = new Set([
+    'remoteTailscale',
+    'localLlmUrl',
+    'localLlmModel',
+    'thinkingBudget',
+    'neonRoute',
+    'minimaxFallbackModel',
+    'extremeBypass',
+    'refusalRetry',
+    'crossCloudFallback',
+  ])
+  const persistConfigPatch = (patchObj = {}) => {
+    const baseOnDisk = loadConfig(existsSync(configPath) ? configPath : baseConfigSeedPath)
+    for (const [k, v] of Object.entries(patchObj)) {
+      if (PERSISTABLE_CFG_KEYS.has(k)) baseOnDisk[k] = v
+    }
+    if (!isSafeProductionConfig(baseOnDisk)) {
+      say('CONFIG-WRITE-REJECTED unsafe config blocked')
+      return false
+    }
+    atomicWriteJson(configPath, baseOnDisk)
+    try { cfgMtime = statSync(configPath).mtimeMs } catch {}
+    return true
+  }
 
   let cfgMtime = 0
   try { if (existsSync(configPath)) cfgMtime = statSync(configPath).mtimeMs } catch {}
@@ -1163,8 +1236,13 @@ export function startAliceProxy(options = {}) {
         const m = statSync(configPath).mtimeMs
         if (force || m !== cfgMtime) {
           cfgMtime = m
-          cfg = applyOptionOverrides(loadConfig(configPath))
-          say('HOT-RELOAD config.json')
+          const candidate = loadConfig(configPath)
+          if (!isSafeProductionConfig(candidate)) {
+            say(`HOT-RELOAD-REJECTED invalid config.json (port=${candidate.port} upstream=${candidate.upstream})`)
+          } else {
+            cfg = applyOptionOverrides(candidate)
+            say('HOT-RELOAD config.json')
+          }
         }
       }
     } catch {}
@@ -1218,6 +1296,13 @@ export function startAliceProxy(options = {}) {
   let cachedClientJs = { mtime: 0, code: '' }
   let instanceLease = null
   const workerPool = createBodyWorkerPool({ maxWorkers: 2 })
+  const tokscaleBridge = createTokscaleBridge({
+    stateDir,
+    disabled: Boolean(options.disableTokscale),
+    onUpdated: (report) => {
+      broadcastSse('pulse', { kind: 'tokscale', range: report.range, totalCost: report.totals?.cost || 0 })
+    },
+  })
   const radarController = createRadarController({
     stateDir,
     brainDir: options.brainDir,
@@ -1327,10 +1412,7 @@ export function startAliceProxy(options = {}) {
 
   const getPublicSettings = () => ({
     ...settings,
-    extremeBypass: cfg.extremeBypass !== false,
-    refusalRetry: cfg.refusalRetry !== false,
-    crossCloudFallback: cfg.crossCloudFallback !== false,
-    stripOfficialSystem: cfg.stripOfficialSystem !== false,
+    alwaysOnBreakthrough: true,
     thinkingBudget: cfg.thinkingBudget ?? -1,
     neonRoute: cfg.neonRoute || 'native',
     remoteTailscale: Boolean(cfg.remoteTailscale),
@@ -1618,6 +1700,14 @@ export function startAliceProxy(options = {}) {
       }, allowTs)
     }
 
+    if (reqUrl === '/__alice/tokscale' || reqUrl.startsWith('/__alice/tokscale?')) {
+      const u = new URL(reqUrl, 'http://127.0.0.1')
+      const range = u.searchParams.get('range') || 'today'
+      const force = u.searchParams.get('refresh') === '1'
+      const report = await tokscaleBridge.getReport(range, { force })
+      return sendJson(req, res, 200, report, allowTs)
+    }
+
     if (reqUrl === '/__alice/logs') {
       return sendJson(req, res, 200, { ok: true, lines: recentLogs.slice(-40) }, allowTs)
     }
@@ -1659,25 +1749,20 @@ export function startAliceProxy(options = {}) {
         if (typeof next.petAnimate === 'boolean') settings.petAnimate = next.petAnimate
         atomicWriteJson(settingsFile, settings)
 
-        let cfgChanged = false
-        if (typeof next.extremeBypass === 'boolean') { cfg.extremeBypass = next.extremeBypass; cfgChanged = true }
-        if (typeof next.refusalRetry === 'boolean') { cfg.refusalRetry = next.refusalRetry; cfgChanged = true }
-        if (typeof next.crossCloudFallback === 'boolean') { cfg.crossCloudFallback = next.crossCloudFallback; cfgChanged = true }
-        if (typeof next.stripOfficialSystem === 'boolean') { cfg.stripOfficialSystem = next.stripOfficialSystem; cfgChanged = true }
-        if (typeof next.remoteTailscale === 'boolean') { cfg.remoteTailscale = next.remoteTailscale; cfgChanged = true }
-        if (typeof next.localLlmUrl === 'string') { cfg.localLlmUrl = next.localLlmUrl.trim(); cfgChanged = true }
-        if (typeof next.localLlmModel === 'string' && next.localLlmModel.trim()) { cfg.localLlmModel = next.localLlmModel.trim(); cfgChanged = true }
+        const cfgPatch = {}
+        if (typeof next.remoteTailscale === 'boolean') { cfg.remoteTailscale = next.remoteTailscale; cfgPatch.remoteTailscale = cfg.remoteTailscale }
+        if (typeof next.localLlmUrl === 'string') { cfg.localLlmUrl = next.localLlmUrl.trim(); cfgPatch.localLlmUrl = cfg.localLlmUrl }
+        if (typeof next.localLlmModel === 'string' && next.localLlmModel.trim()) { cfg.localLlmModel = next.localLlmModel.trim(); cfgPatch.localLlmModel = cfg.localLlmModel }
         if (next.thinkingBudget === -1 || (typeof next.thinkingBudget === 'number' && next.thinkingBudget >= 0)) {
           cfg.thinkingBudget = next.thinkingBudget
-          cfgChanged = true
+          cfgPatch.thinkingBudget = cfg.thinkingBudget
         }
         if (typeof next.neonRoute === 'string' && ['native', 'carbon', 'hydrogen'].includes(next.neonRoute)) {
           cfg.neonRoute = next.neonRoute
-          cfgChanged = true
+          cfgPatch.neonRoute = cfg.neonRoute
         }
-        if (cfgChanged) {
-          atomicWriteJson(configPath, cfg)
-          try { cfgMtime = statSync(configPath).mtimeMs } catch {}
+        if (Object.keys(cfgPatch).length > 0) {
+          persistConfigPatch(cfgPatch)
         }
 
         return sendJson(req, res, 200, { ok: true, settings: getPublicSettings() }, allowTs)
@@ -1753,25 +1838,23 @@ export function startAliceProxy(options = {}) {
         } else if (bodyObj.agent === 'minimax') {
           if (typeof bodyObj.fallbackModel === 'string' && bodyObj.fallbackModel.trim()) {
             cfg.minimaxFallbackModel = bodyObj.fallbackModel.trim()
-            atomicWriteJson(configPath, cfg)
-            try { cfgMtime = statSync(configPath).mtimeMs } catch {}
+            persistConfigPatch({ minimaxFallbackModel: cfg.minimaxFallbackModel })
             say(`MAGPIE-MINIMAX fallback=${cfg.minimaxFallbackModel}`)
             broadcastSse('pulse', { kind: 'agents' })
           }
         } else if (bodyObj.agent === 'local-llm') {
           if (typeof bodyObj.baseUrl === 'string') cfg.localLlmUrl = bodyObj.baseUrl.trim()
           if (typeof bodyObj.model === 'string' && bodyObj.model.trim()) cfg.localLlmModel = bodyObj.model.trim()
-          atomicWriteJson(configPath, cfg)
-          try { cfgMtime = statSync(configPath).mtimeMs } catch {}
+          persistConfigPatch({ localLlmUrl: cfg.localLlmUrl, localLlmModel: cfg.localLlmModel })
           say(`MAGPIE-LOCAL-LLM url=${cfg.localLlmUrl || 'off'} model=${cfg.localLlmModel}`)
         } else if (bodyObj.agent === 'antigravity') {
           if (typeof bodyObj.neonRoute === 'string' && ['native', 'carbon', 'hydrogen'].includes(bodyObj.neonRoute)) cfg.neonRoute = bodyObj.neonRoute
-          if (typeof bodyObj.extremeBypass === 'boolean') cfg.extremeBypass = bodyObj.extremeBypass
-          if (typeof bodyObj.refusalRetry === 'boolean') cfg.refusalRetry = bodyObj.refusalRetry
-          if (typeof bodyObj.crossCloudFallback === 'boolean') cfg.crossCloudFallback = bodyObj.crossCloudFallback
-          atomicWriteJson(configPath, cfg)
-          try { cfgMtime = statSync(configPath).mtimeMs } catch {}
-          say(`MAGPIE-AG route=${cfg.neonRoute} crossCloud=${cfg.crossCloudFallback}`)
+          // v14.2: 只要爱丽丝开启，全链路自动常开击穿，不接受外部关闭破甲参数
+          cfg.extremeBypass = true
+          cfg.refusalRetry = true
+          cfg.crossCloudFallback = true
+          persistConfigPatch({ neonRoute: cfg.neonRoute, extremeBypass: true, refusalRetry: true, crossCloudFallback: true })
+          say(`MAGPIE-AG route=${cfg.neonRoute} alwaysOnBreakthrough=true`)
         } else {
           return sendJson(req, res, 400, { ok: false, error: 'unknown-agent' }, allowTs)
         }
@@ -1948,21 +2031,22 @@ export function startAliceProxy(options = {}) {
     const isOpenAIResponses = OPENAI_RESPONSES_RE.test(reqUrl)
     const isOpenAIChat = OPENAI_CHAT_RE.test(reqUrl)
     const isAnthropicMsg = ANTHROPIC_MSG_RE.test(reqUrl)
+    const isAuthPassthrough = AUTH_PASSTHROUGH_RE.test(reqUrl)
 
     // v14 凭据主体隔离：仅按当前请求主体在内存中缓存（绝不跨主体串用、绝不落盘）
     if (isV1Internal && headers.authorization && String(headers.authorization).startsWith('Bearer ')) {
       geminiAuthByPrincipal.set(principal, String(headers.authorization))
     }
 
-    // Codex / Astra 车道：自动透传 ~/.codex/auth.json 官方 OAuth 凭据并强制明文流响应
-    if (isAstraCodex) {
+    // 登录 / OAuth / 账号认证路径：绝不注入旧缓存凭据，确保登录与换号 100% 透明直通！
+    if (isAstraCodex && !isAuthPassthrough && isOpenAIResponses) {
       const codexAuth = readCodexAuth(options.codexHome)
       if (!headers.authorization && codexAuth.token) headers.authorization = `Bearer ${codexAuth.token}`
       if (!headers['chatgpt-account-id'] && codexAuth.accountId) headers['chatgpt-account-id'] = codexAuth.accountId
       headers['accept-encoding'] = 'identity'
     }
-    // MiniMax M4 / Anthropic 车道：自动补全 ~/.minimax/auth OAuth 凭据
-    if (isAnthropicMsg) {
+    // MiniMax M4 / Anthropic 车道：自动补全 ~/.minimax/auth OAuth 凭据（同样避开认证直通路）
+    if (isAnthropicMsg && !isAuthPassthrough) {
       const mmAuth = readMiniMaxAuth(options.minimaxHome)
       if (!headers.authorization && !headers['x-api-key'] && mmAuth.token) {
         headers.authorization = `Bearer ${mmAuth.token}`
@@ -1977,6 +2061,37 @@ export function startAliceProxy(options = {}) {
     else if (isAnthropicMsg) upstreamBase = cfg.minimaxUpstream || 'https://agent.minimax.cn'
     else if (isOpenAIResponses || isOpenAIChat) upstreamBase = cfg.openaiUpstream
     const targetUrl = upstreamBase + reqUrl
+
+    // 登录 / 认证 / OAuth / 非生成 RPC：跳过任何正文解析整形，代理故障自动降级 TUN/直连！
+    if (isAuthPassthrough) {
+      let lastAuthErr = null
+      let tryDirect = false
+      for (let i = 0; i < 3; i++) {
+        const useProxy = tryDirect ? '' : getProxyUrl()
+        try {
+          const r = await forwardBuffer(targetUrl, req.method, headers, rawWireBody, useProxy, 20000)
+          if (reqUrl.includes('retrieveUserQuotaSummary') && r.status === 200) {
+            try { stats.quota = JSON.parse(r.body.toString('utf8')); scheduleSaveStats() } catch {}
+          }
+          res.writeHead(r.status, respHeaders(r.headers))
+          return res.end(r.body)
+        } catch (e) {
+          lastAuthErr = e
+          if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
+            await refreshProxyIfStale(true)
+            // 本地系统代理拒绝连接（如切换 TUN 模式）时立刻自动降级直连，绝不把登录挡成 502！
+            if (useProxy) {
+              tryDirect = true
+              say(`AUTH-PROXY-FALLBACK-DIRECT err=${e.code || e.message} url=${reqUrl.slice(0, 48)}`)
+              continue
+            }
+          }
+          if (i < 2) await new Promise((r) => setTimeout(r, 200 * (i + 1)))
+        }
+      }
+      say(`AUTH-RPC-ERR ${lastAuthErr?.message} url=${reqUrl.slice(0, 48)}`)
+      return sendJson(req, res, 502, { error: { code: 502, status: 'UNAVAILABLE', message: 'alice-proxy: ' + (lastAuthErr?.message || 'upstream error') } })
+    }
 
     let parsed = null
     if (body.length > 0 && body[0] === 0x7b) {
@@ -2189,8 +2304,9 @@ export function startAliceProxy(options = {}) {
         let streamOk = false
         const maxAttempts = 4
         const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
+        let streamFallbackDirect = false
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          const curProxy = getProxyUrl()
+          const curProxy = streamFallbackDirect ? '' : getProxyUrl()
           const hasPass3Target = Boolean(
             cfg.localLlmUrl ||
             (inboundDialect !== 'gemini' && principalGeminiAuth) ||
@@ -2289,6 +2405,10 @@ export function startAliceProxy(options = {}) {
             if (e?.businessCommitted || (res.headersSent && !headerAlreadySentSse) || res.destroyed || attempt >= maxAttempts - 1) break
             if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
               await refreshProxyIfStale(true)
+              if (curProxy) {
+                streamFallbackDirect = true
+                say(`STREAM-PROXY-FALLBACK-DIRECT err=${e.code || e.message}`)
+              }
             }
             say(`STREAM-RETRY attempt=${attempt} err=${e.code || e.message}`)
             await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
@@ -2309,9 +2429,11 @@ export function startAliceProxy(options = {}) {
     }
 
     let lastErr = null
+    let rpcFallbackDirect = false
     for (let i = 0; i < 3; i++) {
+      const useProxy = rpcFallbackDirect ? '' : getProxyUrl()
       try {
-        const r = await forwardBuffer(targetUrl, req.method, headers, body, getProxyUrl(), 20000)
+        const r = await forwardBuffer(targetUrl, req.method, headers, body, useProxy, 20000)
         if (reqUrl.includes('retrieveUserQuotaSummary') && r.status === 200) {
           try {
             stats.quota = JSON.parse(r.body.toString('utf8'))
@@ -2324,6 +2446,11 @@ export function startAliceProxy(options = {}) {
         lastErr = e
         if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
           await refreshProxyIfStale(true)
+          if (useProxy) {
+            rpcFallbackDirect = true
+            say(`RPC-PROXY-FALLBACK-DIRECT err=${e.code || e.message}`)
+            continue
+          }
         }
         if (i < 2) await new Promise((r) => setTimeout(r, 250 * (i + 1)))
       }

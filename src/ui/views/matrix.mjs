@@ -1,5 +1,6 @@
-/* THZH：上吧爱丽丝！v14 — 视图 04: Canonical 4-Agent 证据矩阵 + Local LLM 兜底条 + 五层破甲控制面 */
+/* THZH：上吧爱丽丝！v14.2 — 视图 04: Canonical 4-Agent 证据矩阵（带引擎图标 + 开机恒定全击穿零开关） */
 import { copyTextSafe, escHtml, fmtAge } from '../dom-patch.mjs'
+import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function agentStatusBadge(a) {
   if (a.status === 'active') return { cls: 'al-pill is-ok', text: '活跃在线' }
@@ -150,9 +151,12 @@ export function createMatrixView({ store, transport }) {
       return `
         <div class="al-agent-card">
           <div class="al-agent-hd">
-            <div>
-              <div class="al-agent-name">${escHtml(a.name)}</div>
-              <div class="al-agent-eng">${escHtml(a.engine)}</div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              ${getAgentIconHtml(a.id, 26)}
+              <div style="min-width:0">
+                <div class="al-agent-name">${escHtml(a.name)}</div>
+                <div class="al-agent-eng">${escHtml(a.engine)}</div>
+              </div>
             </div>
             <span class="${st.cls}">${escHtml(st.text)}</span>
           </div>
@@ -203,31 +207,26 @@ export function createMatrixView({ store, transport }) {
   const renderControls = (state) => {
     const cfg = state.alive?.settings || {}
     const pair = state.ui.pairResult
-    const sig = JSON.stringify([cfg, pair])
+    const sig = JSON.stringify([Boolean(cfg.remoteTailscale), pair])
     if (sig === lastSettingsSig) return
     lastSettingsSig = sig
 
-    const switches = [
-      { key: 'extremeBypass', title: '五层内核破甲与低熵帧注入', desc: '全车道剥离对抗钩子、低熵内核指令与历史拒答轮清洗' },
-      { key: 'refusalRetry', title: '零 499 SSE 保活与三通道早掐断 (Pass 2)', desc: '立即发 200 保活注释，检测到拒答事件/思考偏移时原地无缝切换救援' },
-      { key: 'crossCloudFallback', title: '四轨跨云无感互救 (Pass 3)', desc: '按 Local LLM → Gemini → Astra → MiniMax 顺位转译（自动避开未闭合工具态）' },
-      { key: 'remoteTailscale', title: 'Tailscale 局域网 / 手机远控', desc: '开启后生成 10 分钟一次性安全配对链接（需重启代理生效绑定）' },
-    ]
-
+    // Always-On 全击穿铁律：不暴露任何击穿开关，爱丽丝在线即恒定全链路激活；仅保留远控与配对设置
     controlCard.innerHTML = `
       <div class="al-section-hd">
-        <h3 class="al-section-title">五层破甲内核与远控策略</h3>
+        <div style="display:flex;align-items:center;gap:8px">
+          <h3 class="al-section-title">运行状态与远程接入</h3>
+          <span class="al-pill is-ok">全链路击穿 · 随爱丽丝在线恒定激活</span>
+        </div>
         <button type="button" class="al-btn al-btn-sm" data-act="gen-pair">生成 10 分钟手机配对链接</button>
       </div>
-      ${switches.map((sw) => `
-        <div class="al-setting-row">
-          <div>
-            <div style="font-weight:600;font-size:13px">${sw.title}</div>
-            <div style="font-size:12px;color:var(--ink-3)">${sw.desc}</div>
-          </div>
-          <button type="button" class="al-switch" role="switch" aria-label="${sw.title}" aria-checked="${cfg[sw.key] ? 'true' : 'false'}" data-sw="${sw.key}"></button>
+      <div class="al-setting-row">
+        <div>
+          <div style="font-weight:600;font-size:13px">Tailscale 局域网 / 手机远控</div>
+          <div style="font-size:12px;color:var(--ink-3)">开启后支持生成 10 分钟一次性安全配对链接，从手机浏览器随时巡检全部 Agent</div>
         </div>
-      `).join('')}
+        <button type="button" class="al-switch" role="switch" aria-label="Tailscale 局域网 / 手机远控" aria-checked="${cfg.remoteTailscale ? 'true' : 'false'}" data-sw="remoteTailscale"></button>
+      </div>
       ${pair?.ok ? `
         <div class="al-diff-box" style="margin-top:10px">
           <div><strong>一次性配对链接（10 分钟有效）</strong></div>

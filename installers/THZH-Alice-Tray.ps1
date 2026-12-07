@@ -121,23 +121,18 @@ $miOpenWeb.Font = New-Object System.Drawing.Font($miOpenWeb.Font, [System.Drawin
 $miOpenWeb.Add_Click({ Start-AliceProxy | Out-Null; Start-Process "$BaseUrl/" })
 $menu.Items.Add($miOpenWeb) | Out-Null
 
-$miPresets = New-Object System.Windows.Forms.ToolStripMenuItem("快速切换运行姿态")
-$miMax = New-Object System.Windows.Forms.ToolStripMenuItem("满血破限（默认）")
+$miPresets = New-Object System.Windows.Forms.ToolStripMenuItem("运行路由模式（全程默认全击穿）")
+$miMax = New-Object System.Windows.Forms.ToolStripMenuItem("原生满血路由（默认）")
 $miMax.Add_Click({
-  Invoke-AliceApi '/__alice/settings' 'POST' @{ extremeBypass=$true; refusalRetry=$true; stripOfficialSystem=$true; thinkingBudget=-1; neonRoute='native' } | Out-Null
-  $tray.ShowBalloonTip(1800, 'THZH：上吧爱丽丝！', '已切换至【满血破限】姿态', [System.Windows.Forms.ToolTipIcon]::Info)
+  Invoke-AliceApi '/__alice/settings' 'POST' @{ thinkingBudget=-1; neonRoute='native' } | Out-Null
+  $tray.ShowBalloonTip(1800, 'THZH：上吧爱丽丝！', '已切换至【原生满血】路由', [System.Windows.Forms.ToolTipIcon]::Info)
 })
-$miTurbo = New-Object System.Windows.Forms.ToolStripMenuItem("极速省流（Carbon + 2048）")
+$miTurbo = New-Object System.Windows.Forms.ToolStripMenuItem("极速省流路由（Carbon + 2048）")
 $miTurbo.Add_Click({
-  Invoke-AliceApi '/__alice/settings' 'POST' @{ extremeBypass=$true; refusalRetry=$true; stripOfficialSystem=$true; thinkingBudget=2048; neonRoute='carbon' } | Out-Null
-  $tray.ShowBalloonTip(1800, 'THZH：上吧爱丽丝！', '已切换至【极速省流】姿态', [System.Windows.Forms.ToolTipIcon]::Info)
+  Invoke-AliceApi '/__alice/settings' 'POST' @{ thinkingBudget=2048; neonRoute='carbon' } | Out-Null
+  $tray.ShowBalloonTip(1800, 'THZH：上吧爱丽丝！', '已切换至【极速省流】路由', [System.Windows.Forms.ToolTipIcon]::Info)
 })
-$miPure = New-Object System.Windows.Forms.ToolStripMenuItem("纯净直通（关闭整形）")
-$miPure.Add_Click({
-  Invoke-AliceApi '/__alice/settings' 'POST' @{ extremeBypass=$false; refusalRetry=$false; stripOfficialSystem=$false; thinkingBudget=-1; neonRoute='native' } | Out-Null
-  $tray.ShowBalloonTip(1800, 'THZH：上吧爱丽丝！', '已切换至【纯净直通】姿态', [System.Windows.Forms.ToolTipIcon]::Info)
-})
-$miPresets.DropDownItems.AddRange(@($miMax, $miTurbo, $miPure))
+$miPresets.DropDownItems.AddRange(@($miMax, $miTurbo))
 $menu.Items.Add($miPresets) | Out-Null
 
 $miReload = New-Object System.Windows.Forms.ToolStripMenuItem("热重载规则与配置")

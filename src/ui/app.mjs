@@ -9,10 +9,10 @@ import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
 
 const TAB_META = {
-  tasks: ['Agent 雷达', '四引擎增量监控（Antigravity · Codex Astra · MiniMax M4 · DSH）、并发冲突守卫与跨引擎交接'],
+  tasks: ['Agent 雷达', '四引擎增量监控（Antigravity · Codex Astra · MiniMax M4 · DSH）、专属图标与跨引擎交接'],
   ops: ['Agent 服务栈', 'PID 聚合多端口进程树、0.0.0.0 暴露预警、安全二次确认终止与可撤销忽略抽屉'],
-  tokens: ['Token 遥测', '独立上下文窗口水位与缓存命中率、四维交付品质账本及稳定 requestId 审计锁定'],
-  settings: ['引擎矩阵与控制', 'Canonical 4-Agent 实测证据矩阵、Codex TOML Diff 预览、五层破甲开关与 Tailscale 手机配对'],
+  tokens: ['Token 遥测', 'Rust Tokscale 全机跨 Agent 账单监控、上下文水位、缓存命中与四维交付品质账本'],
+  settings: ['引擎矩阵与控制', 'Canonical 4-Agent 实测证据矩阵、Codex TOML Diff 预览、常开自动击穿与 Tailscale 手机配对'],
 }
 
 const NAV_ITEMS = [

@@ -500,6 +500,22 @@ async function shutdownRunningProxy(port, ipcToken, force = false) {
   })
 }
 
+export function patchLsDefaultsJs(raw, port = 50100) {
+  let dt = String(raw || '')
+  // 核心防登录拦截铁律：LS_API_SERVER_URL 永远直连 Google 官方（不劫持登录/OAuth 链路），
+  // 仅将模型推理入口 LS_CLOUD_CODE_ENDPOINT 指向本地爱丽丝代理！
+  dt = dt.replace(
+    /(exports\.LS_API_SERVER_URL\s*=\s*['"])[^'"]+(['"])/,
+    '$1https://generativelanguage.googleapis.com$2',
+  )
+  dt = dt.replace(
+    /(exports\.LS_CLOUD_CODE_ENDPOINT\s*=\s*['"])[^'"]+(['"])/,
+    `$1http://127.0.0.1:${port}$2`,
+  )
+  dt = dt.replace(/https:\/\/daily-cloudcode-pa\.googleapis\.com/g, `http://127.0.0.1:${port}`)
+  return dt
+}
+
 export function patchAsar(apply, opts = {}) {
   const rootDir = opts.rootDir || ROOT
   const stateDir = opts.stateDir || STATE_DIR
@@ -552,10 +568,7 @@ export function patchAsar(apply, opts = {}) {
 
   const defaultsBuf = readEntry(srcAsar, '/dist/lsDefaults.js')
   if (defaultsBuf) {
-    let dt = defaultsBuf.toString('utf8')
-    dt = dt.replace(/https:\/\/daily-cloudcode-pa\.googleapis\.com/g, `http://127.0.0.1:${port}`)
-    dt = dt.replace(/https:\/\/generativelanguage\.googleapis\.com/g, `http://127.0.0.1:${port}`)
-    dt = dt.replace(/http:\/\/127\.0\.0\.1:\d+/g, `http://127.0.0.1:${port}`)
+    const dt = patchLsDefaultsJs(defaultsBuf.toString('utf8'), port)
     overrides.set('/dist/lsDefaults.js', Buffer.from(dt, 'utf8'))
   }
 

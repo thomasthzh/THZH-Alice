@@ -20,6 +20,7 @@ const CSS_FILES = [
 
 const JS_FILES = [
   'dom-patch.mjs',
+  'agent-icons.mjs',
   'store.mjs',
   'transport.mjs',
   'views/radar.mjs',

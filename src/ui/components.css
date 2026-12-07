@@ -313,11 +313,36 @@
 }
 .al-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .al-chip {
+  display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 9px; border-radius: var(--r-pill); border: 1px solid var(--border);
   background: var(--bg-surface); color: var(--ink-2); font: var(--fs-xs) var(--font-sans);
   font-weight: 500; cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
+.al-agent-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px; flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+.al-chip-ico { display: inline-flex; align-items: center; width: 14px; height: 14px; flex-shrink: 0; }
+
+/* 全机 Rust Tokscale 跨引擎 Token 监控面板 */
+.al-tok-clients { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.al-tok-client-card {
+  padding: 9px 10px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px;
+}
+.al-tok-table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
+.al-tok-table th {
+  text-align: left; font-weight: 600; color: var(--ink-3); padding: 6px 8px;
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.al-tok-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--ink-2);
+  font-family: var(--font-mono); white-space: nowrap;
+}
+.al-tok-table tr:last-child td { border-bottom: none; }
+.al-tok-num { text-align: right; }
 .al-chip:hover { border-color: var(--border-hi); color: var(--ink-1); }
 .al-chip.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--ink-1); font-weight: 600; }
 

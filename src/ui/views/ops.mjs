@@ -1,5 +1,16 @@
-/* THZH：上吧爱丽丝！v14 — 视图 02: PID 聚合 Agent 服务栈（固定输入框不丢 IME + 安全两步终止 + 可撤销忽略抽屉） */
+/* THZH：上吧爱丽丝！v14.2 — 视图 02: PID 聚合 Agent 服务栈（带引擎图标 + 固定输入框不丢 IME + 安全两步终止 + 可撤销忽略抽屉） */
 import { escHtml, patchKeyedList, setText } from '../dom-patch.mjs'
+import { getAgentIconHtml } from '../agent-icons.mjs'
+
+function mapOpsStackToIcon(g) {
+  if (g.self || g.stackId === 'alice') return 'alice'
+  if (g.stackId === 'astra' || g.stackId === 'codex') return 'codex'
+  if (g.stackId === 'antigravity') return 'antigravity'
+  if (g.stackId === 'minimax') return 'minimax'
+  if (g.stackId === 'dsh') return 'dsh'
+  if (g.stackId === 'local-llm') return 'local-llm'
+  return 'other'
+}
 
 export function createOpsView({ store, transport }) {
   const root = document.createElement('div')
@@ -79,14 +90,17 @@ export function createOpsView({ store, transport }) {
     row.className = 'al-ops-row'
     row.tabIndex = 0
     row.innerHTML = `
-      <div class="al-ops-info">
-        <div class="al-ops-top">
-          <strong class="al-o-title" style="font-size:13px;color:var(--ink-1)"></strong>
-          <span class="al-o-stack al-pill"></span>
-          <span class="al-o-lan al-pill is-warn" style="display:none">0.0.0.0 LAN</span>
+      <div style="display:flex;align-items:center;gap:10px;min-width:0">
+        <div class="al-o-ico"></div>
+        <div class="al-ops-info">
+          <div class="al-ops-top">
+            <strong class="al-o-title" style="font-size:13px;color:var(--ink-1)"></strong>
+            <span class="al-o-stack al-pill"></span>
+            <span class="al-o-lan al-pill is-warn" style="display:none">0.0.0.0 LAN</span>
+          </div>
+          <div class="al-ops-ports"></div>
+          <div class="al-ops-sub"></div>
         </div>
-        <div class="al-ops-ports"></div>
-        <div class="al-ops-sub"></div>
       </div>
       <div class="al-ops-act">
         <button type="button" class="al-btn al-btn-sm al-o-open">打开</button>
@@ -112,6 +126,12 @@ export function createOpsView({ store, transport }) {
     const isSel = store.state.ui.selectedPid === g.pid
     row.classList.toggle('is-selected', isSel)
     row.dataset.primaryUrl = g.primaryUrl || ''
+    const icoEl = row.querySelector('.al-o-ico')
+    const ik = mapOpsStackToIcon(g)
+    if (icoEl && icoEl.dataset.ik !== ik) {
+      icoEl.dataset.ik = ik
+      icoEl.innerHTML = getAgentIconHtml(ik, 26)
+    }
     setText(row.querySelector('.al-o-title'), g.title || g.name)
     const stackEl = row.querySelector('.al-o-stack')
     setText(stackEl, g.self ? '爱丽丝核心' : (g.stack || g.categoryLabel))

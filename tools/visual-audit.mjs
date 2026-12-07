@@ -149,6 +149,29 @@ async function main() {
   }
   writeFileSync(join(stateDir, 'alice-stats.json'), JSON.stringify(seedStats))
 
+  // 预置 Rust Tokscale 全机跨引擎缓存，保证 2x 截图秒级渲染丰富真实数据结构
+  const seedTokscale = {
+    ok: true,
+    source: 'tokscale-rust',
+    range: 'today',
+    updatedAt: now,
+    processingTimeMs: 42,
+    totals: { input: 1420000, output: 198000, cacheRead: 11850000, cacheWrite: 64000, messages: 1628, cost: 24.86 },
+    byClient: [
+      { agent: 'codex', label: 'Codex · Astra', input: 680000, output: 94000, cacheRead: 6920000, reasoning: 42000, messages: 812, cost: 12.40, models: 2 },
+      { agent: 'antigravity', label: 'Antigravity', input: 440000, output: 62000, cacheRead: 3420000, reasoning: 28000, messages: 520, cost: 8.64, models: 2 },
+      { agent: 'dsh', label: 'DeepSeek Harness', input: 180000, output: 26000, cacheRead: 980000, reasoning: 11000, messages: 196, cost: 2.38, models: 1 },
+      { agent: 'minimax', label: 'MiniMax · M4', input: 120000, output: 16000, cacheRead: 530000, reasoning: 8000, messages: 100, cost: 1.44, models: 1 },
+    ],
+    entries: [
+      { agent: 'codex', client: 'codex', clientLabel: 'Codex · Astra', model: 'gpt-6.2-astra', provider: 'openai', input: 680000, output: 94000, cacheRead: 6920000, cacheWrite: 0, reasoning: 42000, messages: 812, cost: 12.40, msPer1K: 11200 },
+      { agent: 'antigravity', client: 'antigravity-extension', clientLabel: 'Antigravity', model: 'gemini-4-neon-xhigh', provider: 'google', input: 440000, output: 62000, cacheRead: 3420000, cacheWrite: 0, reasoning: 28000, messages: 520, cost: 8.64, msPer1K: 9400 },
+      { agent: 'dsh', client: 'dsh', clientLabel: 'DeepSeek Harness', model: 'deepseek-reasoner', provider: 'deepseek', input: 180000, output: 26000, cacheRead: 980000, cacheWrite: 0, reasoning: 11000, messages: 196, cost: 2.38, msPer1K: 14100 },
+      { agent: 'minimax', client: 'mcode', clientLabel: 'MiniMax · M4', model: 'MiniMax-M4-Max', provider: 'minimax', input: 120000, output: 16000, cacheRead: 530000, cacheWrite: 64000, reasoning: 8000, messages: 100, cost: 1.44, msPer1K: 10300 },
+    ],
+  }
+  writeFileSync(join(stateDir, 'tokscale-cache-today.json'), JSON.stringify(seedTokscale))
+
   // Mock 上游用于验证“注入新请求后 lockedRequestId 不漂移”
   const mockUpstream = createServer((req, res) => {
     req.resume()
@@ -179,6 +202,7 @@ async function main() {
     dshSessionsDir: join(dir, 'dsh-sessions'),
     ipcToken: 'tok-visual-v14',
     disableSignals: true,
+    disableTokscale: true,
   })
   await new Promise((r) => proxy.once('listening', r))
   const pPort = proxy.address().port
@@ -217,7 +241,9 @@ async function main() {
     trackingAlive = false
     assert.equal(aliveCallsAfterReady, 0, `Expected 0 periodic /__alice/alive calls while SSE healthy, got ${aliveCallsAfterReady}`)
 
-    // 截图 1: 独立控制台 Dark - 01 Agent 雷达 (1360x820)
+    // 截图 1: 独立控制台 Dark - 01 Agent 雷达 (1360x820) + 校验每 Agent 专属图标
+    const radarIcons = await page.locator('.al-task-row .al-agent-ico').count()
+    assert.ok(radarIcons >= 4, `Expected >=4 per-agent SVG icons in Radar rows, got ${radarIcons}`)
     await page.screenshot({ path: join(SHOT_DIR, '01-console-dark-radar.png') })
 
     // 断言 B: 点击侧边栏切换页签后，Ctrl+K 独立命令面板仍能秒开、Esc 关闭，且侧边栏高亮同步！
@@ -284,12 +310,18 @@ async function main() {
     await page.waitForTimeout(500)
     const lockedAfter = await page.getAttribute('[data-locked-rid]', 'data-locked-rid')
     assert.equal(lockedAfter, 'req_seed_alpha_001', 'Locked telemetry requestId MUST remain pinned when new requests arrive!')
+    const tokClientCards = await page.locator('.al-tok-client-card').count()
+    assert.ok(tokClientCards >= 4, `Expected >=4 Rust Tokscale client cards in Telemetry, got ${tokClientCards}`)
     await page.screenshot({ path: join(SHOT_DIR, '03-console-dark-telemetry.png') })
 
-    // 截图 4: 引擎矩阵与控制 (Dark)
+    // 截图 4: 引擎矩阵与控制 (Dark) + 校验“无击穿选项（常开自动击穿）”与 4-Agent 专属图标
     await page.click('.al-sidebar [data-nav="settings"]')
     await page.waitForSelector('.al-agent-card', { timeout: 6000 })
     await page.waitForTimeout(300)
+    const matrixBypassToggles = await page.locator('[data-setting="extremeBypass"], [data-setting="refusalRetry"], [data-setting="crossCloudFallback"]').count()
+    assert.equal(matrixBypassToggles, 0, 'v14.2 Matrix UI must NOT expose breakthrough/bypass toggle switches!')
+    const matrixAgentIcons = await page.locator('.al-agent-card .al-agent-ico').count()
+    assert.ok(matrixAgentIcons >= 4, `Expected >=4 per-agent SVG icons in Matrix cards, got ${matrixAgentIcons}`)
     await page.screenshot({ path: join(SHOT_DIR, '04-console-dark-matrix.png') })
 
     // 断言 E: WCAG AA 对比度 + 零水平溢出（Dark + Light Archive Paper）

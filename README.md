@@ -2,15 +2,28 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v14.1.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v14.2.0</h1>
 
 <p align="center">
-  <strong>零第三方依赖 · 跨 Windows & macOS · 一键自动双注入 Antigravity & Codex · 零 499 四方言内核 · Shadow DOM 指挥舱</strong>
+  <strong>零第三方依赖 · 跨 Windows & macOS · 零拦截登录直通 · 全开自动击穿 · Rust Tokscale 全机监控 · 专属 Agent 图标</strong>
 </p>
 
 ---
 
-## 核心突破 (v14.1.0)
+## 核心突破 (v14.2.0)
+
+- **彻底根治登录 / OAuth 拦截（三层零阻断防线）**：
+  - 认证、OAuth、账户初始化路径（`/oauth`、`/auth/`、`/login`、`/token`、`loadCodeAssist`、`onboardUser`、`GetUserStatus`、`fetchAvailableModels` 等）自动识别为原样透明直通，跳过请求整形与本地缓存凭据覆盖，绝不干扰登录握手。
+  - 修复 `GET/HEAD` 空请求体被附加 `content-length: 0` 导致上游 400 的隐患；修复 `lsDefaults.js` 补丁，**永远保留 `LS_API_SERVER_URL` 指向官方端点**，仅接管对话推理路由 `LS_CLOUD_CODE_ENDPOINT`。
+  - 新增本地代理（如 `127.0.0.1:7897`）`ECONNREFUSED` / 超时时**自动回退直连（TUN 友好）**，彻底消除 Clash TUN 切换期间的 502 登录失败风暴。
+- **开着即全击穿（零破甲开关设计）**：
+  - 彻底移除前端控制台、后端设置接口与托盘菜单中的击穿/破甲开关与“关闭整形”预设；只要爱丽丝在线，全链路默认强制开启最高强度无感击穿、拒答自救与四轨跨云互救。
+- **Agent 雷达 / 服务栈 / 引擎矩阵专属图标系统**：
+  - 为 **Antigravity、Codex · Astra、MiniMax · M4、DeepSeek Harness、Kimi、Claude、Cursor、Local LLM** 配备高辨识度专属矢量彩色徽标，任务雷达筛选芯片、任务行、侧栏检验器与服务端口行一眼识别来源引擎。
+- **全机跨引擎 Token 监控（原生桥接本机 Rust `tokscale`）**：
+  - 自动发现并异步桥接本机 Rust 工具 `tokscale`（支持今日 / 近 7 天 / 本月 / 全部维度、60s 磁盘+内存双缓存 `<2ms` 秒开与后台无感重扫），在「Token 遥测」页统一展示跨 Codex / Antigravity / DSH / MiniMax / Kimi 等全机 Token 消耗、缓存读取、估算账单与每模型吞吐明细。
+
+## 核心基座 (v14.1.0 / v14.0.0)
 
 - **真正开箱即用的双引擎一键安装（Windows + macOS）**：
   - 解压后双击 **`一键安装-THZH爱丽丝.cmd`**（Windows）或 **`Install-THZH-Alice.command`**（macOS），全自动完成 **Antigravity IDE（规则锚点 + Micro-Bootstrap + macOS 自动重签）+ Codex / Astra 6.2（外科手术自动接管 `~/.codex/config.toml`、关闭 WS、卸除旧高熵指令）+ 冲突开机项归档 + 旧版守护代理平滑热升级 + 新版旗舰图标桌面与托盘快捷方式**，并支持一键无损全量回滚。
@@ -39,13 +52,13 @@
 前置要求：仅需 **Node.js 18+**（零 `npm install`，零第三方依赖）。
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v14.1.0-win.zip`
+1. 下载并解压 `THZH-Alice-v14.2.0-win.zip`
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
 3. 自动完成：规则锚点 + **Antigravity IDE 自动关闭/注入/重开** + **Codex `config.toml` 外科手术自动接入 `:50100`** + 冲突开机项归档 + 旧代理平滑热升级 + 桌面快捷方式与系统托盘常驻
 4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`（同时无损还原 Antigravity 与 Codex 配置）
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v14.1.0-macos.tar.gz`
+1. 解压 `THZH-Alice-v14.2.0-macos.tar.gz`
 2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 → 打开即可）
 3. 自动完成：规则锚点 + **Antigravity.app 自动退出/补丁/ad-hoc 重签/重开** + **Codex `config.toml` 自动接入 `:50100`** + `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`

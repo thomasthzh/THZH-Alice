@@ -95,6 +95,20 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  const refreshTokscale = async (rangeOverride = '', force = false) => {
+    const range = rangeOverride || store.state.ui.tokscaleRange || 'today'
+    store.state.tokscaleLoading = true
+    store.notify('tokscale')
+    const qs = new URLSearchParams({ range })
+    if (force) qs.set('refresh', '1')
+    const d = await fetchJson('/__alice/tokscale?' + qs.toString(), { cancelKey: 'tokscale' })
+    store.state.tokscaleLoading = false
+    if (d?.aborted) return d
+    store.state.tokscale = d
+    store.notify('tokscale')
+    return d
+  }
+
   const refreshAgents = async () => {
     const d = await fetchJson('/__alice/agents', { cancelKey: 'agents' })
     if (d?.aborted || !d?.ok) return d
@@ -115,7 +129,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const tab = store.state.ui.tab
     if (tab === 'tasks') await refreshTasks()
     else if (tab === 'ops') await refreshOps(force)
-    else if (tab === 'tokens') await refreshStats()
+    else if (tab === 'tokens') await Promise.all([refreshStats(), refreshTokscale('', force)])
     else if (tab === 'settings') await Promise.all([refreshAgents(), refreshLogs()])
   }
 
@@ -194,6 +208,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         }
         if (d.kind === 'usage' || d.kind === 'reset') {
           if (store.state.ui.tab === 'tokens' || store.state.stats) refreshStats()
+        } else if (d.kind === 'tokscale') {
+          if (store.state.ui.tab === 'tokens') refreshTokscale(d.range || '', false)
         } else if (d.kind === 'agents') {
           refreshAgents()
         }
@@ -288,6 +304,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     connectSse()
     await refreshAlive()
     await Promise.all([refreshTasks(), refreshStats(), refreshAgents()])
+    if (store.state.ui.tab === 'tokens') refreshTokscale('', false)
   }
 
   return {
@@ -297,6 +314,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshTasks,
     refreshOps,
     refreshStats,
+    refreshTokscale,
     refreshAgents,
     refreshLogs,
     refreshActiveTab,

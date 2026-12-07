@@ -21,6 +21,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     sseSeq: 0,
     alive: null,
     stats: null,
+    tokscale: null,
+    tokscaleLoading: false,
     tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
@@ -34,6 +36,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
       selectedTaskId: '',
       selectedPid: 0,
       lockedRequestId: '', // 严格按稳定 requestId 锁定遥测条目，绝不按数组下标漂移！
+      tokscaleRange: 'today',
       taskSearch: '',
       taskAgentFilter: 'all',
       taskShowArchived: false,
