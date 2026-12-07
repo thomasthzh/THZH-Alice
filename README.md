@@ -15,7 +15,7 @@
 - **真正开箱即用的双引擎一键安装（Windows + macOS）**：
   - 解压后双击 **`一键安装-THZH爱丽丝.cmd`**（Windows）或 **`Install-THZH-Alice.command`**（macOS），全自动完成 **Antigravity IDE（规则锚点 + Micro-Bootstrap + macOS 自动重签）+ Codex / Astra 6.2（外科手术自动接管 `~/.codex/config.toml`、关闭 WS、卸除旧高熵指令）+ 冲突开机项归档 + 旧版守护代理平滑热升级 + 新版旗舰图标桌面与托盘快捷方式**，并支持一键无损全量回滚。
   - 托盘伴侣内置 Semver 版本感知：检测到旧版守护代理空闲时自动平滑升级到当前目录最新版。
-  - 全新重绘的几何琉璃棱镜旗舰图标（`SVG / PNG / ICO / ICNS`，16px–512px 双背景高辨识度）。
+  - 全新重绘的 Q 版爱丽丝大头旗舰图标（`SVG / PNG / ICO / ICNS`，保留标志性鼓腮帮、黑发箍、三连青色光环与蓝领结，16px–512px 双背景清晰萌辨识）。
 
 - **L0–L4 协议稳态与深度破甲内核**：
   1. **零 499 SSE 保活通道**：进入三通道检测态的流式响应立即下发 `200` + `: alice-hold` / `: alice-keepalive` 注释保活，彻底根治长思考期（`gpt-6.2-astra ultra`）TTFB 超时断流；在 `businessCommitted` 前可原地无缝切换 Pass 2 / Pass 3。

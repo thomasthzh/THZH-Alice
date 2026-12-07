@@ -1,117 +1,209 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Ceramic Obsidian Squircle Base -->
-    <linearGradient id="baseBg" x1="16%" y1="0%" x2="84%" y2="100%">
-      <stop offset="0%" stop-color="#22273c"/>
-      <stop offset="44%" stop-color="#121522"/>
-      <stop offset="100%" stop-color="#080a11"/>
+    <!-- Soft Luminous Sky-Obsidian Premium Squircle Backdrop -->
+    <linearGradient id="bgGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#1f253a"/>
+      <stop offset="52%" stop-color="#151929"/>
+      <stop offset="100%" stop-color="#0d101b"/>
     </linearGradient>
-
-    <!-- Outer Bevel Glass Edge -->
-    <linearGradient id="rimStroke" x1="15%" y1="0%" x2="85%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38"/>
-      <stop offset="30%" stop-color="#c4b5fd" stop-opacity="0.24"/>
-      <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.07"/>
-    </linearGradient>
-
-    <!-- Soft Overhead Optical Diffusion -->
-    <radialGradient id="topAura" cx="50%" cy="14%" r="56%">
-      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.26"/>
-      <stop offset="48%" stop-color="#38bdf8" stop-opacity="0.09"/>
-      <stop offset="100%" stop-color="#080a11" stop-opacity="0"/>
+    <radialGradient id="auraBehind" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#bae6fd" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#a78bfa" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0d101b" stop-opacity="0"/>
     </radialGradient>
-
-    <!-- Subtle Bottom Ground Bounce -->
-    <radialGradient id="bottomAura" cx="50%" cy="88%" r="44%">
-      <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#080a11" stop-opacity="0"/>
-    </radialGradient>
-
-    <!-- Left Facet: Precision Ice-Silver Prism -->
-    <linearGradient id="wingLeft" x1="65%" y1="4%" x2="12%" y2="98%">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="28%" stop-color="#bae6fd"/>
-      <stop offset="70%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#2563eb"/>
+    <linearGradient id="rimGrad" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="35%" stop-color="#93c5fd" stop-opacity="0.26"/>
+      <stop offset="75%" stop-color="#c4b5fd" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
     </linearGradient>
 
-    <!-- Right Facet: Iridescent Violet-Indigo Prism -->
-    <linearGradient id="wingRight" x1="35%" y1="4%" x2="88%" y2="98%">
-      <stop offset="0%" stop-color="#f5f3ff"/>
-      <stop offset="30%" stop-color="#c4b5fd"/>
-      <stop offset="72%" stop-color="#8b5cf6"/>
-      <stop offset="100%" stop-color="#4f46e5"/>
+    <!-- Alice Signature Blue-Slate Silky Hair Gradient -->
+    <linearGradient id="hairMain" x1="42%" y1="8%" x2="58%" y2="95%">
+      <stop offset="0%" stop-color="#58607e"/>
+      <stop offset="36%" stop-color="#6b7496"/>
+      <stop offset="78%" stop-color="#5e6787"/>
+      <stop offset="100%" stop-color="#4b5370"/>
+    </linearGradient>
+    <linearGradient id="hairHighlight" x1="0%" y1="0%" x2="100%" y2="20%">
+      <stop offset="0%" stop-color="#cbd5f5" stop-opacity="0.0"/>
+      <stop offset="32%" stop-color="#e0e7ff" stop-opacity="0.48"/>
+      <stop offset="68%" stop-color="#e0e7ff" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#cbd5f5" stop-opacity="0.0"/>
     </linearGradient>
 
-    <!-- Seamless Fold Shadow clipped cleanly onto Left Wing -->
-    <linearGradient id="foldShade" x1="100%" y1="35%" x2="35%" y2="65%">
-      <stop offset="0%" stop-color="#0b1024" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="#0b1024" stop-opacity="0"/>
+    <!-- Soft Warm Porcelain Skin -->
+    <linearGradient id="skinGrad" x1="35%" y1="15%" x2="65%" y2="92%">
+      <stop offset="0%" stop-color="#fffdfb"/>
+      <stop offset="70%" stop-color="#f7f4f0"/>
+      <stop offset="100%" stop-color="#ece6df"/>
     </linearGradient>
 
-    <!-- Halo Metallic Cyan-Lavender Gradient -->
-    <linearGradient id="haloGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#e0f2fe"/>
-      <stop offset="100%" stop-color="#c4b5fd"/>
+    <!-- Iconic Cyan-Mint Alice Geometric Halo -->
+    <linearGradient id="haloCyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a5f3fc"/>
+      <stop offset="50%" stop-color="#5eead4"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
     </linearGradient>
 
-    <!-- Center 4-Point Star Core -->
-    <linearGradient id="coreStar" x1="50%" y1="0%" x2="50%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="55%" stop-color="#e0f2fe"/>
-      <stop offset="100%" stop-color="#7dd3fc"/>
+    <!-- Sailor Ribbon Blue -->
+    <linearGradient id="ribbonBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7db7f8"/>
+      <stop offset="100%" stop-color="#4c8be8"/>
     </linearGradient>
 
-    <filter id="emblemShadow" x="-18%" y="-18%" width="136%" height="136%">
-      <feDropShadow dx="0" dy="14" stdDeviation="11" flood-color="#02040a" flood-opacity="0.58"/>
+    <filter id="headShadow" x="-16%" y="-14%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="12" stdDeviation="11" flood-color="#04060d" flood-opacity="0.50"/>
     </filter>
-    <filter id="haloGlow" x="-30%" y="-60%" width="160%" height="220%">
-      <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#7dd3fc" flood-opacity="0.42"/>
+    <filter id="haloSoftGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#5eead4" flood-opacity="0.65"/>
     </filter>
 
     <clipPath id="squircleClip">
       <rect x="24" y="24" width="464" height="464" rx="108"/>
     </clipPath>
-    <clipPath id="leftWingClip">
-      <path d="M240 156 C244 148 250 144 256 144 L256 266 L205 394 C202 401 196 406 188 406 L142 406 C131 406 124 394 129 384 Z"/>
-    </clipPath>
   </defs>
 
-  <!-- Squircle Ceramic Base -->
+  <!-- Apple Squircle Base Container -->
   <g clip-path="url(#squircleClip)">
-    <rect x="24" y="24" width="464" height="464" fill="url(#baseBg)"/>
-    <rect x="24" y="24" width="464" height="464" fill="url(#topAura)"/>
-    <rect x="24" y="24" width="464" height="464" fill="url(#bottomAura)"/>
-    <!-- Subtle Inner Rim Sheen -->
-    <ellipse cx="256" cy="524" rx="284" ry="148" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="2"/>
+    <rect x="24" y="24" width="464" height="464" fill="url(#bgGrad)"/>
+    <rect x="24" y="24" width="464" height="464" fill="url(#auraBehind)"/>
+
+    <!-- Subtle Decorative Sparkles -->
+    <path d="M406 112 C408 124 414 130 426 132 C414 134 408 140 406 152 C404 140 398 134 386 132 C398 130 404 124 406 112 Z" fill="#e0f2fe" opacity="0.72"/>
+    <circle cx="428" cy="176" r="5" fill="#c4b5fd" opacity="0.65"/>
+    <circle cx="96" cy="240" r="4.5" fill="#7dd3fc" opacity="0.5"/>
+
+    <!-- ALICE SIGNATURE PIXEL-BOX HALO (Top-Left, Faithful to alice.gif) -->
+    <g filter="url(#haloSoftGlow)" fill="none" stroke="url(#haloCyan)" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="92" y="84" width="70" height="66" rx="8" stroke-width="8.5" transform="rotate(-6 127 117)"/>
+      <rect x="148" y="96" width="58" height="54" rx="7" stroke-width="7.5" transform="rotate(-4 177 123)"/>
+      <rect x="128" y="138" width="42" height="38" rx="6" stroke-width="7" transform="rotate(-5 149 157)"/>
+    </g>
+
+    <!-- Q-VERSION CHIBI ALICE BIG HEAD -->
+    <g filter="url(#headShadow)" stroke="#1a1c24" stroke-linecap="round" stroke-linejoin="round">
+
+      <!-- 1. Seamless Flowing Long Back Hair Silhouette -->
+      <path d="M126 238
+               C114 310 96 402 74 494
+               L414 494
+               C418 452 410 386 396 332
+               C418 282 414 212 378 170
+               C338 124 252 114 190 148
+               C150 170 132 204 126 238 Z"
+            fill="url(#hairMain)" stroke-width="11"/>
+
+      <!-- Cute Right Side Hair Accent -->
+      <path d="M366 176 C394 174 410 198 400 232 C394 252 384 260 378 262"
+            fill="url(#hairMain)" stroke-width="10"/>
+
+      <!-- 2. Clean Rounded Sailor Collar & Blue Ribbon Bow -->
+      <path d="M158 494
+               C164 446 184 418 224 416
+               L334 416
+               C366 418 384 446 390 494 Z"
+            fill="#f8fafc" stroke-width="10"/>
+      <!-- Clean Left Jacket Shoulder Curve -->
+      <path d="M144 494 C150 452 164 426 188 422 L210 422 L196 494 Z"
+            fill="#464d68" stroke-width="9.5"/>
+      <!-- Signature Sky-Blue Sailor Ribbon Bow -->
+      <path d="M214 422 L274 446 L232 478 C216 468 206 446 214 422 Z" fill="url(#ribbonBlue)" stroke-width="8.5"/>
+      <path d="M338 422 L286 446 L326 478 C342 468 350 446 338 422 Z" fill="url(#ribbonBlue)" stroke-width="8.5"/>
+      <circle cx="280" cy="446" r="14" fill="#60a5fa" stroke-width="8"/>
+
+      <!-- 3. Iconic Plump Chibi Cheek Face + Cute Left Ear -->
+      <path d="M174 300
+               C142 292 132 324 148 352
+               C158 368 176 372 190 364 Z"
+            fill="url(#skinGrad)" stroke-width="10"/>
+      <path d="M180 238
+               C184 196 226 178 282 180
+               C340 182 378 214 384 268
+               C387 294 385 310 398 324
+               C414 342 414 374 392 392
+               C366 414 306 422 246 418
+               C198 414 176 386 176 344
+               C176 306 176 266 180 238 Z"
+            fill="url(#skinGrad)" stroke-width="10.5"/>
+
+      <!-- Soft Rosy Chibi Blush Dots -->
+      <ellipse cx="222" cy="364" rx="20" ry="11" fill="#fda4af" opacity="0.46" stroke="none"/>
+      <ellipse cx="366" cy="364" rx="22" ry="11" fill="#fda4af" opacity="0.50" stroke="none"/>
+
+      <!-- 4. Expressive Chibi Eyes + Tiny Brows + Full Happy Pink Triangle Mouth -->
+      <path d="M234 274 Q246 266 258 272" fill="none" stroke-width="6.5"/>
+      <path d="M344 272 Q354 268 362 274" fill="none" stroke-width="6.5"/>
+
+      <!-- Left Eye -->
+      <ellipse cx="244" cy="322" rx="11.5" ry="22" fill="#181a20" stroke="none"/>
+      <path d="M244 316 L262 312" stroke="#181a20" stroke-width="7.5"/>
+      <circle cx="241" cy="313" r="4.5" fill="#ffffff" stroke="none"/>
+
+      <!-- Right Eye -->
+      <ellipse cx="350" cy="322" rx="11.5" ry="22" fill="#181a20" stroke="none"/>
+      <path d="M350 316 L368 312" stroke="#181a20" stroke-width="7.5"/>
+      <circle cx="347" cy="313" r="4.5" fill="#ffffff" stroke="none"/>
+
+      <!-- Joyful Open Pink-Coral Triangle Mouth (Clear & Unobstructed!) -->
+      <path d="M270 350
+               Q288 346 306 351
+               C304 374 295 388 288 388
+               C280 388 270 372 270 350 Z"
+            fill="#f48b82" stroke-width="7.5"/>
+      <path d="M278 368 Q288 362 298 368 C295 379 291 383 288 383 C284 383 280 378 278 368 Z"
+            fill="#fda4af" stroke="none"/>
+
+      <!-- 5. Seamless Crown & Sweeping Center-Parted Bangs (No Harsh Line Across Left Hair!) -->
+      <!-- Fill layer seamless over back hair -->
+      <path d="M126 244
+               C134 176 196 130 278 134
+               C352 138 396 184 398 258
+               C392 278 382 292 378 296
+               C370 258 358 226 338 214
+               C334 266 338 338 350 392
+               C352 402 342 414 330 400
+               C314 378 302 318 302 248
+               C302 234 302 222 302 214
+               C268 242 238 268 214 276
+               C214 328 216 378 222 414
+               C224 426 210 434 198 420
+               C184 400 176 344 178 272
+               L126 266 Z"
+            fill="url(#hairMain)" stroke="none"/>
+
+      <!-- Crisp Outline ONLY on Bangs & Top Crown (Blending Seamlessly into Left Long Hair) -->
+      <path d="M126 244
+               C134 176 196 130 278 134
+               C352 138 396 184 398 258
+               C392 278 382 292 378 296
+               C370 258 358 226 338 214
+               C334 266 338 338 350 392
+               C352 402 342 414 330 400
+               C314 378 302 318 302 248
+               C302 234 302 222 302 214
+               C268 242 238 268 214 276
+               C214 328 216 378 222 414
+               C224 426 210 434 198 420
+               C184 400 176 344 178 272"
+            fill="none" stroke-width="10.5"/>
+
+      <!-- Silky Soft Hair Shine Arc across Top Crown -->
+      <path d="M174 206 C214 166 306 164 358 206 C322 192 230 192 174 206 Z"
+            fill="url(#hairHighlight)" stroke="none"/>
+
+      <!-- Iconic Sleek Black Headband -->
+      <path d="M148 228
+               C162 162 222 128 292 132
+               C330 134 360 150 376 170
+               C352 158 320 150 284 152
+               C224 156 178 186 160 238
+               C155 244 146 238 148 228 Z"
+            fill="#232630" stroke-width="9"/>
+      <path d="M196 164 Q256 138 322 146" fill="none" stroke="#64748b" stroke-opacity="0.55" stroke-width="4.5"/>
+    </g>
   </g>
-  <rect x="25.25" y="25.25" width="461.5" height="461.5" rx="106.75" fill="none" stroke="url(#rimStroke)" stroke-width="2.5"/>
 
-  <!-- Signature Alice Geometric Cyber Halo -->
-  <g filter="url(#haloGlow)">
-    <rect x="184" y="88" width="144" height="24" rx="12" fill="none" stroke="url(#haloGrad)" stroke-width="7.5"/>
-    <rect x="218" y="96.5" width="76" height="7" rx="3.5" fill="#f0f9ff"/>
-    <rect x="150" y="95.5" width="18" height="9" rx="4.5" fill="#38bdf8"/>
-    <rect x="344" y="95.5" width="18" height="9" rx="4.5" fill="#c4b5fd"/>
-  </g>
-
-  <!-- Main Prismatic Emblem: Clean Symmetrical Dual-Facet "A" + Railgun Star Core -->
-  <g filter="url(#emblemShadow)">
-    <!-- Left Blade -->
-    <path d="M240 156 C244 148 250 144 256 144 L256 266 L205 394 C202 401 196 406 188 406 L142 406 C131 406 124 394 129 384 Z" fill="url(#wingLeft)"/>
-
-    <!-- Clean Fold Occlusion Cast by Right Blade onto Left Blade -->
-    <rect x="220" y="144" width="38" height="145" fill="url(#foldShade)" clip-path="url(#leftWingClip)"/>
-
-    <!-- Right Blade (Crisp Seamless Mirror Join at x=256) -->
-    <path d="M256 144 C262 144 268 148 272 156 L383 384 C388 394 381 406 370 406 L324 406 C316 406 310 401 307 394 L256 266 Z" fill="url(#wingRight)"/>
-
-    <!-- Crisp Center Apex Ridge Line (1.5px Razor Specular) -->
-    <line x1="256" y1="146" x2="256" y2="262" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.5" stroke-linecap="round"/>
-
-    <!-- Center Floating 4-Point Railgun Star Core (Perfect Negative Space Balance) -->
-    <path d="M256 280 C260 309 272 321 301 325 C272 329 260 341 256 370 C252 341 240 329 211 325 C240 321 252 309 256 280 Z" fill="url(#coreStar)"/>
-  </g>
+  <!-- Crisp Outer Squircle Rim Bevel -->
+  <rect x="25.25" y="25.25" width="461.5" height="461.5" rx="106.75" fill="none" stroke="url(#rimGrad)" stroke-width="2.5"/>
 </svg>
