@@ -49,7 +49,12 @@
 
 ## 开箱即用安装
 
-前置要求：仅需 **Node.js 18+**（零 `npm install`，零第三方依赖）。
+### 方式一：原生独立桌面软件（推荐 · 零 Node.js 依赖 · Tauri 2 + Rust）
+1. 从 Release 下载 **`THZH-Alice-v14.2.0-x64-setup.exe`**（仅 34.6 MB，内置零依赖核心引擎、Q 版爱丽丝图标、原生系统托盘、单实例锁与开机静默自启，无需安装 Node.js）。
+2. 双击完成向导安装，自动创建桌面与开始菜单快捷方式；点击窗口关闭自动缩入托盘守护 `:50100`，右键托盘即可一键注入 Antigravity & Codex、热重载内核或开启开机自启。
+3. 自行编译跨平台原生桌面端（Win NSIS / macOS DMG）：`npm run build:desktop`
+
+### 方式二：轻量脚本版（仅需 Node.js 18+，零第三方依赖）
 
 ### Windows 一键安装
 1. 下载并解压 `THZH-Alice-v14.2.0-win.zip`

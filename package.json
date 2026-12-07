@@ -18,6 +18,7 @@
     "doctor:fix": "node src/doctor.mjs --fix",
     "build:icons": "node tools/build-icons.mjs",
     "build:release": "node tools/build-release.mjs",
+    "build:desktop": "node tools/build-desktop.mjs",
     "visual": "node tools/visual-audit.mjs",
     "verify:all": "node tools/verify-all.mjs",
     "test": "node --test --test-concurrency=1 \"tests/*.test.mjs\""

@@ -15,8 +15,8 @@ import { parseCodexConfigSummary, patchCodexConfigSurgical, previewCodexConfigPa
 import { readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const ROOT = join(HERE, '..')
-const STATE_DIR = join(ROOT, 'state')
+const ROOT = process.env.ALICE_ROOT ? resolve(process.env.ALICE_ROOT) : join(HERE, '..')
+const STATE_DIR = process.env.ALICE_DATA_DIR ? join(resolve(process.env.ALICE_DATA_DIR), 'state') : join(ROOT, 'state')
 const MANIFEST_PATH = join(STATE_DIR, 'install-manifest.json')
 const HOME = homedir()
 
@@ -676,7 +676,8 @@ async function runRollback(apply) {
   }
 }
 
-const isCli = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
+const isBundledBun = String(import.meta.url || '').includes('~BUN') || String(import.meta.url || '').includes('$bunfs')
+const isCli = !isBundledBun && process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
 if (isCli) {
   const APPLY = process.argv.includes('--apply')
   const ROLLBACK = process.argv.includes('--rollback')

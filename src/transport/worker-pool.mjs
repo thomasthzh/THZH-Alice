@@ -3,11 +3,20 @@
  * 仅对 >512KB 请求体触发异步零拷贝转移，小包保持主线程 <1ms 零开销直通。
  */
 import { Worker } from 'node:worker_threads'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { shapeAstraBody } from '../astra-engine.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const WORKER_SCRIPT = join(HERE, 'body-worker.mjs')
+function resolveWorkerScript() {
+  if (process.env.ALICE_ROOT) {
+    const ext = join(resolve(process.env.ALICE_ROOT), 'src', 'transport', 'body-worker.mjs')
+    if (existsSync(ext)) return ext
+  }
+  const local = join(HERE, 'body-worker.mjs')
+  return existsSync(local) ? local : ''
+}
 
 export const WORKER_OFFLOAD_THRESHOLD_BYTES = 512 * 1024
 
@@ -19,7 +28,9 @@ export function createBodyWorkerPool({ maxWorkers = 2, taskTimeoutMs = 15000 } =
   let closed = false
 
   const spawnWorker = () => {
-    const w = new Worker(WORKER_SCRIPT)
+    const scriptPath = resolveWorkerScript()
+    if (!scriptPath) throw new Error('worker-script-unavailable')
+    const w = new Worker(scriptPath)
     w.unref()
     w.on('message', (msg) => {
       const slot = pending.get(msg.id)
@@ -65,6 +76,13 @@ export function createBodyWorkerPool({ maxWorkers = 2, taskTimeoutMs = 15000 } =
 
   return {
     async shapeAstraLarge(rawBuffer, cfg, frame, opts = {}) {
+      if (!resolveWorkerScript()) {
+        const shaped = shapeAstraBody(rawBuffer, cfg, frame, {
+          escalate: Boolean(opts.escalate),
+          isResponses: Boolean(opts.isResponses),
+        })
+        return { buffer: shaped.buffer, logs: shaped.logs || [] }
+      }
       const ab = rawBuffer.buffer.slice(rawBuffer.byteOffset, rawBuffer.byteOffset + rawBuffer.byteLength)
       const res = await runTask(
         {

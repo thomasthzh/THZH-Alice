@@ -18,7 +18,7 @@ const DIST = join(ROOT, 'dist')
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 const VER = PKG.version || '11.0.0'
 
-const EXCLUDE_DIRS = new Set(['state', 'logs', 'dist', '.git', 'node_modules', '.DS_Store'])
+const EXCLUDE_DIRS = new Set(['state', 'logs', 'dist', '.git', 'node_modules', '.DS_Store', 'target', 'binaries', 'gen'])
 const EXCLUDE_FILES = new Set(['alice-ipc.token', '.env'])
 
 function collectCleanFiles(dir, base = dir, out = []) {
@@ -158,11 +158,16 @@ macEntries.push({
 })
 buildTarGz(macEntries, macTarGz)
 
-// 4. 生成 SHA256 校验清单
-const sums = [
+// 4. 生成 SHA256 校验清单（若已构建原生桌面端安装包一并纳入）
+const sumLines = [
   `${sha256(winZip)}  ${`THZH-Alice-v${VER}-win.zip`}`,
   `${sha256(macTarGz)}  ${`THZH-Alice-v${VER}-macos.tar.gz`}`,
-].join('\n') + '\n'
+]
+const winSetup = join(DIST, `THZH-Alice-v${VER}-x64-setup.exe`)
+if (existsSync(winSetup)) {
+  sumLines.push(`${sha256(winSetup)}  THZH-Alice-v${VER}-x64-setup.exe`)
+}
+const sums = sumLines.join('\n') + '\n'
 writeFileSync(join(DIST, 'SHA256SUMS.txt'), sums, 'utf8')
 
 console.log(`[OK] Windows 安装包: ${winZip} (${(statSync(winZip).size / 1024).toFixed(1)} KB)`)

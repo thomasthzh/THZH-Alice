@@ -7,11 +7,18 @@
  *  2. IDE 叠加层 Shadow DOM + Constructable Stylesheets 热挂载脚本：/__alice/client.js
  */
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+function getUiDir() {
+  if (process.env.ALICE_ROOT) {
+    const candidate = join(resolve(process.env.ALICE_ROOT), 'src', 'ui')
+    if (existsSync(join(candidate, 'app.mjs'))) return candidate
+  }
+  return MODULE_DIR
+}
 
 const CSS_FILES = [
   'tokens.css',
@@ -40,7 +47,8 @@ function stripModuleSyntax(code) {
 let cachedBundle = null
 
 export function getUiBundleAssets() {
-  const allFiles = [...CSS_FILES, ...JS_FILES].map((f) => join(HERE, f))
+  const uiDir = getUiDir()
+  const allFiles = [...CSS_FILES, ...JS_FILES].map((f) => join(uiDir, f))
   let mtimeSig = ''
   for (const fp of allFiles) {
     try { mtimeSig += statSync(fp).mtimeMs + '|' } catch {}
@@ -49,8 +57,8 @@ export function getUiBundleAssets() {
     return cachedBundle
   }
 
-  const css = CSS_FILES.map((f) => readFileSync(join(HERE, f), 'utf8')).join('\n\n')
-  const jsBody = JS_FILES.map((f) => `/* --- src/ui/${f} --- */\n${stripModuleSyntax(readFileSync(join(HERE, f), 'utf8'))}`).join('\n\n')
+  const css = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
+  const jsBody = JS_FILES.map((f) => `/* --- src/ui/${f} --- */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n\n')
 
   const js = `/* THZH-Alice v14 Modular UI Runtime (zero-dep) */
 (function(global){

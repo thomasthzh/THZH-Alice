@@ -1,0 +1,72 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "THZH Alice",
+  "version": "14.2.0",
+  "identifier": "com.thzh.alice",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "THZH：上吧爱丽丝！",
+        "width": 1360,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 680,
+        "center": true,
+        "resizable": true,
+        "visible": true,
+        "backgroundColor": "#0e1015"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/alice-core"
+    ],
+    "resources": {
+      "../../assets/alice-frame.txt": "resources/assets/alice-frame.txt",
+      "../../assets/astra-frame.txt": "resources/assets/astra-frame.txt",
+      "../../assets/alice.gif": "resources/assets/alice.gif",
+      "../../assets/icon.svg": "resources/assets/icon.svg",
+      "../../assets/icon-256.png": "resources/assets/icon-256.png",
+      "../../config.json": "resources/config.json",
+      "../../src/transport/body-worker.mjs": "resources/src/transport/body-worker.mjs",
+      "../../src/ui/tokens.css": "resources/src/ui/tokens.css",
+      "../../src/ui/components.css": "resources/src/ui/components.css",
+      "../../src/ui/dom-patch.mjs": "resources/src/ui/dom-patch.mjs",
+      "../../src/ui/agent-icons.mjs": "resources/src/ui/agent-icons.mjs",
+      "../../src/ui/store.mjs": "resources/src/ui/store.mjs",
+      "../../src/ui/transport.mjs": "resources/src/ui/transport.mjs",
+      "../../src/ui/app.mjs": "resources/src/ui/app.mjs",
+      "../../src/ui/views/radar.mjs": "resources/src/ui/views/radar.mjs",
+      "../../src/ui/views/ops.mjs": "resources/src/ui/views/ops.mjs",
+      "../../src/ui/views/telemetry.mjs": "resources/src/ui/views/telemetry.mjs",
+      "../../src/ui/views/matrix.mjs": "resources/src/ui/views/matrix.mjs",
+      "../../src/ui/views/palette.mjs": "resources/src/ui/views/palette.mjs"
+    },
+    "windows": {
+      "nsis": {
+        "displayLanguageSelector": false,
+        "languages": ["SimpChinese", "English"],
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

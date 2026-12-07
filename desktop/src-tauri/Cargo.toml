@@ -1,0 +1,29 @@
+[package]
+name = "thzh-alice-desktop"
+version = "14.2.0"
+description = "THZH：上吧爱丽丝！原生桌面端 — 跨引擎 AI 指挥舱 · 常开击穿核心 · Rust Tokscale 监控"
+authors = ["THZH"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "thzh_alice_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

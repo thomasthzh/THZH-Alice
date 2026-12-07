@@ -4,6 +4,13 @@ logs/
 dist/
 node_modules/
 
+# Tauri 2 桌面端编译产物与大体积 sidecar 二进制（由 build:desktop 实时构建）
+desktop/src-tauri/target/
+desktop/src-tauri/binaries/*.exe
+desktop/src-tauri/binaries/alice-core-*
+desktop/src-tauri/gen/
+desktop/node_modules/
+
 # 系统与编辑器缓存
 .DS_Store
 Thumbs.db

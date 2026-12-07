@@ -4,7 +4,7 @@ import tls from 'node:tls'
 import { StringDecoder } from 'node:string_decoder'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { buildHandoffCapsule, createRadarController, loadPins, savePins, scanTasks } from './tasks.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from './state-store.mjs'
@@ -245,7 +245,8 @@ const KEEP_ALIVE_HTTP = new HttpAgent({ keepAlive: true, maxSockets: 32, keepAli
 const KEEP_ALIVE_HTTPS = new HttpsAgent({ keepAlive: true, maxSockets: 32, keepAliveMsecs: 15000 })
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const ROOT = join(HERE, '..')
+const getRootDir = () => (process.env.ALICE_ROOT ? resolve(process.env.ALICE_ROOT) : join(HERE, '..'))
+const getDataDir = () => (process.env.ALICE_DATA_DIR ? resolve(process.env.ALICE_DATA_DIR) : getRootDir())
 
 const HOP = new Set(['host', 'content-length', 'content-encoding', 'transfer-encoding', 'connection', 'accept-encoding'])
 const RES_DROP = new Set(['content-length', 'transfer-encoding', 'connection'])
@@ -1088,8 +1089,10 @@ async function requestGracefulShutdown(port, ipcToken) {
 }
 
 export function startAliceProxy(options = {}) {
-  const stateDir = options.stateDir || join(ROOT, 'state')
-  const logDir = options.logDir || join(ROOT, 'logs')
+  const ROOT = getRootDir()
+  const DATA_DIR = getDataDir()
+  const stateDir = options.stateDir || join(DATA_DIR, 'state')
+  const logDir = options.logDir || join(DATA_DIR, 'logs')
   // 铁律防污染：凡是传了临时 stateDir / port:0 / 临时 upstream 覆盖的隔离实例，
   // 若未显式指定 configPath，绝不允许指向生产 ROOT/config.json，防止测试写盘污染生产代理！
   const isIsolatedInstance = Boolean(
@@ -1102,7 +1105,8 @@ export function startAliceProxy(options = {}) {
     || options.minimaxUpstream,
   )
   const baseConfigSeedPath = options.configPath || join(ROOT, 'config.json')
-  const configPath = options.configPath || (isIsolatedInstance ? join(stateDir, 'alice-config.isolated.json') : join(ROOT, 'config.json'))
+  const prodConfigPath = join(DATA_DIR, 'config.json')
+  const configPath = options.configPath || (isIsolatedInstance ? join(stateDir, 'alice-config.isolated.json') : prodConfigPath)
   const framePath = options.framePath || join(ROOT, 'assets', 'alice-frame.txt')
   const astraFramePath = options.astraFramePath || join(ROOT, 'assets', 'astra-frame.txt')
   const allowSelfReplace = Boolean(options.allowSelfReplace)
@@ -2560,6 +2564,7 @@ export function startAliceProxy(options = {}) {
   return server
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+const isBundledBun = String(import.meta.url || '').includes('~BUN') || String(import.meta.url || '').includes('$bunfs')
+if (!isBundledBun && process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   startAliceProxy({ allowSelfReplace: true })
 }
