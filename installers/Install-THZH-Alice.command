@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# THZH：上吧爱丽丝！ v13.0.0 — macOS 一键开箱安装器（支持 Apple Silicon & Intel）
+# THZH：上吧爱丽丝！ — macOS 一键开箱全自动安装器（支持 Apple Silicon & Intel）
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ALICE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.volta/bin:$HOME/.nvm/current/bin:$PATH"
-
-echo ""
-echo "============================================================"
-echo "  THZH：上吧爱丽丝！ v13.0.0 — macOS 开箱即用安装器"
-echo "  安装目录: $ALICE_ROOT"
-echo "============================================================"
-echo ""
 
 NODE_BIN="$(command -v node || true)"
 if [[ -z "$NODE_BIN" ]]; then
@@ -29,22 +22,37 @@ if (( NODE_MAJOR < 18 )); then
   exit 1
 fi
 
+ALICE_VER="$("$NODE_BIN" -p "JSON.parse(require('fs').readFileSync('$ALICE_ROOT/package.json','utf8')).version")"
 PORT="$("$NODE_BIN" -e "try{const c=JSON.parse(require('fs').readFileSync('$ALICE_ROOT/config.json','utf8'));console.log(c.port||50100)}catch{console.log(50100)}")"
 
-echo "[1/4] 检查 Antigravity.app 运行状态..."
+echo ""
+echo "============================================================"
+echo "  THZH：上吧爱丽丝！ v${ALICE_VER} — macOS 开箱即用一键安装"
+echo "  自动接管: Antigravity.app + Codex (Astra 6.2) + 独立应用"
+echo "  安装目录: $ALICE_ROOT"
+echo "============================================================"
+echo ""
+
+REOPEN_AG=0
+echo "[1/5] 检测 Antigravity.app 运行状态..."
 if pgrep -x "Antigravity" >/dev/null 2>&1; then
-  echo "[TIP] 检测到 Antigravity.app 正在运行。"
-  echo "      建议先按 Cmd+Q 完全退出 Antigravity，再按回车继续完成补丁注入。"
-  read -r -p "按回车继续..."
+  read -r -p "检测到 Antigravity.app 正在运行，是否自动退出完成完整注入并在安装后重开? (Y/n): " CLOSE_AG
+  if [[ ! "${CLOSE_AG:-Y}" =~ ^[Nn]$ ]]; then
+    echo "[INFO] 正在优雅退出 Antigravity.app..."
+    osascript -e 'tell application "Antigravity" to quit' >/dev/null 2>&1 || true
+    sleep 2
+    pkill -x "Antigravity" >/dev/null 2>&1 || true
+    REOPEN_AG=1
+  fi
 fi
 
 echo ""
-echo "[2/4] 写入无损规则锚点与 Micro-Bootstrap 补丁（自动处理 macOS 签名）..."
+echo "[2/5] 全自动双引擎注入（规则锚点 + Antigravity ASAR/签名 + Codex TOML）..."
 cd "$ALICE_ROOT"
-"$NODE_BIN" "src/install.mjs" --apply || echo "[WARN] app.asar 注入未完成（可能未安装 Antigravity 或需退出应用），独立 App 与后台服务仍可正常使用。"
+"$NODE_BIN" "src/install.mjs" --apply || echo "[WARN] 部分注入返回警告，将继续安装独立应用与后台守护服务。"
 
 echo ""
-echo "[3/4] 注册 LaunchAgent 后台守护服务与 ~/Applications/THZH Alice.app..."
+echo "[3/5] 注册 LaunchAgent 后台守护服务并构建 ~/Applications/THZH Alice.app..."
 mkdir -p "$HOME/Library/LaunchAgents" "$ALICE_ROOT/logs"
 PLIST_PATH="$HOME/Library/LaunchAgents/com.thzh.alice.proxy.plist"
 cat > "$PLIST_PATH" <<EOF
@@ -58,6 +66,7 @@ cat > "$PLIST_PATH" <<EOF
   <array>
     <string>${NODE_BIN}</string>
     <string>${ALICE_ROOT}/src/proxy.mjs</string>
+    <string>--replace</string>
   </array>
   <key>WorkingDirectory</key>
   <string>${ALICE_ROOT}</string>
@@ -76,7 +85,6 @@ EOF
 launchctl bootout "gui/$(id -u)" "$PLIST_PATH" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" >/dev/null 2>&1 || launchctl load -w "$PLIST_PATH" >/dev/null 2>&1 || true
 
-# 构建原生态轻量 App Bundle（自带 assets/icon.icns 品牌图标，可直接拖进 Dock / 启动台）
 APP_DIR="$HOME/Applications/THZH Alice.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 if [[ -f "$ALICE_ROOT/assets/icon.icns" ]]; then
@@ -94,9 +102,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key>
   <string>com.thzh.alice.launcher</string>
   <key>CFBundleVersion</key>
-  <string>13.0.0</string>
+  <string>${ALICE_VER}</string>
   <key>CFBundleShortVersionString</key>
-  <string>13.0.0</string>
+  <string>${ALICE_VER}</string>
   <key>CFBundleExecutable</key>
   <string>THZH-Alice</string>
   <key>CFBundleIconFile</key>
@@ -119,19 +127,25 @@ fi
 open "http://127.0.0.1:${PORT}/"
 EOF
 chmod +x "$APP_DIR/Contents/MacOS/THZH-Alice"
-echo "[OK] 已生成应用图标入口: $APP_DIR"
+echo "[OK] 已生成应用入口（含新版旗舰图标）: $APP_DIR"
 
 echo ""
-echo "[4/4] 运行健康自检 (Doctor)..."
-sleep 1
+echo "[4/5] 等待守护内核就绪并执行 10 项体检 (Doctor)..."
+sleep 2
 "$NODE_BIN" "src/doctor.mjs" || true
+
+if (( REOPEN_AG == 1 )); then
+  echo ""
+  echo "[5/5] 正在为您重新打开 Antigravity.app..."
+  open -a "Antigravity" >/dev/null 2>&1 || true
+fi
 
 echo ""
 echo "============================================================"
-echo "  安装完成！"
+echo "  THZH：上吧爱丽丝！ v${ALICE_VER} 已开箱就绪！"
 echo "  - 独立 Web 控制台: http://127.0.0.1:${PORT}/"
 echo "  - 独立应用入口:    ~/Applications/THZH Alice.app"
-echo "  - 后台守护服务:    LaunchAgent (com.thzh.alice.proxy)"
+echo "  - Codex / Astra:   已自动接入统一网关 :${PORT}"
 echo "  - IDE 内快捷键:    Option+J (⌥J) 呼出爱丽丝指挥舱"
 echo "============================================================"
 open "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 || true

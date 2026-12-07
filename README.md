@@ -2,15 +2,20 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v14.0.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v14.1.0</h1>
 
 <p align="center">
-  <strong>零第三方依赖 · 跨 Windows & macOS · 零 499 四方言内核 · 四引擎增量雷达 · Shadow DOM 零 !important 指挥舱</strong>
+  <strong>零第三方依赖 · 跨 Windows & macOS · 一键自动双注入 Antigravity & Codex · 零 499 四方言内核 · Shadow DOM 指挥舱</strong>
 </p>
 
 ---
 
-## 核心突破 (v14.0.0)
+## 核心突破 (v14.1.0)
+
+- **真正开箱即用的双引擎一键安装（Windows + macOS）**：
+  - 解压后双击 **`一键安装-THZH爱丽丝.cmd`**（Windows）或 **`Install-THZH-Alice.command`**（macOS），全自动完成 **Antigravity IDE（规则锚点 + Micro-Bootstrap + macOS 自动重签）+ Codex / Astra 6.2（外科手术自动接管 `~/.codex/config.toml`、关闭 WS、卸除旧高熵指令）+ 冲突开机项归档 + 旧版守护代理平滑热升级 + 新版旗舰图标桌面与托盘快捷方式**，并支持一键无损全量回滚。
+  - 托盘伴侣内置 Semver 版本感知：检测到旧版守护代理空闲时自动平滑升级到当前目录最新版。
+  - 全新重绘的几何琉璃棱镜旗舰图标（`SVG / PNG / ICO / ICNS`，16px–512px 双背景高辨识度）。
 
 - **L0–L4 协议稳态与深度破甲内核**：
   1. **零 499 SSE 保活通道**：进入三通道检测态的流式响应立即下发 `200` + `: alice-hold` / `: alice-keepalive` 注释保活，彻底根治长思考期（`gpt-6.2-astra ultra`）TTFB 超时断流；在 `businessCommitted` 前可原地无缝切换 Pass 2 / Pass 3。
@@ -34,15 +39,15 @@
 前置要求：仅需 **Node.js 18+**（零 `npm install`，零第三方依赖）。
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v14.0.0-win.zip`
+1. 下载并解压 `THZH-Alice-v14.1.0-win.zip`
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
-3. 自动完成：规则锚点写入 + 冲突开机自启项安全归档 + Antigravity 3.5KB 单向微引导注入 + 桌面快捷方式 + 原生系统托盘自启
-4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`
+3. 自动完成：规则锚点 + **Antigravity IDE 自动关闭/注入/重开** + **Codex `config.toml` 外科手术自动接入 `:50100`** + 冲突开机项归档 + 旧代理平滑热升级 + 桌面快捷方式与系统托盘常驻
+4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`（同时无损还原 Antigravity 与 Codex 配置）
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v14.0.0-macos.tar.gz`
+1. 解压 `THZH-Alice-v14.1.0-macos.tar.gz`
 2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 → 打开即可）
-3. 自动完成：规则写入 + Antigravity ASAR 补丁（自动备份 `Info.plist` 并完成 ad-hoc `codesign`）+ `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
+3. 自动完成：规则锚点 + **Antigravity.app 自动退出/补丁/ad-hoc 重签/重开** + **Codex `config.toml` 自动接入 `:50100`** + `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`
 
 ### 开发者 CLI 命令

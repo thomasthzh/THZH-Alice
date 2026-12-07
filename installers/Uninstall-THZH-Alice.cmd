@@ -22,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$desk = [Environment]::GetFolderPath('Desktop'); Remove-Item (Join-Path $desk 'THZH-Alice.lnk') -ErrorAction SilentlyContinue; " ^
   "$startup = [Environment]::GetFolderPath('Startup'); Remove-Item (Join-Path $startup 'THZH-Alice-Tray.lnk') -ErrorAction SilentlyContinue"
 
-echo [2/3] 无损还原 app.asar、清理规则锚点并关闭本地代理...
+echo [2/3] 无损还原 Antigravity app.asar、Codex config.toml、规则锚点并关闭本地代理...
 pushd "%ALICE_ROOT%"
 node "src\install.mjs" --rollback --apply
 popd

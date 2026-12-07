@@ -104,10 +104,14 @@ export function patchTomlContent(raw = '', patch = {}) {
 
   const hasBaseUrlPatch = typeof patch.astraBaseUrl === 'string' && /^https?:\/\//i.test(patch.astraBaseUrl.trim())
   const baseUrlVal = hasBaseUrlPatch ? patch.astraBaseUrl.trim().replace(/"/g, '') : ''
+  const forceDisableWs = patch.disableWebsockets === true
 
   const updatedTop = new Set()
   let sawAstraSection = false
   let updatedBaseUrl = false
+  let updatedWsFlag = false
+  let sawWireApi = false
+  let sawReqAuth = false
   let astraSectionEndIdx = -1
 
   for (let i = 0; i < lines.length; i++) {
@@ -150,6 +154,13 @@ export function patchTomlContent(raw = '', patch = {}) {
           updatedBaseUrl = true
           continue
         }
+        if (forceDisableWs && key === 'supports_websockets') {
+          out.push('supports_websockets = false')
+          updatedWsFlag = true
+          continue
+        }
+        if (key === 'wire_api') sawWireApi = true
+        if (key === 'requires_openai_auth') sawReqAuth = true
       }
     }
 
@@ -171,11 +182,18 @@ export function patchTomlContent(raw = '', patch = {}) {
     }
   }
 
-  if (hasBaseUrlPatch && !updatedBaseUrl) {
+  if (hasBaseUrlPatch || forceDisableWs) {
     if (sawAstraSection) {
-      const insertAt = astraSectionEndIdx === -1 ? out.length : astraSectionEndIdx
-      out.splice(insertAt, 0, `base_url = "${baseUrlVal}"`)
-    } else {
+      const missingAstra = []
+      if (hasBaseUrlPatch && !updatedBaseUrl) missingAstra.push(`base_url = "${baseUrlVal}"`)
+      if (forceDisableWs && !updatedWsFlag) missingAstra.push('supports_websockets = false')
+      if (hasBaseUrlPatch && !sawWireApi) missingAstra.push('wire_api = "responses"')
+      if (hasBaseUrlPatch && !sawReqAuth) missingAstra.push('requires_openai_auth = true')
+      if (missingAstra.length > 0) {
+        const insertAt = astraSectionEndIdx === -1 ? out.length : astraSectionEndIdx
+        out.splice(insertAt, 0, ...missingAstra)
+      }
+    } else if (hasBaseUrlPatch) {
       out.push(
         '',
         '[model_providers.astra-local]',

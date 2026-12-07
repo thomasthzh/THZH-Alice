@@ -78,7 +78,7 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
 
   const runSample = async (force = false) => {
     lastTouchAt = Date.now()
-    if (!force && sampledAt > 0 && Date.now() - sampledAt < 3000) {
+    if (!force && sampledAt > 0 && Date.now() - sampledAt < 15000) {
       return rawAll
     }
     if (!inflight) {
@@ -100,12 +100,14 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
     return inflight
   }
 
+  // 仅在近期实际访问过 Ops 视图（且有订阅者或 30s 内被读取）时才后台采样，避免空闲常驻 SSE 持续冷启动 PowerShell/WMI
   timer = setInterval(() => {
+    const recentlyTouched = lastTouchAt > 0 && (Date.now() - lastTouchAt < 30000)
     const activeSub = typeof hasSubscribers === 'function' ? hasSubscribers() : false
-    if (activeSub || (Date.now() - lastTouchAt < 30000)) {
+    if (recentlyTouched && (activeSub || (Date.now() - lastTouchAt < 30000))) {
       runSample(false)
     }
-  }, 4500)
+  }, 20000)
   timer.unref?.()
 
   return {

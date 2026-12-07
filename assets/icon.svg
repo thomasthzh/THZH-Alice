@@ -1,67 +1,117 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#171b2a"/>
-      <stop offset="55%" stop-color="#0f121c"/>
-      <stop offset="100%" stop-color="#090b12"/>
+    <!-- Ceramic Obsidian Squircle Base -->
+    <linearGradient id="baseBg" x1="16%" y1="0%" x2="84%" y2="100%">
+      <stop offset="0%" stop-color="#22273c"/>
+      <stop offset="44%" stop-color="#121522"/>
+      <stop offset="100%" stop-color="#080a11"/>
     </linearGradient>
-    <radialGradient id="glowTop" cx="50%" cy="12%" r="62%">
-      <stop offset="0%" stop-color="#bfafff" stop-opacity="0.34"/>
-      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+
+    <!-- Outer Bevel Glass Edge -->
+    <linearGradient id="rimStroke" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.38"/>
+      <stop offset="30%" stop-color="#c4b5fd" stop-opacity="0.24"/>
+      <stop offset="70%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.07"/>
+    </linearGradient>
+
+    <!-- Soft Overhead Optical Diffusion -->
+    <radialGradient id="topAura" cx="50%" cy="14%" r="56%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#38bdf8" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#080a11" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#bfafff" stop-opacity="0.65"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.35"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.10"/>
+
+    <!-- Subtle Bottom Ground Bounce -->
+    <radialGradient id="bottomAura" cx="50%" cy="88%" r="44%">
+      <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#080a11" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Left Facet: Precision Ice-Silver Prism -->
+    <linearGradient id="wingLeft" x1="65%" y1="4%" x2="12%" y2="98%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="28%" stop-color="#bae6fd"/>
+      <stop offset="70%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
     </linearGradient>
-    <linearGradient id="cyber" x1="15%" y1="10%" x2="85%" y2="90%">
-      <stop offset="0%" stop-color="#e0d6ff"/>
-      <stop offset="48%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
+
+    <!-- Right Facet: Iridescent Violet-Indigo Prism -->
+    <linearGradient id="wingRight" x1="35%" y1="4%" x2="88%" y2="98%">
+      <stop offset="0%" stop-color="#f5f3ff"/>
+      <stop offset="30%" stop-color="#c4b5fd"/>
+      <stop offset="72%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
     </linearGradient>
-    <linearGradient id="halo" x1="0%" y1="0%" x2="100%" y2="0%">
+
+    <!-- Seamless Fold Shadow clipped cleanly onto Left Wing -->
+    <linearGradient id="foldShade" x1="100%" y1="35%" x2="35%" y2="65%">
+      <stop offset="0%" stop-color="#0b1024" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#0b1024" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Halo Metallic Cyan-Lavender Gradient -->
+    <linearGradient id="haloGrad" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#a5f3fc"/>
-      <stop offset="100%" stop-color="#bfafff"/>
+      <stop offset="50%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
     </linearGradient>
-    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="10" result="b"/>
-      <feMerge>
-        <feMergeNode in="b"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
+
+    <!-- Center 4-Point Star Core -->
+    <linearGradient id="coreStar" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#7dd3fc"/>
+    </linearGradient>
+
+    <filter id="emblemShadow" x="-18%" y="-18%" width="136%" height="136%">
+      <feDropShadow dx="0" dy="14" stdDeviation="11" flood-color="#02040a" flood-opacity="0.58"/>
     </filter>
+    <filter id="haloGlow" x="-30%" y="-60%" width="160%" height="220%">
+      <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#7dd3fc" flood-opacity="0.42"/>
+    </filter>
+
+    <clipPath id="squircleClip">
+      <rect x="24" y="24" width="464" height="464" rx="108"/>
+    </clipPath>
+    <clipPath id="leftWingClip">
+      <path d="M240 156 C244 148 250 144 256 144 L256 266 L205 394 C202 401 196 406 188 406 L142 406 C131 406 124 394 129 384 Z"/>
+    </clipPath>
   </defs>
 
-  <!-- Squircle Base -->
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#bg)"/>
-  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#glowTop)"/>
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <!-- Squircle Ceramic Base -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="24" y="24" width="464" height="464" fill="url(#baseBg)"/>
+    <rect x="24" y="24" width="464" height="464" fill="url(#topAura)"/>
+    <rect x="24" y="24" width="464" height="464" fill="url(#bottomAura)"/>
+    <!-- Subtle Inner Rim Sheen -->
+    <ellipse cx="256" cy="524" rx="284" ry="148" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="2"/>
+  </g>
+  <rect x="25.25" y="25.25" width="461.5" height="461.5" rx="106.75" fill="none" stroke="url(#rimStroke)" stroke-width="2.5"/>
 
-  <!-- Subtle Technical Grid Arc -->
-  <circle cx="256" cy="276" r="154" fill="none" stroke="#38bdf8" stroke-opacity="0.12" stroke-width="2" stroke-dasharray="10 10"/>
-  <circle cx="256" cy="276" r="118" fill="none" stroke="#bfafff" stroke-opacity="0.14" stroke-width="1.5"/>
-
-  <!-- Signature Alice Geometric Cyber Halo (Top) -->
-  <g filter="url(#softGlow)">
-    <rect x="192" y="92" width="128" height="28" rx="6" fill="none" stroke="url(#halo)" stroke-width="9"/>
-    <rect x="218" y="102" width="76" height="8" rx="4" fill="#a5f3fc" opacity="0.95"/>
-    <rect x="166" y="102" width="14" height="8" rx="4" fill="#38bdf8"/>
-    <rect x="332" y="102" width="14" height="8" rx="4" fill="#bfafff"/>
+  <!-- Signature Alice Geometric Cyber Halo -->
+  <g filter="url(#haloGlow)">
+    <rect x="184" y="88" width="144" height="24" rx="12" fill="none" stroke="url(#haloGrad)" stroke-width="7.5"/>
+    <rect x="218" y="96.5" width="76" height="7" rx="3.5" fill="#f0f9ff"/>
+    <rect x="150" y="95.5" width="18" height="9" rx="4.5" fill="#38bdf8"/>
+    <rect x="344" y="95.5" width="18" height="9" rx="4.5" fill="#c4b5fd"/>
   </g>
 
-  <!-- Stylized Prismatic "A" Emblem (Alice Core) -->
-  <g filter="url(#softGlow)">
-    <!-- Left & Right Blades -->
-    <path d="M256 154 L366 392 L322 392 L256 244 L190 392 L146 392 Z" fill="url(#cyber)"/>
-    <!-- Inner Precision Crossbar / Railgun Core -->
-    <path d="M208 326 L304 326 L292 356 L220 356 Z" fill="#f3f4f8" opacity="0.96"/>
-    <!-- Diamond Spark Center -->
-    <polygon points="256,262 272,286 256,310 240,286" fill="#a5f3fc"/>
-  </g>
+  <!-- Main Prismatic Emblem: Clean Symmetrical Dual-Facet "A" + Railgun Star Core -->
+  <g filter="url(#emblemShadow)">
+    <!-- Left Blade -->
+    <path d="M240 156 C244 148 250 144 256 144 L256 266 L205 394 C202 401 196 406 188 406 L142 406 C131 406 124 394 129 384 Z" fill="url(#wingLeft)"/>
 
-  <!-- Live Status Dot (Bottom-Right Corner Accent) -->
-  <circle cx="386" cy="386" r="20" fill="#0f121c"/>
-  <circle cx="386" cy="386" r="12" fill="#34d399"/>
+    <!-- Clean Fold Occlusion Cast by Right Blade onto Left Blade -->
+    <rect x="220" y="144" width="38" height="145" fill="url(#foldShade)" clip-path="url(#leftWingClip)"/>
+
+    <!-- Right Blade (Crisp Seamless Mirror Join at x=256) -->
+    <path d="M256 144 C262 144 268 148 272 156 L383 384 C388 394 381 406 370 406 L324 406 C316 406 310 401 307 394 L256 266 Z" fill="url(#wingRight)"/>
+
+    <!-- Crisp Center Apex Ridge Line (1.5px Razor Specular) -->
+    <line x1="256" y1="146" x2="256" y2="262" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Center Floating 4-Point Railgun Star Core (Perfect Negative Space Balance) -->
+    <path d="M256 280 C260 309 272 321 301 325 C272 329 260 341 256 370 C252 341 240 329 211 325 C240 321 252 309 256 280 Z" fill="url(#coreStar)"/>
+  </g>
 </svg>

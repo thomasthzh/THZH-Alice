@@ -249,14 +249,16 @@ export async function runDoctor({ fix = false, rootDir = ROOT, stateDir = STATE_
     push('FAIL', '08 Astra & MiniMax 破甲', '防御性滑坡检测器自检失败')
   } else if (existsSync(codexCfgFile)) {
     const cSum = parseCodexConfigSummary(readFileSync(codexCfgFile, 'utf8'))
+    const isUnified = Boolean(cSum.astraBaseUrl && cSum.astraBaseUrl.includes(`:${cfg.port}/`))
     const notes = [
       `model=${cSum.model}`,
       `effort=${cSum.reasoningEffort}`,
+      `gateway=${isUnified ? '统一:' + cfg.port : (cSum.astraBaseUrl || '未接管')}`,
       `CodexOAuth=${codexAuth.ok ? 'OK' : 'MISSING'}`,
       `MiniMaxOAuth=${mmAuth.ok ? 'OK' : 'NONE'}`,
-      cSum.hasLoudInstructions ? '旧指令仍挂载(代理将自动剥离)' : '指令洁净',
+      cSum.hasLoudInstructions ? '旧指令仍挂载(运行 install:apply 自动卸除)' : '指令洁净',
     ]
-    push(codexAuth.ok ? 'PASS' : 'WARN', '08 Astra & MiniMax 破甲', notes.join(' · '))
+    push(codexAuth.ok && isUnified ? 'PASS' : 'WARN', '08 Astra & MiniMax 破甲', notes.join(' · '))
   } else {
     push('PASS', '08 Astra & MiniMax 破甲', `引擎就绪 (MiniMaxOAuth=${mmAuth.ok ? 'OK' : 'NONE'})`)
   }

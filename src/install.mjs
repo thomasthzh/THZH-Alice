@@ -11,6 +11,8 @@ import { ALICE_MARK } from './pet-inject.mjs'
 import { findHostAsarCandidates, IS_MAC, IS_WIN } from './platform.mjs'
 import { ALICE_VERSION } from './proxy.mjs'
 import { atomicWriteJson, ensureIpcToken, safeLoadJson } from './state-store.mjs'
+import { parseCodexConfigSummary, patchCodexConfigSurgical, previewCodexConfigPatch } from './agent-config.mjs'
+import { readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -133,9 +135,9 @@ export function stripAnchoredBlock(existing, startMark, endMark) {
 }
 
 /**
- * v11 Micro-Bootstrap (<2.5KB):
+ * v14 Micro-Bootstrap (<4KB):
  * 彻底告别 858KB Base64 硬焊 app.asar —— 仅注入轻量微引导块，
- * 守护本地代理并用 WeakSet + 单次拉取 GET /__alice/client.js 热更新前端 UI。
+ * 单向版本守护本地代理并用 WeakSet + GET /__alice/client.js 热更新 Shadow DOM 前端 UI。
  */
 export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT) {
   const pNum = Number(port) || 50100
@@ -246,7 +248,10 @@ function assertWritable(filePath) {
     closeSync(fd)
   } catch (e) {
     if (e.code === 'EBUSY' || e.code === 'EPERM' || e.code === 'EACCES') {
-      throw new Error(`目标文件被占用或无写权限 (${e.code})：${filePath}\n请先完全关闭 Antigravity 窗口后再重试！`)
+      throw Object.assign(
+        new Error(`目标文件被占用或无写权限 (${e.code})：${filePath}\n请先完全关闭 Antigravity 窗口后再重试！`),
+        { code: e.code, isBusy: true },
+      )
     }
     throw e
   }
@@ -330,7 +335,7 @@ export function updateRules({ apply = false, homeDir = HOME, rootDir = ROOT } = 
 
   if (!apply) {
     console.log('[DRY-RUN] 将以锚点区块模式更新 AGENTS.md 与 GEMINI.md（保留用户自定义规则）')
-    return { agentsPath, geminiPath }
+    return { status: 'dry-run', agentsPath, geminiPath }
   }
   mkdirSync(dirname(agentsPath), { recursive: true })
   mkdirSync(dirname(geminiPath), { recursive: true })
@@ -350,7 +355,7 @@ export function updateRules({ apply = false, homeDir = HOME, rootDir = ROOT } = 
   }
   writeFileSync(geminiPath, upsertAnchoredBlock(curGemini, PTR_START, PTR_END, pointerInner), 'utf8')
   console.log('[OK] 已以无损锚点区块更新 AGENTS.md 与 GEMINI.md')
-  return { agentsPath, geminiPath }
+  return { status: 'ok', agentsPath, geminiPath }
 }
 
 export function rollbackRules({ homeDir = HOME } = {}) {
@@ -366,6 +371,96 @@ export function rollbackRules({ homeDir = HOME } = {}) {
     writeFileSync(geminiPath, next, 'utf8')
     console.log('[OK] 已从 GEMINI.md 移除 THZH-Alice 指针块')
   }
+}
+
+/**
+ * 全自动无损注入 Codex CLI / Astra 6.2 (~/.codex/config.toml)：
+ *  - 自动检测 ~/.codex 目录或 config.toml
+ *  - 自动备份原配置为 config.toml.thzh-alice.bak
+ *  - 外科手术式接入统一网关 http://127.0.0.1:<port>/backend-api/codex + 关闭 WS + 卸载高危旧指令
+ *  - 完整保留所有用户注释、[mcp_servers.*]、[projects.*]、[profiles.*]
+ *  - dry-run 模式严格零写入！
+ */
+export function injectCodex({ apply = false, port = 50100, codexHome = process.env.CODEX_HOME || join(HOME, '.codex') } = {}) {
+  const cfgPath = join(codexHome, 'config.toml')
+  const hasDir = existsSync(codexHome)
+  const hasCfg = existsSync(cfgPath)
+  const auth = readCodexAuth(codexHome)
+
+  if (!hasDir && !hasCfg) {
+    console.log(`[SKIP] 未检测到 Codex 目录 (${codexHome})，跳过 Codex 注入`)
+    return { status: 'not-installed', path: cfgPath, oauthOk: false }
+  }
+
+  const unifiedUrl = `http://127.0.0.1:${port}/backend-api/codex`
+  const curSummary = hasCfg ? parseCodexConfigSummary(readFileSync(cfgPath, 'utf8')) : null
+  const patch = {
+    provider: 'astra-local',
+    astraBaseUrl: unifiedUrl,
+    disableWebsockets: true,
+  }
+  if (curSummary?.hasLoudInstructions) {
+    patch.instructionsFile = ''
+  }
+
+  if (!apply) {
+    if (!hasCfg) {
+      console.log(`[DRY-RUN] Codex 目录存在但无 config.toml，将初始化最小统一网关配置 -> ${unifiedUrl}`)
+      return { status: 'dry-run', path: cfgPath, changed: true, oauthOk: auth.ok }
+    }
+    const prev = previewCodexConfigPatch(patch, codexHome)
+    console.log(`[DRY-RUN] Codex config.toml=${cfgPath} (changed=${prev.changed}, diffLines=${prev.diffLines.length}, OAuth=${auth.ok ? 'OK' : 'MISSING'})`)
+    if (curSummary?.hasLoudInstructions) {
+      console.log('[DRY-RUN] 将自动注释高熵旧指令文件 model_instructions_file，切换至低熵内核帧')
+    }
+    return { status: 'dry-run', path: cfgPath, changed: prev.changed, diffLines: prev.diffLines, oauthOk: auth.ok }
+  }
+
+  mkdirSync(codexHome, { recursive: true })
+  if (!hasCfg) {
+    const starter = [
+      '# Initialized by THZH-Alice unified installer',
+      'model = "gpt-6.2-astra"',
+      'model_reasoning_effort = "ultra"',
+      'model_provider = "astra-local"',
+      '',
+      '[model_providers.astra-local]',
+      'name = "THZH-Alice Astra 6.2 Engine"',
+      `base_url = "${unifiedUrl}"`,
+      'wire_api = "responses"',
+      'supports_websockets = false',
+      'requires_openai_auth = true',
+      'stream_idle_timeout_ms = 600000',
+      '',
+    ].join('\n')
+    writeFileSync(cfgPath, starter, 'utf8')
+    console.log(`[OK] 已为 Codex 初始化统一网关配置：${cfgPath} -> ${unifiedUrl}`)
+    return { status: 'ok', path: cfgPath, changed: true, initialized: true, oauthOk: auth.ok }
+  }
+
+  const res = patchCodexConfigSurgical(patch, codexHome)
+  if (!res.ok) {
+    console.warn(`[WARN] Codex 自动注入失败: ${res.error}`)
+    return { status: 'error', path: cfgPath, error: res.error, oauthOk: auth.ok }
+  }
+  console.log(`[OK] 已外科手术注入 Codex：base_url=${res.summary.astraBaseUrl} (OAuth=${auth.ok ? 'OK' : '待登录'}, 备份=${res.backupPath})`)
+  return { status: 'ok', path: cfgPath, changed: res.changed, backupPath: res.backupPath, summary: res.summary, oauthOk: auth.ok }
+}
+
+/** 无损还原 Codex config.toml（从 .thzh-alice.bak 恢复） */
+export function rollbackCodex({ apply = false, codexHome = process.env.CODEX_HOME || join(HOME, '.codex') } = {}) {
+  const cfgPath = join(codexHome, 'config.toml')
+  const bakPath = cfgPath + '.thzh-alice.bak'
+  if (!existsSync(bakPath)) {
+    return { status: 'no-backup', path: cfgPath }
+  }
+  if (!apply) {
+    console.log(`[DRY-RUN] 将还原 Codex 配置：${cfgPath} <- ${bakPath}`)
+    return { status: 'dry-run', path: cfgPath, backupPath: bakPath }
+  }
+  copyFileSync(bakPath, cfgPath)
+  console.log(`[OK] 已无损还原 Codex config.toml (${cfgPath})`)
+  return { status: 'ok', path: cfgPath, backupPath: bakPath }
 }
 
 function cleanOldHooks(apply) {
@@ -389,15 +484,15 @@ function cleanOldHooks(apply) {
   }
 }
 
-async function shutdownRunningProxy(port, ipcToken) {
+async function shutdownRunningProxy(port, ipcToken, force = false) {
   return new Promise((resolve) => {
     const req = httpRequest({
       host: '127.0.0.1',
       port,
-      path: '/__alice/shutdown',
+      path: force ? '/__alice/shutdown?force=1' : '/__alice/shutdown',
       method: 'POST',
       headers: { 'x-alice-token': ipcToken || '' },
-      timeout: 1500,
+      timeout: 1800,
     }, (res) => { res.resume(); resolve(res.statusCode === 200) })
     req.on('error', () => resolve(false))
     req.on('timeout', () => { try { req.destroy() } catch {} ; resolve(false) })
@@ -405,17 +500,23 @@ async function shutdownRunningProxy(port, ipcToken) {
   })
 }
 
-function patchAsar(apply) {
-  const cfg = loadInstallConfig(ROOT)
+export function patchAsar(apply, opts = {}) {
+  const rootDir = opts.rootDir || ROOT
+  const stateDir = opts.stateDir || STATE_DIR
+  const cfg = loadInstallConfig(rootDir)
   const port = cfg.port
-  const ipcToken = ensureIpcToken(STATE_DIR)
-  const asarPath = findAppAsar()
+  const tokenPath = join(stateDir, 'alice-ipc.token')
+  // dry-run 严格零写入！仅 apply 时生成或持久化 IPC Token
+  const ipcToken = apply
+    ? ensureIpcToken(stateDir)
+    : (existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : 'dry-run-preview-token')
+  const asarPath = opts.asarPath || findAppAsar()
   if (!asarPath) {
-    console.error('[ERR] 未找到 Antigravity app.asar（可设置 ANTIGRAVITY_ASAR 环境变量指定路径）')
-    process.exit(1)
+    console.log('[SKIP] 未检测到 Antigravity app.asar（可设置 ANTIGRAVITY_ASAR 指定路径，不影响 Codex 与独立控制台使用）')
+    return { status: 'not-installed' }
   }
 
-  const manifest = safeLoadJson(MANIFEST_PATH, () => null)
+  const manifest = safeLoadJson(join(stateDir, 'install-manifest.json'), () => null)
   const bakPath = asarPath + '.thzh-alice-bak'
   const legacyOrigPath = asarPath + '.armor-orig'
   const currentSha = sha256File(asarPath)
@@ -441,12 +542,11 @@ function patchAsar(apply) {
   const srcAsar = sourcePath === asarPath ? currentAsar : openAsar(sourcePath)
   const mainBuf = readEntry(srcAsar, '/dist/main.js')
   if (!mainBuf) {
-    console.error('[ERR] app.asar 中未找到 /dist/main.js')
-    process.exit(1)
+    throw new Error('app.asar 中未找到 /dist/main.js')
   }
 
   const cleanMain = stripOldBadge(mainBuf.toString('utf8'))
-  const hookBlock = buildMainHookBlock(port, ipcToken, ROOT)
+  const hookBlock = buildMainHookBlock(port, ipcToken, rootDir)
   const nextMain = Buffer.from(cleanMain + hookBlock, 'utf8')
   const overrides = new Map([['/dist/main.js', nextMain]])
 
@@ -460,14 +560,23 @@ function patchAsar(apply) {
   }
 
   if (!apply) {
-    console.log(`[DRY-RUN] asar=${asarPath} (Antigravity v${currentHostVer})`)
+    console.log(`[DRY-RUN] Antigravity asar=${asarPath} (v${currentHostVer})`)
     console.log(`[DRY-RUN] source=${sourcePath} port=${port} ipcToken=${ipcToken.slice(0, 8)}...`)
     console.log(`[DRY-RUN] /dist/main.js: ${mainBuf.length}B -> ${nextMain.length}B (Micro-Bootstrap +${Buffer.byteLength(hookBlock, 'utf8')}B, mark=${ALICE_MARK})`)
     syncMacAppIntegrity(asarPath, { apply: false })
-    return
+    return { status: 'dry-run', asarPath, hostVersion: currentHostVer }
   }
 
-  assertWritable(asarPath)
+  try {
+    assertWritable(asarPath)
+  } catch (e) {
+    if (e?.isBusy) {
+      console.warn(`[WARN] ${e.message}`)
+      return { status: 'busy', asarPath, error: e.message }
+    }
+    throw e
+  }
+
   if (refreshBackup) {
     copyFileSync(sourcePath, bakPath)
     console.log(`[OK] 已建立/刷新宿主洁净备份：${bakPath} (v${currentHostVer})`)
@@ -485,7 +594,7 @@ function patchAsar(apply) {
   const patchedSha = sha256Buf(buf)
   syncMacAppIntegrity(asarPath, { apply: true })
 
-  atomicWriteJson(MANIFEST_PATH, {
+  atomicWriteJson(join(stateDir, 'install-manifest.json'), {
     aliceVersion: ALICE_VERSION,
     installedAt: new Date().toISOString(),
     platform: process.platform,
@@ -498,7 +607,8 @@ function patchAsar(apply) {
     patchedSha256: patchedSha,
     packedCount,
   })
-  console.log(`[OK] 已注入 THZH-Alice v${ALICE_VERSION} Micro-Bootstrap (+${Buffer.byteLength(hookBlock, 'utf8')}B) 到 ${asarPath} (${buf.length}B, port=${port}, entries=${packedCount})`)
+  console.log(`[OK] 已注入 THZH-Alice v${ALICE_VERSION} Micro-Bootstrap (+${Buffer.byteLength(hookBlock, 'utf8')}B) 到 ${asarPath} (port=${port})`)
+  return { status: 'ok', asarPath, hostVersion: currentHostVer, packedCount }
 }
 
 async function runRollback(apply) {
@@ -509,37 +619,44 @@ async function runRollback(apply) {
   const fallbackOrig = asarPath && existsSync(asarPath + '.armor-orig') ? asarPath + '.armor-orig' : ''
   const restoreFrom = (bakPath && existsSync(bakPath)) ? bakPath : fallbackOrig
 
-  console.log(`=== THZH：上吧爱丽丝！无损回滚 (${apply ? 'APPLY' : 'DRY-RUN'}) ===`)
+  console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 无损回滚 (${apply ? 'APPLY' : 'DRY-RUN'}) ===`)
+
+  // 1. Codex 配置无损回滚
+  rollbackCodex({ apply })
+
+  // 2. Antigravity app.asar 无损回滚
   if (!asarPath) {
-    console.error('[ERR] 未找到 Antigravity app.asar')
-    process.exit(1)
-  }
-  if (!restoreFrom) {
-    console.error('[ERR] 未找到洁净备份文件 (.thzh-alice-bak)，无法回滚 app.asar')
-    process.exit(1)
+    console.log('[SKIP] 未发现 Antigravity app.asar，仅还原规则与 Codex 配置')
+  } else if (!restoreFrom) {
+    console.log('[SKIP] 未找到 app.asar 备份文件 (.thzh-alice-bak)，跳过 ASAR 还原')
+  } else {
+    const bakVer = readAsarHostVersion(openAsar(restoreFrom))
+    const curVer = readAsarHostVersion(openAsar(asarPath))
+    if (!apply) {
+      console.log(`[DRY-RUN] 将恢复 ${asarPath} (v${curVer}) <- ${restoreFrom} (v${bakVer})`)
+      syncMacAppIntegrity(asarPath, { apply: false, restore: true })
+    } else {
+      if (bakVer !== 'unknown' && curVer !== 'unknown' && bakVer !== curVer) {
+        throw new Error(`备份版本 (v${bakVer}) 与当前宿主版本 (v${curVer}) 不一致，为防降级崩溃已中止自动覆盖！`)
+      }
+      assertWritable(asarPath)
+      copyFileSync(restoreFrom, asarPath)
+      syncMacAppIntegrity(asarPath, { apply: true, restore: true })
+      console.log(`[OK] 已还原洁净 Antigravity app.asar (v${bakVer})`)
+    }
   }
 
-  const bakVer = readAsarHostVersion(openAsar(restoreFrom))
-  const curVer = readAsarHostVersion(openAsar(asarPath))
   if (!apply) {
-    console.log(`[DRY-RUN] 将恢复 ${asarPath} (v${curVer}) <- ${restoreFrom} (v${bakVer})`)
-    syncMacAppIntegrity(asarPath, { apply: false, restore: true })
     console.log('[DRY-RUN] 将移除 AGENTS.md / GEMINI.md 中的 THZH-Alice 锚点区块，并停止本地守护代理')
     console.log('[TIP] 如确认执行还原，请追加 --apply（例如：node src/install.mjs --rollback --apply）')
     return
   }
 
-  if (bakVer !== 'unknown' && curVer !== 'unknown' && bakVer !== curVer) {
-    throw new Error(`备份版本 (v${bakVer}) 与当前宿主版本 (v${curVer}) 不一致，为防降级崩溃已中止自动覆盖！`)
-  }
-  assertWritable(asarPath)
-  copyFileSync(restoreFrom, asarPath)
-  syncMacAppIntegrity(asarPath, { apply: true, restore: true })
-  console.log(`[OK] 已还原洁净 app.asar (v${bakVer})`)
   rollbackRules({ homeDir: HOME })
 
-  const ipcToken = ensureIpcToken(STATE_DIR)
-  const stopped = await shutdownRunningProxy(cfg.port, ipcToken)
+  const tokenPath = join(STATE_DIR, 'alice-ipc.token')
+  const ipcToken = existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : ''
+  const stopped = await shutdownRunningProxy(cfg.port, ipcToken, true)
   console.log(stopped ? `[OK] 已优雅关闭端口 ${cfg.port} 守护代理` : `[INFO] 端口 ${cfg.port} 无运行中代理或无需关闭`)
   if (manifest) {
     atomicWriteJson(MANIFEST_PATH, { ...manifest, rolledBackAt: new Date().toISOString() })
@@ -551,6 +668,9 @@ if (isCli) {
   const APPLY = process.argv.includes('--apply')
   const ROLLBACK = process.argv.includes('--rollback')
   const CLEAN_STARTUP_ONLY = process.argv.includes('--clean-startup')
+  const SKIP_AG = process.argv.includes('--skip-antigravity') || process.argv.includes('--only=codex')
+  const SKIP_CODEX = process.argv.includes('--skip-codex') || process.argv.includes('--only=antigravity')
+
   if (ROLLBACK) {
     runRollback(APPLY).catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
   } else if (CLEAN_STARTUP_ONLY) {
@@ -558,12 +678,26 @@ if (isCli) {
     const res = archiveConflictingStartups({ apply: APPLY })
     if (!res.found.length) console.log('[OK] 未发现冲突开机自启项')
   } else {
-    console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 安装器 (${APPLY ? 'APPLY' : 'DRY-RUN'}) ===`)
+    const cfg = loadInstallConfig(ROOT)
+    console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 双引擎全自动安装器 (${APPLY ? 'APPLY' : 'DRY-RUN'}) ===`)
     try {
-      updateRules({ apply: APPLY })
+      const ruleRes = updateRules({ apply: APPLY })
       cleanOldHooks(APPLY)
-      archiveConflictingStartups({ apply: APPLY })
-      patchAsar(APPLY)
+      const startupRes = archiveConflictingStartups({ apply: APPLY })
+      const agRes = SKIP_AG ? { status: 'skipped' } : patchAsar(APPLY)
+      const codexRes = SKIP_CODEX ? { status: 'skipped' } : injectCodex({ apply: APPLY, port: cfg.port })
+      const mmAuth = readMiniMaxAuth()
+
+      console.log('\n--- 接入汇总 ---')
+      console.log(`  1. 全局规则锚点 (AGENTS/GEMINI): ${ruleRes.status}`)
+      console.log(`  2. Antigravity IDE (app.asar):   ${agRes.status}${agRes.hostVersion ? ` (v${agRes.hostVersion})` : ''}`)
+      console.log(`  3. Codex / Astra 6.2 (TOML):     ${codexRes.status}${codexRes.oauthOk ? ' · OAuth=OK' : ''}`)
+      console.log(`  4. MiniMax M4 跨云备用槽:        ${mmAuth.ok ? 'OAuth=OK (自动就绪)' : '未登录 (可选)'}`)
+      console.log(`  5. 冲突旧开机自启项:             发现 ${startupRes.found.length} / 已归档 ${startupRes.archived.length}`)
+      if (agRes.status === 'busy') {
+        console.log('\n[TIP] Codex 与规则已就绪！关闭 Antigravity 后重跑本命令即可补齐 IDE 注入。')
+        process.exitCode = 2
+      }
     } catch (e) {
       console.error('[ERR]', e.message)
       process.exit(1)

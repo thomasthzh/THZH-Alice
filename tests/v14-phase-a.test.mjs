@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { startAliceProxy } from '../src/proxy.mjs'
+import { ALICE_VERSION, startAliceProxy } from '../src/proxy.mjs'
 import { extractNormalizedUsage, createProtocolTerminalTracker } from '../src/protocol/terminal-state.mjs'
 import { decompressRequestBodyStrict, hasUnclosedToolState, convertResponsesToChatMessages } from '../src/astra-engine.mjs'
 
@@ -336,9 +336,9 @@ test('v14 P0: 零 499 SSE 保活 + 截断流不虚报 rescued + Chat Pass3 方�
     assert.equal(rKillUnknown.status, 404)
     assert.match(rKillUnknown.body, /unknown-pid-not-in-snapshot/)
 
-    // 8. /__alice/alive 暴露 quality、sseEpoch 与版本 14.0.0
+    // 8. /__alice/alive 暴露 quality、sseEpoch 与当前版本号
     const alive = JSON.parse((await httpReq({ port: pPort, path: '/__alice/alive' })).body)
-    assert.equal(alive.version, '14.0.0')
+    assert.equal(alive.version, ALICE_VERSION)
     assert.ok(alive.sseEpoch && alive.sseEpoch.length >= 6)
     assert.equal(alive.quality.pass3Failover, 1)
     assert.equal(alive.quality.eofTruncated, 1)

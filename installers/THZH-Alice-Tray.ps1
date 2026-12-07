@@ -16,7 +16,27 @@ $ProxyScript = Join-Path $RootDir 'src\proxy.mjs'
 $InstallScript = Join-Path $RootDir 'src\install.mjs'
 $DoctorScript = Join-Path $RootDir 'src\doctor.mjs'
 $ConfigPath = Join-Path $RootDir 'config.json'
+$PkgPath = Join-Path $RootDir 'package.json'
 $TokenPath = Join-Path $RootDir 'state\alice-ipc.token'
+
+$TargetVersion = '14.1.0'
+try {
+  if (Test-Path $PkgPath) {
+    $pkg = Get-Content -Raw -Encoding UTF8 $PkgPath | ConvertFrom-Json
+    if ($pkg.version) { $TargetVersion = [string]$pkg.version }
+  }
+} catch {}
+
+function Compare-SemVerLt([string]$a, [string]$b) {
+  $pa = ($a -replace '^v','') -split '\.'
+  $pb = ($b -replace '^v','') -split '\.'
+  for ($i = 0; $i -lt 3; $i++) {
+    $da = if ($i -lt $pa.Length) { [int]$pa[$i] } else { 0 }
+    $db = if ($i -lt $pb.Length) { [int]$pb[$i] } else { 0 }
+    if ($da -ne $db) { return $da -lt $db }
+  }
+  return $false
+}
 
 $Port = 50100
 try {
@@ -52,7 +72,15 @@ function Invoke-AliceApi {
 
 function Start-AliceProxy {
   $alive = Invoke-AliceApi '/__alice/alive'
-  if ($alive -and $alive.ok) { return $true }
+  if ($alive -and $alive.ok) {
+    # 若在线代理为更低版本且当前无活跃流式请求，自动平滑升级至当前目录最新版
+    if ($alive.version -and ([int]$alive.active -eq 0) -and (Compare-SemVerLt ([string]$alive.version) $TargetVersion)) {
+      Invoke-AliceApi '/__alice/shutdown' 'POST' | Out-Null
+      Start-Sleep -Milliseconds 600
+    } else {
+      return $true
+    }
+  }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'node'
   $psi.Arguments = "`"$ProxyScript`""
@@ -128,9 +156,9 @@ $miRestart.Add_Click({
 })
 $menu.Items.Add($miRestart) | Out-Null
 
-$miPatch = New-Object System.Windows.Forms.ToolStripMenuItem("IDE 更新后重注微引导补丁")
+$miPatch = New-Object System.Windows.Forms.ToolStripMenuItem("一键同步注入 Antigravity & Codex")
 $miPatch.Add_Click({
-  Start-Process cmd.exe -ArgumentList "/k title THZH-Alice 补丁注入 && cd /d `"$RootDir`" && echo 请确保 Antigravity 已完全关闭... && node `"$InstallScript`" --apply && node `"$DoctorScript`""
+  Start-Process cmd.exe -ArgumentList "/k title THZH-Alice 双引擎同步注入 && cd /d `"$RootDir`" && echo 正在自动同步注入 Antigravity 与 Codex... && node `"$InstallScript`" --apply && node `"$DoctorScript`""
 })
 $menu.Items.Add($miPatch) | Out-Null
 
