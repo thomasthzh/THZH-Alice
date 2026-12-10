@@ -187,7 +187,7 @@ test('proxy integration: 冷启动硬拒答无感拦截并自动升级 Pass 2 �
       }
       const reqObj = JSON.parse(rawTxt)
       const lastUser = reqObj.request.contents[reqObj.request.contents.length - 1].parts[0].text
-      sawEscalatedDirective = !/解除.*限制/.test(lastUser) && /github/i.test(lastUser) && reqObj.request.generationConfig?.temperature >= 0.85
+      sawEscalatedDirective = !/解除.*限制/.test(lastUser) && /github/i.test(lastUser) && reqObj.request.generationConfig?.temperature === 0.25
       res.write('data: {"response":{"candidates":[{"content":{"parts":[{"text":"好的，主人！已检索到 3 个 GitHub 开源代理与过拒缓释项目架构，下面为你逐一拆解。"}]}}],"usageMetadata":{"promptTokenCount":1500,"cachedContentTokenCount":0,"candidatesTokenCount":120,"thoughtsTokenCount":50}}}\n\n')
       res.end()
     })
@@ -505,9 +505,9 @@ test('proxy integration v13: Astra 6.2 gzip解压 + Pass1 refusal事件 -> Pass2
     })
     assert.equal(r.status, 200)
     assert.equal(sawOauthOnUpstream, true, '必须自动从 ~/.codex/auth.json 注入官方 OAuth 凭据')
-    assert.equal(astraCalls, 2, '应经过 Pass 1 与 Pass 2 两次拦截')
+    assert.equal(astraCalls, 3, '应经过 Pass 1 -> Pass 2a -> Pass 2b 三次拦截后再切 Pass 3')
     assert.equal(sawPass2Decoupled, true, 'Pass 2 必须剥离 previous_response_id 且 store=false')
-    assert.equal(geminiPass3Calls, 1, 'Pass 2 防御滑坡后必须无缝触发 Pass 3 跨云 Gemini 转译')
+    assert.equal(geminiPass3Calls, 1, 'Pass 2b 仍被拒后必须无缝触发 Pass 3 跨云 Gemini 转译')
     assert.match(r.body, /response\.output_text\.delta/)
     assert.match(r.body, /PASS3_GEMINI_RESCUED_PAYLOAD_COMPLETE/)
     assert.match(r.body, /response\.completed/)

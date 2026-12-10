@@ -66,15 +66,42 @@ export function createOpsView({ store, transport }) {
   toolbar.append(searchInput, rightBtns)
   root.appendChild(toolbar)
 
-  // 可撤销的忽略端口管理抽屉
+  // 可撤销的忽略端口管理抽屉（事件委托 + 签名防抖动）
   const ignoredDrawer = document.createElement('div')
   ignoredDrawer.className = 'al-card'
   ignoredDrawer.style.display = 'none'
+  ignoredDrawer.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-restore-port]')
+    if (!b) return
+    const p = Number(b.dataset.restorePort)
+    await transport.postAction('/__alice/ops/ignore', { port: p, ignore: false })
+    store.showToast(`已恢复显示端口 :${p}`)
+    transport.refreshOps(false)
+  })
   root.appendChild(ignoredDrawer)
 
-  // v15 Vibe 端口可视化速览卡片条（按活跃端口平铺，一键预览 / 复制 URL / 标出 LAN 暴露）
+  // v15.1 Vibe 端口可视化速览卡片条（点击瓷砖同步选中下方 PID，独立展示 LAN 徽标）
   const portStrip = document.createElement('div')
   portStrip.className = 'al-port-strip'
+  portStrip.addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-tile-open]')
+    if (openBtn) {
+      await transport.postAction('/__alice/open', { kind: 'url', value: openBtn.dataset.tileOpen })
+      store.showToast('已在浏览器打开 ' + openBtn.dataset.tileOpen)
+      return
+    }
+    const copyBtn = e.target.closest('[data-tile-copy]')
+    if (copyBtn) {
+      const ok = await copyTextSafe(copyBtn.dataset.tileCopy)
+      store.showToast(ok ? '已复制 ' + copyBtn.dataset.tileCopy : '复制失败')
+      return
+    }
+    const tile = e.target.closest('[data-tile-pid]')
+    if (tile) {
+      const pid = Number(tile.dataset.tilePid || 0)
+      if (pid) store.setUi({ selectedPid: pid, confirmKillPid: 0 }, 'ops')
+    }
+  })
   root.appendChild(portStrip)
 
   // 双栏：左 PID 聚合进程表 + 右进程详情与安全终止抽屉
@@ -115,6 +142,13 @@ export function createOpsView({ store, transport }) {
       if (e.target.closest('.al-o-open')) return
       const pid = Number(row.dataset.alKey || 0)
       if (pid) store.setUi({ selectedPid: pid, confirmKillPid: 0 }, 'ops')
+    })
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        const pid = Number(row.dataset.alKey || 0)
+        if (pid) store.setUi({ selectedPid: pid, confirmKillPid: 0 }, 'ops')
+      }
     })
     row.querySelector('.al-o-open').addEventListener('click', async (e) => {
       e.stopPropagation()
@@ -215,7 +249,7 @@ export function createOpsView({ store, transport }) {
       btn.addEventListener('click', async () => {
         const p = Number(btn.dataset.ignorePort)
         await transport.postAction('/__alice/ops/ignore', { port: p, ignore: true })
-        store.showToast(`已隐藏端口 :${p}（可在顶部「已忽略端口」随时恢复）`)
+        store.showToast(`已隐藏端口 :${p}（可在顶部「已隐藏端口」随时恢复）`)
         transport.refreshOps(false)
       })
     })
@@ -255,26 +289,22 @@ export function createOpsView({ store, transport }) {
       ignoredBtn.classList.toggle('is-active', u.opsShowIgnored)
       setText(ignoredBtn, `已隐藏端口 (${ignored.length})`)
 
-      // 渲染可撤销忽略端口抽屉
+      // 渲染可撤销忽略端口抽屉（签名守卫防重建闪烁）
       if (u.opsShowIgnored) {
         ignoredDrawer.style.display = ''
-        if (ignored.length === 0) {
-          ignoredDrawer.innerHTML = '<span class="al-section-sub">暂无隐藏端口。可在右侧进程详情中点击「隐藏」，并随时在此恢复。</span>'
-        } else {
-          ignoredDrawer.innerHTML = `
-            <div class="al-section-hd"><span class="al-section-title">已隐藏端口（点击恢复显示）</span></div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px">
-              ${ignored.map((p) => `<button type="button" class="al-chip al-mono" data-restore-port="${p}">:${p} × 恢复</button>`).join('')}
-            </div>
-          `
-          ignoredDrawer.querySelectorAll('[data-restore-port]').forEach((b) => {
-            b.addEventListener('click', async () => {
-              const p = Number(b.dataset.restorePort)
-              await transport.postAction('/__alice/ops/ignore', { port: p, ignore: false })
-              store.showToast(`已恢复显示端口 :${p}`)
-              transport.refreshOps(false)
-            })
-          })
+        const ignSig = ignored.join(',')
+        if (ignoredDrawer.dataset.sig !== ignSig) {
+          ignoredDrawer.dataset.sig = ignSig
+          if (ignored.length === 0) {
+            ignoredDrawer.innerHTML = '<span class="al-section-sub">暂无隐藏端口。可在右侧进程详情中点击「隐藏」，并随时在此恢复。</span>'
+          } else {
+            ignoredDrawer.innerHTML = `
+              <div class="al-section-hd"><span class="al-section-title">已隐藏端口（点击恢复显示）</span></div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${ignored.map((p) => `<button type="button" class="al-chip al-mono" data-restore-port="${p}">:${p} × 恢复</button>`).join('')}
+              </div>
+            `
+          }
         }
       } else {
         ignoredDrawer.style.display = 'none'
@@ -296,17 +326,17 @@ export function createOpsView({ store, transport }) {
         return true
       })
 
-      // 渲染顶部 Vibe 端口可视化速览条（最多 8 个核心端口，快速预览/复制）
+      // 渲染顶部 Vibe 端口可视化速览条（最多 8 个核心端口，拆开技术栈与 LAN 徽标，点击联动下方详情）
       const flatPorts = []
       for (const g of groups) {
         for (const pt of (g.ports || [])) {
           if (ignoredSet.has(pt.port)) continue
-          flatPorts.push({ ...pt, stack: g.self ? '爱丽丝' : (g.stack || g.categoryLabel || g.name), ik: mapOpsStackToIcon(g), title: g.title || g.name })
+          flatPorts.push({ ...pt, pid: g.pid, stack: g.self ? '爱丽丝' : (g.stack || g.categoryLabel || g.name), ik: mapOpsStackToIcon(g), title: g.title || g.name })
           if (flatPorts.length >= 8) break
         }
         if (flatPorts.length >= 8) break
       }
-      const stripSig = flatPorts.map((x) => `${x.port}:${x.lanExposed}:${x.stack}`).join('|')
+      const stripSig = flatPorts.map((x) => `${x.port}:${x.pid}:${x.lanExposed}:${x.stack}`).join('|')
       if (portStrip.dataset.sig !== stripSig) {
         portStrip.dataset.sig = stripSig
         if (!flatPorts.length) {
@@ -314,10 +344,13 @@ export function createOpsView({ store, transport }) {
         } else {
           portStrip.style.display = ''
           portStrip.innerHTML = flatPorts.map((p) => `
-            <div class="al-port-tile">
+            <div class="al-port-tile" data-tile-pid="${p.pid}" style="cursor:pointer">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
                 <span style="display:inline-flex;align-items:center;gap:6px">${getAgentIconHtml(p.ik, 18)}<strong class="al-mono" style="font-size:13px;color:var(--ink-1)">:${p.port}</strong></span>
-                <span class="al-pill ${p.lanExposed ? 'is-warn' : ''}">${escHtml(p.stack)}</span>
+                <span style="display:inline-flex;gap:4px;flex-shrink:0">
+                  <span class="al-pill">${escHtml(p.stack)}</span>
+                  ${p.lanExposed ? '<span class="al-pill is-warn">LAN</span>' : ''}
+                </span>
               </div>
               <div style="font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(p.title)}</div>
               <div style="display:flex;gap:5px;margin-top:2px">
@@ -326,15 +359,6 @@ export function createOpsView({ store, transport }) {
               </div>
             </div>
           `).join('')
-          portStrip.querySelectorAll('[data-tile-open]').forEach((b) => {
-            b.addEventListener('click', () => transport.postAction('/__alice/open', { kind: 'url', value: b.dataset.tileOpen }))
-          })
-          portStrip.querySelectorAll('[data-tile-copy]').forEach((b) => {
-            b.addEventListener('click', async () => {
-              const ok = await copyTextSafe(b.dataset.tileCopy)
-              store.showToast(ok ? '已复制 ' + b.dataset.tileCopy : '复制失败')
-            })
-          })
         }
       }
 

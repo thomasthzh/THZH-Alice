@@ -12,6 +12,48 @@ import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, statSy
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
+import { openAsar, readEntry } from './asar/read.mjs'
+import { findHostAsarCandidates } from './platform.mjs'
+import { safeLoadJson } from './state-store.mjs'
+
+/**
+ * 只读探测 Antigravity 宿主 app.asar 的补丁健康态：
+ * 精准区分 patched / unpatched_upgraded（宿主自动更新覆写失活！）/ unpatched / not_installed
+ */
+export function inspectAntigravityPatchState({ stateDir = '', port = 50100, asarPath = '' } = {}) {
+  const targetAsar = asarPath || findHostAsarCandidates().find((p) => p && existsSync(p)) || ''
+  if (!targetAsar) {
+    return { status: 'not_installed', asarPath: '', hostVersion: '', manifestHostVersion: '', needsRepair: false }
+  }
+  try {
+    const asar = openAsar(targetAsar)
+    let hostVersion = 'unknown'
+    try {
+      const pkg = readEntry(asar, '/package.json')
+      if (pkg) hostVersion = JSON.parse(pkg.toString('utf8')).version || 'unknown'
+    } catch {}
+    const mainTxt = (readEntry(asar, '/dist/main.js') || Buffer.alloc(0)).toString('utf8')
+    const lsTxt = (readEntry(asar, '/dist/lsDefaults.js') || Buffer.alloc(0)).toString('utf8')
+    const hasMainHook = mainTxt.includes('/* thzh-alice-pet v')
+    const hasEndpoint = lsTxt.includes(`127.0.0.1:${port}`) || !lsTxt
+    const manifest = stateDir ? safeLoadJson(join(stateDir, 'install-manifest.json'), () => null) : null
+    const manifestHostVersion = String(manifest?.hostVersion || '')
+
+    if (hasMainHook && hasEndpoint) {
+      return { status: 'patched', asarPath: targetAsar, hostVersion, manifestHostVersion, needsRepair: false }
+    }
+    const upgraded = Boolean(manifestHostVersion && hostVersion !== 'unknown' && manifestHostVersion !== hostVersion)
+    return {
+      status: upgraded ? 'unpatched_upgraded' : 'unpatched',
+      asarPath: targetAsar,
+      hostVersion,
+      manifestHostVersion,
+      needsRepair: true,
+    }
+  } catch (e) {
+    return { status: 'error', asarPath: targetAsar, hostVersion: '', manifestHostVersion: '', needsRepair: false, error: e.message }
+  }
+}
 
 const VALID_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max'])
 
@@ -295,13 +337,19 @@ export function scanInstalledAgents(opts = {}) {
   const services = Array.isArray(opts.services) ? opts.services : []
   const radarSummary = opts.radarSummary || null
 
-  // 1. Antigravity 实时证据（彻底告别硬编码 online: true）
+  // 1. Antigravity 实时证据 + 宿主 app.asar 补丁健康自检（感知自动更新覆写失活！）
   const agInstalled = existsSync(agHome)
+  const agPatch = inspectAntigravityPatchState({ stateDir: opts.stateDir || '', port, asarPath: opts.asarPath || '' })
   const agService = services.find((s) => s.stackId === 'antigravity' || s.port === 9222 || /antigravity|language_server/i.test(String(s.name || '')))
   const agRecentSessionAt = probeRecentDirMtime(join(agHome, 'brain'))
   const agActiveRecent = agRecentSessionAt > 0 && (nowMs - agRecentSessionAt) < 30 * 60 * 1000
   const agOnline = Boolean(agService || agActiveRecent)
   const agStatus = !agInstalled ? 'not_installed' : agService ? 'active' : agActiveRecent ? 'ready' : 'idle'
+  const agPatchWarn = agPatch.status === 'unpatched_upgraded'
+    ? `Antigravity 已更新至 v${agPatch.hostVersion}（原补丁 v${agPatch.manifestHostVersion} 已失效），点击一键无损续补`
+    : agPatch.status === 'unpatched'
+      ? `检测到 Antigravity v${agPatch.hostVersion} 尚未注入爱丽丝代理补丁，点击一键注入`
+      : ''
 
   // 2. Codex · Astra 6.2 实时证据
   const codexCfgPath = join(codexHome, 'config.toml')
@@ -357,7 +405,10 @@ export function scanInstalledAgents(opts = {}) {
       refusalRetry: true,
       crossCloudFallback: true,
       gateway: `http://127.0.0.1:${port}`,
-      warning: legacyProxy ? `检测到旧版残留代理 (PID ${legacyProxy.pid})，建议切换统一内核` : '',
+      patchStatus: agPatch.status,
+      hostVersion: agPatch.hostVersion,
+      needsRepair: agPatch.needsRepair,
+      warning: agPatchWarn || (legacyProxy ? `检测到旧版残留代理 (PID ${legacyProxy.pid})，建议切换统一内核` : ''),
     },
     {
       id: 'codex',

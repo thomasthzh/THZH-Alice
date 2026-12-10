@@ -3,13 +3,20 @@
  *
  * 支持子命令：
  *   alice-core [--serve] [--port 50100]
- *   alice-core --install [--dry-run]
- *   alice-core --rollback [--dry-run]
+ *   alice-core --install [--dry-run]     -> 退出码 0=成功 / 2=Antigravity 占用需关闭 / 1=失败
+ *   alice-core --rollback [--dry-run]    -> 完整无损回滚（Rules + Codex + Antigravity app.asar）
  */
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { startAliceProxy } from './proxy.mjs'
-import { archiveConflictingStartups, injectCodex, patchAsar, rollbackCodex, rollbackRules, updateRules } from './install.mjs'
+import { safeLoadJson } from './state-store.mjs'
+import {
+  archiveConflictingStartups,
+  injectCodex,
+  patchAsar,
+  runRollback,
+  updateRules,
+} from './install.mjs'
 
 const args = process.argv.slice(2)
 const hasFlag = (f) => args.includes(f)
@@ -49,29 +56,49 @@ if (dataDir !== rootDir && !existsSync(userCfg) && existsSync(tplCfg)) {
   try { copyFileSync(tplCfg, userCfg) } catch {}
 }
 
+const cfgObj = safeLoadJson(existsSync(userCfg) ? userCfg : tplCfg, () => ({ port: 50100 }))
+const effectivePort = Number(getArg('--port', '0')) || Number(cfgObj?.port || 50100)
+
 if (hasFlag('--install')) {
   const apply = !hasFlag('--dry-run')
-  archiveConflictingStartups({ apply, stateDir })
-  updateRules({ apply, rootDir })
-  injectCodex({ apply, port: 50100 })
-  patchAsar(apply, { rootDir, stateDir })
-  process.exit(0)
+  try {
+    const startupRes = archiveConflictingStartups({ apply, stateDir })
+    const ruleRes = updateRules({ apply, rootDir })
+    const codexRes = injectCodex({ apply, port: effectivePort })
+    const agRes = patchAsar(apply, { rootDir, stateDir, dataDir })
+    const summary = {
+      ok: agRes.status !== 'error' && codexRes.status !== 'error',
+      port: effectivePort,
+      rules: ruleRes.status,
+      codex: codexRes.status,
+      antigravity: agRes.status,
+      hostVersion: agRes.hostVersion || '',
+      archivedStartups: startupRes.archived.length,
+      error: agRes.error || codexRes.error || '',
+    }
+    console.log('ALICE_INSTALL_JSON=' + JSON.stringify(summary))
+    if (agRes.status === 'busy') process.exit(2)
+    process.exit(summary.ok ? 0 : 1)
+  } catch (e) {
+    console.log('ALICE_INSTALL_JSON=' + JSON.stringify({ ok: false, error: e.message }))
+    process.exit(1)
+  }
 }
 
 if (hasFlag('--rollback')) {
   const apply = !hasFlag('--dry-run')
-  if (apply) rollbackRules()
-  rollbackCodex({ apply })
-  process.exit(0)
-}
+  runRollback(apply, { rootDir, stateDir })
+    .then(() => process.exit(0))
+    .catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
+} else {
+  const portOverride = Number(getArg('--port', '0'))
+  const proxyOpts = {
+    allowSelfReplace: true,
+    stateDir,
+    logDir,
+    configPath: userCfg,
+  }
+  if (portOverride > 0) proxyOpts.port = portOverride
 
-const portOverride = Number(getArg('--port', '0'))
-const proxyOpts = {
-  allowSelfReplace: true,
-  stateDir,
-  logDir,
-  configPath: userCfg,
+  startAliceProxy(proxyOpts)
 }
-if (portOverride > 0) proxyOpts.port = portOverride
-
-startAliceProxy(proxyOpts)

@@ -44,6 +44,18 @@ function findVcvars64() {
   return ''
 }
 
+function findBunBinary() {
+  if (!IS_WIN) return 'bun'
+  const candidates = [
+    join(homedir(), '.bun', 'bin', 'bun.exe'),
+    join(process.env.LOCALAPPDATA || '', 'bun', 'bin', 'bun.exe'),
+  ]
+  for (const c of candidates) {
+    if (c && existsSync(c)) return c
+  }
+  return 'bun.exe'
+}
+
 function main() {
   const triple = getHostTriple()
   const ext = IS_WIN ? '.exe' : ''
@@ -52,10 +64,10 @@ function main() {
   mkdirSync(DIST_DIR, { recursive: true })
 
   console.log(`[1/3] 编译零 Node 依赖 Sidecar -> ${sidecarPath}`)
-  const bunRes = spawnSync('bun', ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--compile', '--outfile', sidecarPath], {
+  const bunBin = findBunBinary()
+  const bunRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--compile', '--outfile', sidecarPath], {
     cwd: ROOT,
     stdio: 'inherit',
-    shell: IS_WIN,
   })
   if (bunRes.status !== 0) process.exit(bunRes.status || 1)
 
@@ -98,7 +110,7 @@ function main() {
     const nsisDir = join(bundleRoot, 'nsis')
     if (existsSync(nsisDir)) {
       for (const f of readdirSync(nsisDir)) {
-        if (f.endsWith('.exe')) {
+        if (f.endsWith('.exe') && f.includes(PKG.version)) {
           const outName = `THZH-Alice-v${PKG.version}-x64-setup.exe`
           copyFileSync(join(nsisDir, f), join(DIST_DIR, outName))
           const mb = (statSync(join(DIST_DIR, outName)).size / 1048576).toFixed(1)

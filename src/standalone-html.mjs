@@ -7,11 +7,11 @@
  *  2. 彻底消灭 32 条 !important 样式覆盖、双状态源脱节、与点击侧边栏导致 mousedown 关死面板的幽灵 Bug。
  *  3. 侧边栏、52px 顶栏、四视图画布与 Command Palette 全部运行在单一 mountAliceApp(layout: 'console') 中。
  */
-export function buildStandaloneConsoleHtml({ version = '14.0.0', port = 50100, ipcToken = '', cssHash = '', jsHash = '' }) {
+export function buildStandaloneConsoleHtml({ version = '15.1.0', port = 50100, ipcToken = '', cssHash = '', jsHash = '' }) {
   const cssUrl = cssHash ? `/__alice/assets/alice-ui.${cssHash}.css` : '/__alice/assets/alice-ui.css'
   const jsUrl = jsHash ? `/__alice/assets/alice-ui.${jsHash}.js` : '/__alice/assets/alice-ui.js'
   const safeTok = JSON.stringify(String(ipcToken || ''))
-  const safeVer = JSON.stringify(String(version || '14.0.0'))
+  const safeVer = JSON.stringify(String(version || '15.1.0'))
   const p = Number(port || 50100)
 
   return `<!doctype html>

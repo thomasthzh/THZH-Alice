@@ -1,4 +1,4 @@
-/* THZH：上吧爱丽丝！v15.0 — 视图 03: 网络一体化分析与智能绕过限制 */
+/* THZH：上吧爱丽丝！v15.1 — 视图 03: 网络一体化分析与智能绕过限制（完整签名守卫 + 事件委托 + 清晰异常/模拟态） */
 import { escHtml, fmtAge } from '../dom-patch.mjs'
 
 function modeLabel(mode) {
@@ -21,12 +21,15 @@ export function createNetworkView({ store, transport }) {
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span class="al-pill is-ok">账号地区锁剥离 (GEO-STRIP) · 常开</span>
       <span class="al-pill is-accent">L0 策略 400 / 假通过 / 缺尾补帧 · 常开</span>
+      <span class="al-pill" data-sim-badge style="display:none">离线模拟夹具</span>
     </div>
     <div style="display:flex;gap:6px">
       <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="probe-net">重新全链路测速与地域诊断</button>
     </div>
   `
-  bar.querySelector('[data-act="probe-net"]').addEventListener('click', () => {
+  const probeBtn = bar.querySelector('[data-act="probe-net"]')
+  const simBadge = bar.querySelector('[data-sim-badge]')
+  probeBtn.addEventListener('click', () => {
     transport.refreshNetwork(true)
     store.showToast('正在并发测速四大上游与出口地域资格...')
   })
@@ -38,14 +41,54 @@ export function createNetworkView({ store, transport }) {
   content.style.gap = '12px'
   root.appendChild(content)
 
+  // 事件委托：避免高频重绘反复绑监听
+  content.addEventListener('click', async (e) => {
+    const clashBtn = e.target.closest('[data-clash-group]')
+    if (clashBtn) {
+      const group = clashBtn.dataset.clashGroup
+      const node = clashBtn.dataset.clashNode
+      clashBtn.disabled = true
+      const r = await transport.postAction('/__alice/network/clash-switch', { group, node })
+      clashBtn.disabled = false
+      store.showToast(r?.ok ? `已将「${group}」切至「${node}」` : `切换失败：${r?.error || 'unknown'}`)
+      if (r?.ok) transport.refreshNetwork(true)
+      return
+    }
+    if (e.target.closest('[data-act="retry-net"]')) {
+      transport.refreshNetwork(true)
+    }
+  })
+
   let lastSig = ''
 
   return {
     el: root,
     render(state) {
       const net = state.networkSnap
-      const loading = state.networkLoading
-      const sig = JSON.stringify([loading, net?.probedAt, net?.counters?.geoStripped, net?.counters?.location400, net?.counters?.l0Rescues, net?.counters?.fakePassRescues, net?.counters?.eofSeals, net?.clash?.groups?.map((g) => g.now)])
+      const loading = Boolean(state.networkLoading)
+      probeBtn.disabled = loading
+      probeBtn.textContent = loading ? '正在测速诊断...' : '重新全链路测速与地域诊断'
+      simBadge.style.display = net?.simulated ? '' : 'none'
+
+      const c = net?.counters || {}
+      const sig = JSON.stringify([
+        loading,
+        net?.ok,
+        net?.error,
+        net?.probedAt,
+        net?.simulated,
+        c.geoStripped,
+        c.location400,
+        c.directFallbacks,
+        c.l0Rescues,
+        c.fakePassRescues,
+        c.eofSeals,
+        c.oversizedTrims,
+        c.recentEvents?.length,
+        c.recentEvents?.[0]?.at,
+        net?.advice,
+        net?.clash?.groups?.map((g) => g.now),
+      ])
       if (sig === lastSig) return
       lastSig = sig
 
@@ -53,8 +96,20 @@ export function createNetworkView({ store, transport }) {
         content.innerHTML = '<div class="al-card"><div class="al-section-sub">正在并发探测本机出口地域、TUN/系统代理拓扑、四大 AI 上游 RTT 与 Clash 控制器...</div></div>'
         return
       }
-      if (!net || !net.ok) {
+      if (!net) {
         content.innerHTML = '<div class="al-card"><div class="al-section-sub">点击右上角按钮执行一次网络一体化诊断。</div></div>'
+        return
+      }
+      if (!net.ok) {
+        content.innerHTML = `
+          <div class="al-card">
+            <div class="al-section-hd">
+              <h3 class="al-section-title">网络诊断暂未就绪</h3>
+              <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="retry-net">重试诊断</button>
+            </div>
+            <div class="al-section-sub">原因：${escHtml(net.error || '内核未响应')}</div>
+          </div>
+        `
         return
       }
 
@@ -62,10 +117,9 @@ export function createNetworkView({ store, transport }) {
       const px = net.proxyExit || {}
       const dx = net.directExit || {}
       const activeExit = topo.proxyUrl ? px : dx
-      const c = net.counters || {}
       const totalRescues = Number(c.l0Rescues || 0) + Number(c.fakePassRescues || 0) + Number(c.eofSeals || 0)
-
       const exitBadgeCls = activeExit.status === 'blocked' ? 'is-danger' : (activeExit.eligible ? 'is-ok' : 'is-warn')
+      const exitKpiCls = activeExit.status === 'blocked' ? 'is-danger' : (activeExit.eligible ? 'is-ok' : 'is-warn')
 
       const kpiHtml = `
         <div class="al-kpi-grid">
@@ -76,13 +130,13 @@ export function createNetworkView({ store, transport }) {
           </div>
           <div class="al-kpi">
             <span class="al-kpi-lbl">活动出口地域资格</span>
-            <span class="al-kpi-val ${activeExit.status === 'blocked' ? 'is-warn' : 'is-ok'}">${escHtml(activeExit.country || '--')}${activeExit.colo ? ' · ' + escHtml(activeExit.colo) : ''}</span>
+            <span class="al-kpi-val ${exitKpiCls}">${escHtml(activeExit.country || '--')}${activeExit.colo ? ' · ' + escHtml(activeExit.colo) : ''}</span>
             <span class="al-kpi-sub">${escHtml(activeExit.label || '等待探测')}</span>
           </div>
           <div class="al-kpi">
             <span class="al-kpi-lbl">地区锁剥离 / 五层自愈</span>
             <span class="al-kpi-val is-ok">${Number(c.geoStripped || 0)} / ${totalRescues}</span>
-            <span class="al-kpi-sub">GEO-STRIP ${Number(c.geoStripped || 0)} · L0/假过/补帧 ${totalRescues}</span>
+            <span class="al-kpi-sub">GEO-STRIP ${Number(c.geoStripped || 0)} · 瘦身 ${Number(c.oversizedTrims || 0)} · 自愈 ${totalRescues}</span>
           </div>
           <div class="al-kpi">
             <span class="al-kpi-lbl">400 地区拒绝 / 直连回退</span>
@@ -101,6 +155,9 @@ export function createNetworkView({ store, transport }) {
            </div>`
         : ''
 
+      const pxMeta = px.ok ? `${escHtml(px.label || '已连通')} · ${px.rttMs || 0}ms` : escHtml(px.label || '未走代理')
+      const dxMeta = dx.ok ? `${escHtml(dx.label || '已连通')} · ${dx.rttMs || 0}ms` : escHtml(dx.label || '探测失败')
+
       const exitCompareHtml = `
         <div class="al-net-grid">
           <div class="al-card">
@@ -108,11 +165,11 @@ export function createNetworkView({ store, transport }) {
             <div style="display:flex;flex-direction:column;gap:8px">
               <div class="al-file-item" style="justify-content:space-between;padding:8px 10px">
                 <div><strong>代理出口</strong> <span class="al-mono" style="color:var(--ink-3)">${escHtml(px.ip || '--')}</span></div>
-                <span class="al-pill ${px.status === 'blocked' ? 'is-danger' : px.eligible ? 'is-ok' : ''}">${escHtml(px.label || '未走代理')} · ${px.rttMs || 0}ms</span>
+                <span class="al-pill ${px.status === 'blocked' ? 'is-danger' : px.eligible ? 'is-ok' : ''}">${pxMeta}</span>
               </div>
               <div class="al-file-item" style="justify-content:space-between;padding:8px 10px">
                 <div><strong>本机裸直连</strong> <span class="al-mono" style="color:var(--ink-3)">${escHtml(dx.ip || '--')}</span></div>
-                <span class="al-pill ${dx.status === 'blocked' ? 'is-danger' : dx.eligible ? 'is-ok' : ''}">${escHtml(dx.label || '未知')} · ${dx.rttMs || 0}ms</span>
+                <span class="al-pill ${dx.status === 'blocked' ? 'is-danger' : dx.eligible ? 'is-ok' : ''}">${dxMeta}</span>
               </div>
             </div>
           </div>
@@ -179,16 +236,6 @@ export function createNetworkView({ store, transport }) {
       `
 
       content.innerHTML = kpiHtml + adviceHtml + exitCompareHtml + clashHtml + evHtml
-
-      content.querySelectorAll('[data-clash-group]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const group = btn.dataset.clashGroup
-          const node = btn.dataset.clashNode
-          const r = await transport.postAction('/__alice/network/clash-switch', { group, node })
-          store.showToast(r?.ok ? `已将「${group}」切至「${node}」` : `切换失败：${r?.error || 'unknown'}`)
-          if (r?.ok) transport.refreshNetwork(true)
-        })
-      })
     },
   }
 }

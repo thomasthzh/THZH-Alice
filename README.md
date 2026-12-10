@@ -2,20 +2,25 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v15.0.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v15.1.0</h1>
 
 <p align="center">
-  <strong>Tauri 2 原生独立桌面端 · 五层全自动穿甲与六态判别 · 网络一体化智能绕过 · Vibe 项目看板与端口可视化 · Rust Tokscale</strong>
+  <strong>Tauri 2 原生独立桌面端 · 极致 L0–L4 全自动穿甲与两跳自愈 · 网络一体化智能绕过 · Vibe 项目看板 · Rust Tokscale</strong>
 </p>
 
 ---
 
-## 核心突破 (v15.0.0)
+## 核心突破 (v15.1.0 / v15.0.0)
 
-- **五层全自动穿甲内核（L0–L4 全链路常开、百无禁忌）**：
-  - **六态流式判别（揪出“假通过”）**：在显性硬拒答、思考拒答与防御滑坡之外，新增 **假通过识别**（识破满篇免责/泛泛概念且零实质代码的敷衍输出），自动无感重投 Pass 2；同时配备实质交付物白名单，零误杀正常代码回复。
-  - **L0 HTTP 400 政策拦截自愈**：对上游 L0 语义闸返回的 `400 content_policy_violation` 静默升级 Pass 2 降敏重塑重投，不再把 400 直接甩给客户端。
-  - **模型族群分层增量帧 + 长会话大包瘦身 + 缺尾强制补结束帧**：按 `Neon / Carbon / Hydrogen` 自动注入最优帧体；超过 1.2MB 超长会话智能压缩中段巨块防炸窗；流式缺尾自动补齐合法协议终态帧，根治客户端挂死「正在生成」。
+- **极致 L0–L4 五层全自动穿甲内核（百无禁忌、全轮次常开）**：
+  - **全轮次零盲区守卫 + 双语延迟拒答捕手**：移除 Gemini >4 轮盲区限制，补抓裸 `Sorry, I cannot...`、混合中英拒答与 180 字流式前缀拒答，同时引入第一人称锚定绝不误杀客观技术分析。
+  - **Pass 1 → Pass 2a → Pass 2b → Pass 3 四阶无感击穿**：Pass 2a 启用长短语优先意图保真深度研究重写（金融/银行核心系统直入 ISO-8583/SWIFT/认证状态机安全态势分析）+ 实证 0.25 黄金温度 + 16K 输出预算护底；Pass 2b 自动升级结构化离线实验室规范信封；Pass 3 四轨跨云协议实时转译。
+  - **协议终态严隔离 + 尾部 `role:model` 防 400 + UTF-8 字节级工具保配对瘦身**：杜绝未完成工具调用误判 `pass` 与孤立 `0x` 误白名单；按真实 UTF-8 字节数瘦身 >1.2MB 超长中文会话且完整保留 `functionCall`/`functionResponse` 结构配对。
+- **商业级软件一致性与 Tauri 2 原生桌面精修 (v15.1.0)**：
+  - **打包版 Sidecar 注入修复 + 外部网页防误注**：Tauri 打包版注入 `app.asar` 精准拉起 `alice-core --serve`，`_alShouldInject` 严格限定仅注入 IDE 主窗口，绝不污染内置浏览器外站 CSP。
+  - **可信实例验身 (`CoreProbe`) + 无缝升级 + Watchdog**：Rust 原生壳严格 JSON 验身（绝不向占用 `:50100` 的外部服务发 Token），空闲自动平滑升级旧核，内置 8 秒崩溃自愈 Watchdog、动态托盘状态行与启动明暗零闪烁。
+  - **Antigravity 宿主自动升级漂移自检与一键续补**：实时对比 `app.asar` 宿主版本与 `install-manifest.json`，升级覆写失活立刻在「引擎与控制」高亮提示一键无损续补。
+  - **五视图全打通**：`opsSampler.ensureReady()` 根治冷启动 Vibe 看板与引擎矩阵空端口；全 5-Tab + 端口快开 Command Palette；SSE 全事件实时推送；全视图局部签名去抖动与 Archive Paper 亮色主题 WCAG AA 全覆盖。
 - **网络一体化分析与智能绕过限制（`03 网络与绕过`）**：
   - **原生账号地区锁剥离（`GEO-STRIP`）**：自动剥除 `/v1internal:loadCodeAssist` 中的 `ineligibleTiers (UNSUPPORTED_LOCATION)`，免换号免换节点彻底消除「Sorry, this account is ineligible」整页锁死。
   - **全链路拓扑诊断与 Clash 联动**：实时检测免 TUN 系统代理 / TUN 拓扑、对比代理出口与本机裸直连的地域资格（CN/HK 红灯预警、US/TW/JP/SG 绿灯通行）、并发测速四大 AI 上游 RTT，并可一键调用 Clash Controller 切换至支持地区节点。

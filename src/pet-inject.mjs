@@ -10,7 +10,7 @@ export { getUiBundleAssets }
 /**
  * 构建完整 IDE 注入渲染脚本（Shadow DOM + Constructable Stylesheets + Keyed DOM Diff）
  */
-export function buildPetRendererScript(port = 50100, ipcToken = '', version = '14.0.0') {
+export function buildPetRendererScript(port = 50100, ipcToken = '', version = '15.1.0') {
   return buildIdeOverlayScript(port, ipcToken, version)
 }
 

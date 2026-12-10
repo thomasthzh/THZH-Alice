@@ -115,6 +115,10 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
       await runSample(force)
       return { ok: true, revision, sampledAt, ...projectOpsView(rawAll, includeInternal) }
     },
+    async ensureReady() {
+      if (sampledAt === 0) await runSample(false)
+      return rawAll
+    },
     getCachedAll() {
       return rawAll
     },

@@ -96,11 +96,24 @@ export function createRadarView({ store, transport }) {
   toolbar.append(filterRow, rightTools)
   root.appendChild(toolbar)
 
-  // Vibe 项目看板画布（项目卡片 = 全部活跃 Agent + Git 状态 + 同项目本地监听端口一键预览！）
+  // Vibe 项目看板画布（事件委托 + 签名防抖动 + 引擎筛选同步！）
   const vibeBoardEl = document.createElement('div')
   vibeBoardEl.className = 'al-vibe-grid'
   vibeBoardEl.style.display = 'none'
+  vibeBoardEl.addEventListener('click', async (e) => {
+    const urlBtn = e.target.closest('[data-vibe-url]')
+    if (urlBtn) {
+      const r = await transport.postAction('/__alice/open', { kind: 'url', value: urlBtn.dataset.vibeUrl })
+      store.showToast(r?.ok ? ('已打开本地端口 ' + urlBtn.dataset.vibeUrl) : '打开端口失败')
+      return
+    }
+    const taskBtn = e.target.closest('[data-vibe-task]')
+    if (taskBtn) {
+      store.setUi({ taskViewMode: 'stream', selectedTaskId: taskBtn.dataset.vibeTask, handoffResult: null }, 'tasks')
+    }
+  })
   root.appendChild(vibeBoardEl)
+  let lastVibeSig = ''
 
   // 双栏主画布：42% 列表 + 58% Sticky Inspector
   const split = document.createElement('div')
@@ -317,6 +330,8 @@ export function createRadarView({ store, transport }) {
       const isVibe = u.taskViewMode === 'vibe'
       viewModeBtn.classList.toggle('is-active', isVibe)
       setText(viewModeBtn, isVibe ? '返回会话流' : `Vibe 看板 (${(state.vibeProjects || []).length})`)
+      subBtn.style.display = isVibe ? 'none' : ''
+      archBtn.style.display = isVibe ? 'none' : ''
 
       if (document.activeElement !== searchInput && searchInput.value !== u.taskSearch) {
         searchInput.value = u.taskSearch
@@ -328,9 +343,17 @@ export function createRadarView({ store, transport }) {
       if (isVibe) {
         split.style.display = 'none'
         vibeBoardEl.style.display = ''
-        const projs = (state.vibeProjects || []).filter((p) => !q || `${p.workspace} ${p.branch} ${p.agents.join(' ')}`.toLowerCase().includes(q))
+        const projs = (state.vibeProjects || []).filter((p) => {
+          if (u.taskAgentFilter !== 'all' && !(p.agents || []).includes(u.taskAgentFilter)) return false
+          if (q && !`${p.workspace} ${p.branch} ${(p.agents || []).join(' ')} ${(p.ports || []).map((x) => x.port).join(' ')}`.toLowerCase().includes(q)) return false
+          return true
+        })
+        const vibeSig = JSON.stringify(projs.map((p) => [p.workspace, p.runningCount, p.askingCount, p.totalCount, p.branch, p.gitDirty, p.latestMtime, p.agents, p.ports, p.tasks?.map((t) => t.id + ':' + t.mtime)]))
+        if (vibeSig === lastVibeSig) return
+        lastVibeSig = vibeSig
+
         if (!projs.length) {
-          vibeBoardEl.innerHTML = '<div class="al-empty">暂无活跃 Vibe 项目工作区，启动任意本地 Agent 会话后自动聚合。</div>'
+          vibeBoardEl.innerHTML = '<div class="al-empty">当前筛选条件下暂无活跃 Vibe 项目工作区，可切换引擎筛选或启动任意本地 Agent 会话。</div>'
         } else {
           vibeBoardEl.innerHTML = projs.map((p) => `
             <div class="al-vibe-card">
@@ -350,7 +373,7 @@ export function createRadarView({ store, transport }) {
               </div>
               ${(p.ports || []).length
                 ? `<div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:4px">
-                     ${p.ports.map((pt) => `<button type="button" class="al-chip al-mono" data-vibe-url="${escHtml(pt.url)}" title="${escHtml(pt.name)} (PID ${pt.pid})">:${pt.port} ${escHtml(pt.stack || pt.name)}</button>`).join('')}
+                     ${p.ports.map((pt) => `<button type="button" class="al-chip al-mono" data-vibe-url="${escHtml(pt.url)}" title="${escHtml(pt.name)} (PID ${pt.pid})">:${pt.port} ${escHtml(pt.stack || pt.name)}${pt.lanExposed ? ' · LAN' : ''}</button>`).join('')}
                    </div>`
                 : ''}
               <div style="display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--border)">
@@ -364,17 +387,6 @@ export function createRadarView({ store, transport }) {
               </div>
             </div>
           `).join('')
-          vibeBoardEl.querySelectorAll('[data-vibe-url]').forEach((b) => {
-            b.addEventListener('click', async () => {
-              await transport.postAction('/__alice/open', { kind: 'url', value: b.dataset.vibeUrl })
-              store.showToast('已打开本地端口 ' + b.dataset.vibeUrl)
-            })
-          })
-          vibeBoardEl.querySelectorAll('[data-vibe-task]').forEach((b) => {
-            b.addEventListener('click', () => {
-              store.setUi({ taskViewMode: 'stream', selectedTaskId: b.dataset.vibeTask }, 'tasks')
-            })
-          })
         }
         return
       }

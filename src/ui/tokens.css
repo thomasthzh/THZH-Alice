@@ -55,6 +55,18 @@
   --stream-b: #34d399;
   --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+
+  /* 10 类上下文构成深色高对比色板 */
+  --ctx-toolResults: #38bdf8;
+  --ctx-modelReplies: #a78bfa;
+  --ctx-userMessages: #34d399;
+  --ctx-compactedSummary: #fbbf24;
+  --ctx-systemTools: #818cf8;
+  --ctx-systemPrompt: #fb923c;
+  --ctx-userRules: #f472b6;
+  --ctx-skills: #2dd4bf;
+  --ctx-mcpTools: #60a5fa;
+  --ctx-subagentNotices: #94a3b8;
 }
 
 :host([data-theme="light"]),
@@ -93,4 +105,16 @@
   --stream-b: #1f6b47;
   --shadow-panel: 0 14px 36px rgba(28, 26, 22, 0.16), 0 0 0 1px rgba(28, 26, 22, 0.08);
   --shadow-sm: 0 1px 4px rgba(28, 26, 22, 0.10);
+
+  /* 10 类上下文构成暖纸墨彩高对比色板（WCAG AA >= 4.5:1 on #fdfcfa） */
+  --ctx-toolResults: #0369a1;
+  --ctx-modelReplies: #6d28d9;
+  --ctx-userMessages: #15803d;
+  --ctx-compactedSummary: #b45309;
+  --ctx-systemTools: #4338ca;
+  --ctx-systemPrompt: #c2410c;
+  --ctx-userRules: #be185d;
+  --ctx-skills: #0f766e;
+  --ctx-mcpTools: #1d4ed8;
+  --ctx-subagentNotices: #475569;
 }

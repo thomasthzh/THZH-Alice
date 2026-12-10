@@ -9,6 +9,7 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+use serde::Deserialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
@@ -17,8 +18,32 @@ use tauri_plugin_opener::OpenerExt;
 
 const ALICE_PORT: u16 = 50100;
 const ALICE_CONSOLE_URL: &str = "http://127.0.0.1:50100/";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_PROBE_BYTES: u64 = 16 * 1024;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Deserialize)]
+struct AliveInfo {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    pid: u32,
+    #[serde(default)]
+    active: u32,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Clone)]
+enum CoreProbe {
+    Absent,
+    ForeignListener,
+    LegacyAlice(AliveInfo),
+    VerifiedAlice(AliveInfo),
+}
 
 struct CoreState {
     child: Option<Child>,
@@ -26,6 +51,17 @@ struct CoreState {
     root_dir: PathBuf,
     data_dir: PathBuf,
     sidecar_bin: Option<PathBuf>,
+}
+
+fn semver_lt(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> [u32; 3] {
+        let mut out = [0u32; 3];
+        for (i, part) in s.trim_start_matches('v').split('.').take(3).enumerate() {
+            out[i] = part.parse::<u32>().unwrap_or(0);
+        }
+        out
+    };
+    parse(a) < parse(b)
 }
 
 fn resolve_data_dir(app: &AppHandle) -> PathBuf {
@@ -37,7 +73,17 @@ fn resolve_data_dir(app: &AppHandle) -> PathBuf {
     if let Ok(dir) = app.path().app_local_data_dir() {
         return dir;
     }
-    std::env::temp_dir().join("THZH-Alice")
+    #[cfg(debug_assertions)]
+    {
+        return std::env::temp_dir().join("THZH-Alice");
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("data")))
+            .unwrap_or_else(|| std::env::temp_dir().join("THZH-Alice"))
+    }
 }
 
 fn resolve_root_dir(app: &AppHandle) -> PathBuf {
@@ -58,73 +104,115 @@ fn resolve_root_dir(app: &AppHandle) -> PathBuf {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for candidate in [
-                dir.join("resources"),
-                dir.to_path_buf(),
-                dir.join("..").join("..").join(".."),
-                dir.join("..").join("..").join("..").join(".."),
-            ] {
+            for candidate in [dir.join("resources"), dir.to_path_buf()] {
                 if candidate.join("assets").join("alice-frame.txt").exists() {
                     return candidate;
                 }
             }
+            #[cfg(debug_assertions)]
+            {
+                for dev_candidate in [
+                    dir.join("..").join("..").join(".."),
+                    dir.join("..").join("..").join("..").join(".."),
+                ] {
+                    if dev_candidate.join("assets").join("alice-frame.txt").exists() {
+                        return dev_candidate;
+                    }
+                }
+            }
         }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    #[cfg(debug_assertions)]
+    {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        app.path().resource_dir().unwrap_or_else(|_| PathBuf::from("."))
+    }
 }
 
 fn resolve_sidecar_bin() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     #[cfg(target_os = "windows")]
-    let names = [
-        "alice-core.exe",
-        "alice-core-x86_64-pc-windows-msvc.exe",
-    ];
-    #[cfg(not(target_os = "windows"))]
-    let names = [
-        "alice-core",
-        "alice-core-aarch64-apple-darwin",
-        "alice-core-x86_64-apple-darwin",
-        "alice-core-x86_64-unknown-linux-gnu",
-    ];
+    let names = ["alice-core.exe", "alice-core-x86_64-pc-windows-msvc.exe"];
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let names = ["alice-core", "alice-core-aarch64-apple-darwin"];
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let names = ["alice-core", "alice-core-x86_64-apple-darwin"];
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let names = ["alice-core", "alice-core-x86_64-unknown-linux-gnu"];
 
     for name in names {
         let p = dir.join(name);
         if p.exists() {
             return Some(p);
         }
-        let dev_p = dir.join("..").join("..").join("binaries").join(name);
-        if dev_p.exists() {
-            return Some(dev_p);
+        #[cfg(debug_assertions)]
+        {
+            let dev_p = dir.join("..").join("..").join("binaries").join(name);
+            if dev_p.exists() {
+                return Some(dev_p);
+            }
         }
     }
     None
 }
 
-fn probe_alice_alive(port: u16) -> Option<String> {
-    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().ok()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(350)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+fn probe_alice_core(port: u16) -> CoreProbe {
+    let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return CoreProbe::Absent,
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(350)) {
+        Ok(s) => s,
+        Err(_) => return CoreProbe::Absent,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
     let req = format!(
         "GET /__alice/alive HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
         port
     );
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut buf = String::new();
-    let _ = stream.read_to_string(&mut buf);
-    if buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200") {
-        Some(buf)
-    } else {
-        None
+    if stream.write_all(req.as_bytes()).is_err() {
+        return CoreProbe::ForeignListener;
+    }
+    let mut raw = Vec::new();
+    let _ = stream.take(MAX_PROBE_BYTES).read_to_end(&mut raw);
+    let txt = String::from_utf8_lossy(&raw);
+    if !(txt.starts_with("HTTP/1.1 200") || txt.starts_with("HTTP/1.0 200")) {
+        return CoreProbe::ForeignListener;
+    }
+    let body = match txt.split_once("\r\n\r\n") {
+        Some((_, b)) => b.trim(),
+        None => return CoreProbe::ForeignListener,
+    };
+    match serde_json::from_str::<AliveInfo>(body) {
+        Ok(info) if info.ok && info.name.contains("爱丽丝") => {
+            if semver_lt(&info.version, APP_VERSION) {
+                CoreProbe::LegacyAlice(info)
+            } else {
+                CoreProbe::VerifiedAlice(info)
+            }
+        }
+        _ => CoreProbe::ForeignListener,
     }
 }
 
-fn read_ipc_token(data_dir: &Path, root_dir: &Path) -> String {
-    for dir in [data_dir, root_dir] {
-        let tok_path = dir.join("state").join("alice-ipc.token");
-        if let Ok(txt) = fs::read_to_string(&tok_path) {
+/// 读取当前用户私有数据目录中的 IPC Token；打包发布态绝不读只读资源目录，防止凭据误投
+fn read_primary_ipc_token(data_dir: &Path, _root_dir: &Path) -> String {
+    let tok_path = data_dir.join("state").join("alice-ipc.token");
+    if let Ok(txt) = fs::read_to_string(&tok_path) {
+        let trimmed = txt.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev_path = _root_dir.join("state").join("alice-ipc.token");
+        if let Ok(txt) = fs::read_to_string(&dev_path) {
             let trimmed = txt.trim().to_string();
             if !trimmed.is_empty() {
                 return trimmed;
@@ -134,7 +222,28 @@ fn read_ipc_token(data_dir: &Path, root_dir: &Path) -> String {
     String::new()
 }
 
+/// 仅用于向已通过身份验证的旧版 Alice Core 请求平滑升级停机，兼容历史安装目录中的旧 token
+fn read_legacy_upgrade_tokens(data_dir: &Path, root_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_file = |p: PathBuf| {
+        if let Ok(txt) = fs::read_to_string(&p) {
+            let t = txt.trim().to_string();
+            if !t.is_empty() && !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    };
+    push_file(data_dir.join("state").join("alice-ipc.token"));
+    #[cfg(debug_assertions)]
+    push_file(root_dir.join("state").join("alice-ipc.token"));
+    let _ = root_dir;
+    out
+}
+
 fn post_alice_ipc(port: u16, path: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
     let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
         Ok(a) => a,
         Err(_) => return false,
@@ -152,9 +261,10 @@ fn post_alice_ipc(port: u16, path: &str, token: &str) -> bool {
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
-    let mut buf = String::new();
-    let _ = stream.read_to_string(&mut buf);
-    buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200")
+    let mut raw = Vec::new();
+    let _ = stream.take(4096).read_to_end(&mut raw);
+    let txt = String::from_utf8_lossy(&raw);
+    txt.starts_with("HTTP/1.1 200") || txt.starts_with("HTTP/1.0 200")
 }
 
 fn spawn_sidecar(bin: &Path, root_dir: &Path, data_dir: &Path, args: &[&str]) -> std::io::Result<Child> {
@@ -171,18 +281,68 @@ fn spawn_sidecar(bin: &Path, root_dir: &Path, data_dir: &Path, args: &[&str]) ->
     cmd.spawn()
 }
 
-fn ensure_core_running(state: &Arc<Mutex<CoreState>>) {
-    // 若本机 :50100 已有健康的爱丽丝代理在跑，则直接安全附着，绝不干扰或抢端口！
-    if probe_alice_alive(ALICE_PORT).is_some() {
-        return;
+fn run_sidecar_install(bin: &Path, root_dir: &Path, data_dir: &Path) -> i32 {
+    let _ = fs::create_dir_all(data_dir);
+    let mut cmd = Command::new(bin);
+    cmd.args(["--install"])
+        .env("ALICE_ROOT", root_dir)
+        .env("ALICE_DATA_DIR", data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => out.status.code().unwrap_or(1),
+        Err(_) => 1,
     }
+}
+
+fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
+    match probe_alice_core(ALICE_PORT) {
+        // 陌生服务占用 50100：严禁发 token、严禁强杀、严禁抢端口！
+        CoreProbe::ForeignListener => return CoreProbe::ForeignListener,
+        // 同版本或更高版本已在线：安全无感附着
+        CoreProbe::VerifiedAlice(info) => return CoreProbe::VerifiedAlice(info),
+        // 旧版本在线：仅当无活跃流 (active == 0) 且持有合法 token 时优雅停机并平滑升级
+        CoreProbe::LegacyAlice(info) => {
+            if info.active > 0 {
+                return CoreProbe::LegacyAlice(info);
+            }
+            let tokens = if let Ok(g) = state.lock() {
+                read_legacy_upgrade_tokens(&g.data_dir, &g.root_dir)
+            } else {
+                Vec::new()
+            };
+            let mut stopped = false;
+            for tok in tokens {
+                if post_alice_ipc(ALICE_PORT, "/__alice/shutdown", &tok) {
+                    stopped = true;
+                    break;
+                }
+            }
+            if !stopped {
+                // 无法优雅关闭旧实例（如跨目录独立运行）：保留旧版可用，不强杀、不破坏用户当前连接
+                return CoreProbe::LegacyAlice(info);
+            }
+            // 等待旧端口释放最多 1.5s
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(150));
+                if matches!(probe_alice_core(ALICE_PORT), CoreProbe::Absent) {
+                    break;
+                }
+            }
+        }
+        CoreProbe::Absent => {}
+    }
+
     let mut guard = match state.lock() {
         Ok(g) => g,
-        Err(_) => return,
+        Err(_) => return CoreProbe::Absent,
     };
     if let Some(ref mut child) = guard.child {
         if let Ok(None) = child.try_wait() {
-            return;
+            return probe_alice_core(ALICE_PORT);
         }
     }
     if let Some(ref bin) = guard.sidecar_bin {
@@ -192,6 +352,9 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) {
             guard.spawned_by_us = true;
         }
     }
+    drop(guard);
+    std::thread::sleep(Duration::from_millis(350));
+    probe_alice_core(ALICE_PORT)
 }
 
 fn shutdown_owned_core(state: &Arc<Mutex<CoreState>>) {
@@ -202,10 +365,13 @@ fn shutdown_owned_core(state: &Arc<Mutex<CoreState>>) {
     if !guard.spawned_by_us {
         return;
     }
-    let token = read_ipc_token(&guard.data_dir, &guard.root_dir);
-    if !token.is_empty() {
-        let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown?force=1", &token);
-        std::thread::sleep(Duration::from_millis(180));
+    // 发送 token 前先确认端口仍是已验证的 Alice Core
+    if matches!(probe_alice_core(ALICE_PORT), CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
+        let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
+        if !token.is_empty() {
+            let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown?force=1", &token);
+            std::thread::sleep(Duration::from_millis(180));
+        }
     }
     if let Some(ref mut child) = guard.child {
         let _ = child.kill();
@@ -220,6 +386,27 @@ fn show_main_window(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+    }
+}
+
+fn format_probe_status(probe: &CoreProbe) -> (String, String) {
+    match probe {
+        CoreProbe::VerifiedAlice(info) => (
+            format!("● 内核在线 v{} · {} 活跃流 (PID {})", info.version, info.active, info.pid),
+            format!("THZH：上吧爱丽丝！ v{} · 代理在线 (:50100)", info.version),
+        ),
+        CoreProbe::LegacyAlice(info) => (
+            format!("◐ 旧版内核 v{} 运行中 (待空闲升级 v{})", info.version, APP_VERSION),
+            format!("THZH：上吧爱丽丝！ · 附着旧核 v{} (:50100)", info.version),
+        ),
+        CoreProbe::ForeignListener => (
+            "⚠ 端口 :50100 被其他程序占用".to_string(),
+            "THZH：上吧爱丽丝！ · 端口 :50100 冲突".to_string(),
+        ),
+        CoreProbe::Absent => (
+            "○ 本地内核未运行（点击重启）".to_string(),
+            "THZH：上吧爱丽丝！ · 内核未就绪 (:50100)".to_string(),
+        ),
     }
 }
 
@@ -251,24 +438,19 @@ pub fn run() {
             }));
             app.manage(core_state.clone());
 
-            // 后台确保本地 :50100 内核在线（无则静默拉起 Sidecar，有则无感附着）
-            let boot_state = core_state.clone();
-            std::thread::spawn(move || {
-                ensure_core_running(&boot_state);
-            });
-
-            // 若以 --minimized（开机自启）启动，保持静默常驻托盘
-            if start_minimized {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.hide();
-                }
+            // 仅在非 --minimized 模式下显式展示窗口（配合 tauri.conf.json visible:false 彻底消除开机自启黑闪！）
+            if !start_minimized {
+                show_main_window(&handle);
             }
 
-            // 构建原生系统托盘菜单（带 Q 版爱丽丝图标）
+            // 构建原生系统托盘菜单（带实时状态行 + Q 版爱丽丝图标）
+            let status_item = MenuItem::with_id(app, "status", "○ 正在连接本地内核 :50100...", false, None::<&str>)?;
+            let sep0 = PredefinedMenuItem::separator(app)?;
             let open_item = MenuItem::with_id(app, "open", "打开爱丽丝指挥舱", true, None::<&str>)?;
             let browser_item = MenuItem::with_id(app, "browser", "在浏览器中打开 (:50100)", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let reload_item = MenuItem::with_id(app, "reload", "热重载内核与低熵帧", true, None::<&str>)?;
+            let restart_item = MenuItem::with_id(app, "restart", "重启本地内核 (:50100)", true, None::<&str>)?;
             let inject_item = MenuItem::with_id(app, "inject", "一键注入 Antigravity & Codex", true, None::<&str>)?;
             let data_dir_item = MenuItem::with_id(app, "datadir", "打开数据与日志目录", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
@@ -287,10 +469,13 @@ pub fn run() {
             let tray_menu = Menu::with_items(
                 app,
                 &[
+                    &status_item,
+                    &sep0,
                     &open_item,
                     &browser_item,
                     &sep1,
                     &reload_item,
+                    &restart_item,
                     &inject_item,
                     &data_dir_item,
                     &sep2,
@@ -302,10 +487,11 @@ pub fn run() {
 
             let tray_state = core_state.clone();
             let autostart_item_clone = autostart_item.clone();
+            let status_item_menu = status_item.clone();
 
             let mut tray_builder = TrayIconBuilder::with_id("thzh-alice-tray")
                 .menu(&tray_menu)
-                .tooltip("THZH：上吧爱丽丝！ · 全链路常开击穿 (:50100)")
+                .tooltip(format!("THZH：上吧爱丽丝！ v{} · 全链路常开击穿 (:50100)", APP_VERSION))
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -333,21 +519,50 @@ pub fn run() {
                     }
                     "reload" => {
                         let st = tray_state.clone();
+                        let s_item = status_item_menu.clone();
                         std::thread::spawn(move || {
-                            ensure_core_running(&st);
-                            if let Ok(g) = st.lock() {
-                                let tok = read_ipc_token(&g.data_dir, &g.root_dir);
-                                let _ = post_alice_ipc(ALICE_PORT, "/__alice/reload", &tok);
+                            let probe = ensure_core_running(&st);
+                            if matches!(probe, CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
+                                if let Ok(g) = st.lock() {
+                                    let tok = read_primary_ipc_token(&g.data_dir, &g.root_dir);
+                                    let ok = post_alice_ipc(ALICE_PORT, "/__alice/reload", &tok);
+                                    let _ = s_item.set_text(if ok { "● 已完成内核热重载" } else { "⚠ 热重载未授权或失败" });
+                                }
+                            } else {
+                                let (txt, _) = format_probe_status(&probe);
+                                let _ = s_item.set_text(txt);
                             }
+                        });
+                    }
+                    "restart" => {
+                        let st = tray_state.clone();
+                        let s_item = status_item_menu.clone();
+                        std::thread::spawn(move || {
+                            let _ = s_item.set_text("○ 正在重启本地内核...");
+                            shutdown_owned_core(&st);
+                            let probe = ensure_core_running(&st);
+                            let (txt, _) = format_probe_status(&probe);
+                            let _ = s_item.set_text(txt);
                         });
                     }
                     "inject" => {
                         let st = tray_state.clone();
+                        let s_item = status_item_menu.clone();
                         std::thread::spawn(move || {
-                            if let Ok(g) = st.lock() {
-                                if let Some(ref bin) = g.sidecar_bin {
-                                    let _ = spawn_sidecar(bin, &g.root_dir, &g.data_dir, &["--install"]);
-                                }
+                            let _ = s_item.set_text("○ 正在注入 Antigravity & Codex...");
+                            let params = st.lock().ok().and_then(|g| {
+                                g.sidecar_bin.clone().map(|b| (b, g.root_dir.clone(), g.data_dir.clone()))
+                            });
+                            if let Some((bin, root_dir, data_dir)) = params {
+                                let code = run_sidecar_install(&bin, &root_dir, &data_dir);
+                                let msg = match code {
+                                    0 => "● 注入成功（Codex & Antigravity 就绪）",
+                                    2 => "⚠ Codex 已就绪，请先关闭 Antigravity 后重试注入",
+                                    _ => "⚠ 注入失败，请打开日志目录排查",
+                                };
+                                let _ = s_item.set_text(msg);
+                            } else {
+                                let _ = s_item.set_text("⚠ 未找到 alice-core 二进制");
                             }
                         });
                     }
@@ -380,7 +595,35 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            let _tray = tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+
+            // 后台拉起内核 + 低频 8s Watchdog：实时同步托盘状态/版本、Sidecar 崩溃自愈、空闲平滑升级旧版
+            let watch_state = core_state.clone();
+            let watch_status = status_item.clone();
+            std::thread::spawn(move || {
+                let first = ensure_core_running(&watch_state);
+                let (txt, tip) = format_probe_status(&first);
+                let _ = watch_status.set_text(txt);
+                let _ = tray.set_tooltip(Some(&tip));
+
+                loop {
+                    std::thread::sleep(Duration::from_secs(8));
+                    let probe = probe_alice_core(ALICE_PORT);
+                    let final_probe = match probe {
+                        CoreProbe::Absent => {
+                            // 仅当我们负责托管或端口空闲时自动拉起自愈
+                            ensure_core_running(&watch_state)
+                        }
+                        CoreProbe::LegacyAlice(ref info) if info.active == 0 => {
+                            ensure_core_running(&watch_state)
+                        }
+                        other => other,
+                    };
+                    let (t, tp) = format_probe_status(&final_probe);
+                    let _ = watch_status.set_text(t);
+                    let _ = tray.set_tooltip(Some(&tp));
+                }
+            });
 
             Ok(())
         })

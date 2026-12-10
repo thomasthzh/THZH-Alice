@@ -95,15 +95,19 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  let tokReqSeq = 0
+  let netReqSeq = 0
+
   const refreshTokscale = async (rangeOverride = '', force = false) => {
     const range = rangeOverride || store.state.ui.tokscaleRange || 'today'
+    const mySeq = ++tokReqSeq
     store.state.tokscaleLoading = true
     store.notify('tokscale')
     const qs = new URLSearchParams({ range })
     if (force) qs.set('refresh', '1')
     const d = await fetchJson('/__alice/tokscale?' + qs.toString(), { cancelKey: 'tokscale' })
+    if (mySeq !== tokReqSeq || d?.aborted) return d
     store.state.tokscaleLoading = false
-    if (d?.aborted) return d
     store.state.tokscale = d
     store.notify('tokscale')
     return d
@@ -126,12 +130,13 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   }
 
   const refreshNetwork = async (force = false) => {
+    const mySeq = ++netReqSeq
     store.state.networkLoading = true
     store.notify('network')
     const d = await fetchJson('/__alice/network' + (force ? '?force=1' : ''), { cancelKey: 'network' })
+    if (mySeq !== netReqSeq || d?.aborted) return d
     store.state.networkLoading = false
-    if (d?.aborted) return d
-    if (d?.ok) store.state.networkSnap = d
+    store.state.networkSnap = d
     store.notify('network')
     return d
   }
@@ -224,9 +229,20 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           if (typeof d.savedUsd === 'number') store.state.alive.savedUsd = d.savedUsd
           if (typeof d.costUsd === 'number') store.state.alive.costUsd = d.costUsd
           if (d.contextGauge !== undefined) store.state.alive.contextGauge = d.contextGauge
+          if (d.netCounters) store.state.alive.netCounters = d.netCounters
           store.notify('alive')
         }
-        if (d.kind === 'usage' || d.kind === 'reset') {
+        if (d.netCounters && store.state.networkSnap) {
+          store.state.networkSnap = { ...store.state.networkSnap, counters: d.netCounters }
+          store.notify('network')
+        }
+        if (d.kind === 'context' && store.state.stats) {
+          store.state.stats = { ...store.state.stats, contextBreakdown: d.contextBreakdown }
+          store.notify('stats')
+        } else if (d.kind === 'usage' || d.kind === 'reset') {
+          if (d.kind === 'reset' && store.state.stats) {
+            store.state.stats = { ...store.state.stats, contextBreakdown: null }
+          }
           if (store.state.ui.tab === 'tokens' || store.state.stats) refreshStats()
         } else if (d.kind === 'tokscale') {
           if (store.state.ui.tab === 'tokens') refreshTokscale(d.range || '', false)
@@ -253,6 +269,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         }
         if (store.state.ui.tab === 'tasks' && store.state.ui.open) {
           refreshTasks()
+          if (store.state.ui.taskViewMode === 'vibe') refreshVibeProjects()
         }
       } catch {}
     })
@@ -262,8 +279,17 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       try {
         const d = JSON.parse(ev.data)
         if (!acceptSeq(d)) return
-        if (store.state.ui.tab === 'ops' && store.state.ui.open) {
-          refreshOps(false)
+        if (typeof d.processCount === 'number' || typeof d.serviceCount === 'number') {
+          store.state.opsSummary = {
+            processCount: Number(d.processCount || 0),
+            serviceCount: Number(d.serviceCount || 0),
+            lanExposedCount: Number(d.lanExposedCount || 0),
+          }
+          store.notify('ops')
+        }
+        if (store.state.ui.open) {
+          if (store.state.ui.tab === 'ops') refreshOps(false)
+          else if (store.state.ui.tab === 'tasks' && store.state.ui.taskViewMode === 'vibe') refreshVibeProjects()
         }
       } catch {}
     })
@@ -321,13 +347,17 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     try { bc?.postMessage({ type: 'theme', mode }) } catch {}
   }
 
-  // 引导拉取首屏数据 + 启动单一 SSE 通道（此后 SSE 健康期间零 /alive 轮询！）
+  // 引导拉取首屏数据 + 启动单一 SSE 通道（先保证当前激活 Tab 完整加载，再静默补全其余概览，绝不漏 #ops/#settings！）
   const bootstrap = async () => {
     connectSse()
     await refreshAlive()
-    await Promise.all([refreshTasks(), refreshVibeProjects(), refreshStats(), refreshAgents()])
-    if (store.state.ui.tab === 'tokens') refreshTokscale('', false)
-    if (store.state.ui.tab === 'network') refreshNetwork(false)
+    await refreshActiveTab(false)
+    const tab = store.state.ui.tab
+    const bg = []
+    if (tab !== 'tasks') { bg.push(refreshTasks()); bg.push(refreshVibeProjects()) }
+    if (tab !== 'tokens') bg.push(refreshStats())
+    if (tab !== 'settings') bg.push(refreshAgents())
+    if (bg.length) Promise.all(bg).catch(() => {})
   }
 
   return {

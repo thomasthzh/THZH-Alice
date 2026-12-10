@@ -18,14 +18,14 @@ const TAB_META = {
 }
 
 const NAV_ITEMS = [
-  { id: 'tasks', no: '01', label: '会话与看板', icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>' },
-  { id: 'ops', no: '02', label: '端口与服务', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
-  { id: 'network', no: '03', label: '网络与绕过', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
-  { id: 'tokens', no: '04', label: 'Token 遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
-  { id: 'settings', no: '05', label: '引擎与控制', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
+  { id: 'tasks', no: '01', label: '会话与看板', shortLabel: '看板', icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>' },
+  { id: 'ops', no: '02', label: '端口与服务', shortLabel: '端口', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
+  { id: 'network', no: '03', label: '网络与绕过', shortLabel: '网络', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
+  { id: 'tokens', no: '04', label: 'Token 遥测', shortLabel: '遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
+  { id: 'settings', no: '05', label: '引擎与控制', shortLabel: '引擎', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ]
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '14.0.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '15.1.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -137,12 +137,12 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     </div>
   `
 
-  // Compact 顶栏（IDE 抽屉或窄屏控制台自动显示）
+  // Compact 顶栏（使用短标题 + 横向可滑防 560px 抽屉挤压溢出！）
   const compactBar = document.createElement('div')
   compactBar.className = 'al-compact-bar'
   compactBar.innerHTML = `
     <div class="al-tabs" role="tablist">
-      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" data-nav="${n.id}">${n.label}</button>`).join('')}
+      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" data-nav="${n.id}" title="${n.label}">${layout === 'compact' ? n.shortLabel : n.label}</button>`).join('')}
     </div>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="open-palette" title="全局命令面板 (Ctrl+K)">⌘K</button>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-theme" title="切换纸/墨主题">主题</button>
@@ -151,6 +151,19 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
 
   const body = document.createElement('div')
   body.className = 'al-body'
+
+  const offlineBanner = document.createElement('div')
+  offlineBanner.className = 'al-alert-banner'
+  offlineBanner.style.display = 'none'
+  offlineBanner.innerHTML = `
+    <span>本地统一内核 :${port} 未连接，数据暂不可用</span>
+    <button type="button" class="al-btn al-btn-sm" data-act="retry-conn">重新连接</button>
+  `
+  offlineBanner.querySelector('[data-act="retry-conn"]').addEventListener('click', () => {
+    transport.refreshAlive()
+    transport.refreshActiveTab(true)
+  })
+  body.appendChild(offlineBanner)
 
   const views = {
     tasks: createRadarView({ store, transport }),
@@ -216,7 +229,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     transport.refreshAlive()
   })
 
-  // 全局物理键码快捷键（Alt+J 跨平台、Ctrl/Cmd/Alt+K 独立命令面板、Alt+1..4 切页、Esc 关闭）
+  // 全局物理键码快捷键（Alt+J 跨平台、Ctrl/Cmd/Alt+K 独立命令面板、Alt+1..5 切页、Esc 关闭）
   const onKeyDown = (e) => {
     if (e.altKey && e.code === 'KeyJ') {
       e.preventDefault()
@@ -308,7 +321,13 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       setText(pillTasks, sm.asking > 0 ? `${sm.asking} 待决` : String(sm.total || 0))
       pillTasks.classList.toggle('is-warn', (sm.asking || 0) > 0)
     }
-    setText(sidebar.querySelector('[data-pill="ops"]'), ':' + (al.astraCompatPort ? `${port}` : port))
+    const pillOps = sidebar.querySelector('[data-pill="ops"]')
+    if (pillOps) {
+      const procCnt = (s.opsSnap?.processGroups || []).length || Number(s.opsSummary?.processCount || 0)
+      const lanCnt = (s.opsSnap?.processGroups || []).filter((g) => g.lanExposed).length || Number(s.opsSummary?.lanExposedCount || 0)
+      setText(pillOps, lanCnt > 0 ? `${lanCnt} LAN` : (procCnt > 0 ? String(procCnt) : ':' + port))
+      pillOps.classList.toggle('is-warn', lanCnt > 0)
+    }
     const pillNet = sidebar.querySelector('[data-pill="network"]')
     if (pillNet) {
       const n400 = Number(al.netCounters?.location400 || 0)
@@ -318,6 +337,9 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       pillNet.classList.toggle('is-warn', n400 > 0)
     }
     setText(sidebar.querySelector('[data-pill="tokens"]'), hitPct + '%')
+
+    // Compact 离线重连提示条
+    offlineBanner.style.display = (layout === 'compact' && !s.connected && s.alive !== null) ? '' : 'none'
 
     const isStreaming = Number(al.active || 0) > 0
     streamBar.classList.toggle('is-active', isStreaming)
@@ -369,6 +391,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       unsubscribe()
       batcher.dispose()
       transport.dispose()
+      store.dispose?.()
       window.removeEventListener('keydown', onKeyDown, true)
       if (layout === 'compact') document.removeEventListener('mousedown', onDocMouseDown)
       try { root.remove() } catch {}

@@ -78,11 +78,11 @@ ${jsBody}
 /**
  * 构建 IDE 叠加层挂载脚本（Shadow DOM + Constructable Stylesheets + 幂等 dispose()）
  */
-export function buildIdeOverlayScript(port = 50100, ipcToken = '', version = '14.0.0') {
+export function buildIdeOverlayScript(port = 50100, ipcToken = '', version = '15.1.0') {
   const bundle = getUiBundleAssets()
   const safeCss = JSON.stringify(bundle.css)
   const safeTok = JSON.stringify(String(ipcToken || ''))
-  const safeVer = JSON.stringify(String(version || '14.0.0'))
+  const safeVer = JSON.stringify(String(version || '15.1.0'))
   const p = Number(port || 50100)
 
   return `/* thzh-alice-pet v14 */

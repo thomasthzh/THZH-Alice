@@ -44,8 +44,15 @@ function tunnelConnect(proxyUrl, host, port, timeoutMs = 4500) {
   }
   return new Promise((resolve, reject) => {
     let done = false
+    let rawSock = null
+    let tlsSock = null
+    const cleanup = () => {
+      try { req.destroy() } catch {}
+      try { tlsSock?.destroy() } catch {}
+      try { rawSock?.destroy() } catch {}
+    }
     const fin = (fn, v) => { if (done) return; done = true; clearTimeout(timer); fn(v) }
-    const timer = setTimeout(() => fin(reject, new Error('proxy-timeout')), timeoutMs)
+    const timer = setTimeout(() => { cleanup(); fin(reject, new Error('proxy-timeout')) }, timeoutMs)
     timer.unref?.()
     const req = httpRequest({
       host: pu.hostname,
@@ -55,15 +62,20 @@ function tunnelConnect(proxyUrl, host, port, timeoutMs = 4500) {
       headers,
     })
     req.on('connect', (res, sock) => {
+      if (done) { try { sock.destroy() } catch {} ; return }
+      rawSock = sock
       if (res.statusCode !== 200) {
         try { sock.destroy() } catch {}
         return fin(reject, new Error(`proxy-${res.statusCode}`))
       }
-      const tlsSock = tls.connect({ socket: sock, servername: host })
-      tlsSock.once('secureConnect', () => fin(resolve, tlsSock))
-      tlsSock.once('error', (e) => fin(reject, e))
+      tlsSock = tls.connect({ socket: sock, servername: host })
+      tlsSock.once('secureConnect', () => {
+        if (done) { try { tlsSock.destroy() } catch {} ; return }
+        fin(resolve, tlsSock)
+      })
+      tlsSock.once('error', (e) => { cleanup(); fin(reject, e) })
     })
-    req.on('error', (e) => fin(reject, e))
+    req.on('error', (e) => { cleanup(); fin(reject, e) })
     req.end()
   })
 }
@@ -80,14 +92,14 @@ async function probeHttpEndpoint(urlStr, proxyUrl = '', timeoutMs = 4500) {
     return await new Promise((resolve) => {
       let done = false
       const fin = (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) }
-      const timer = setTimeout(() => { try { req.destroy() } catch {} ; fin({ ok: false, rttMs: Date.now() - t0, status: 0, error: 'timeout', body: '' }) }, timeoutMs)
+      const timer = setTimeout(() => { try { req.destroy() } catch {} ; try { socket?.destroy() } catch {} ; fin({ ok: false, rttMs: Date.now() - t0, status: 0, error: 'timeout', body: '' }) }, timeoutMs)
       timer.unref?.()
       const opts = {
         host: u.hostname,
         port: u.port || undefined,
         path: u.pathname + (u.search || ''),
         method: 'GET',
-        headers: { 'user-agent': 'THZH-Alice/15.0', connection: 'close' },
+        headers: { 'user-agent': 'THZH-Alice/15.1', connection: 'close' },
       }
       if (socket) opts.createConnection = () => socket
       const req = mod(opts, (res) => {
@@ -106,16 +118,18 @@ async function probeHttpEndpoint(urlStr, proxyUrl = '', timeoutMs = 4500) {
       req.end()
     })
   } catch (e) {
+    try { socket?.destroy() } catch {}
     return { ok: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }
   }
 }
 
 async function probeGeoIp(proxyUrl = '') {
-  // 优先 Cloudflare trace（全球节点极稳 <200ms），补充 ip.sb 获取 ISP/城市
+  // 优先 Cloudflare trace（全球节点极稳 <200ms），回退 ip.sb 并记录实际有效 rttMs
   const trace = await probeHttpEndpoint('https://cloudflare.com/cdn-cgi/trace', proxyUrl, 4500)
   let ip = ''
   let country = ''
   let colo = ''
+  let rttMs = trace.ok ? trace.rttMs : 0
   if (trace.ok && trace.body) {
     for (const line of trace.body.split(/\r?\n/)) {
       const [k, v] = line.split('=')
@@ -129,6 +143,7 @@ async function probeGeoIp(proxyUrl = '') {
   if (!country) {
     const sb = await probeHttpEndpoint('https://api.ip.sb/geoip', proxyUrl, 4500)
     if (sb.ok && sb.body) {
+      rttMs = sb.rttMs
       try {
         const j = JSON.parse(sb.body)
         ip = ip || String(j.ip || '')
@@ -146,7 +161,7 @@ async function probeGeoIp(proxyUrl = '') {
     colo,
     isp,
     city,
-    rttMs: trace.rttMs,
+    rttMs,
     ...elig,
   }
 }
@@ -160,13 +175,26 @@ function maskIpForDisplay(ip) {
 
 function detectTunAdapterAsync() {
   return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve({ hasTun: false, adapterName: '' })
-    execFile('powershell.exe', [
-      '-NoProfile', '-Command',
-      "Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'Mihomo|Clash|Meta|Wintun|Sing' -or $_.InterfaceDescription -match 'Wintun|Clash|Mihomo') } | Select-Object -First 1 -ExpandProperty Name",
-    ], { encoding: 'utf8', timeout: 3000, windowsHide: true }, (err, stdout) => {
-      const name = String(stdout || '').trim()
-      resolve({ hasTun: Boolean(!err && name), adapterName: name })
+    if (process.platform === 'win32') {
+      execFile('powershell.exe', [
+        '-NoProfile', '-Command',
+        "Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'Mihomo|Clash|Meta|Wintun|Sing' -or $_.InterfaceDescription -match 'Wintun|Clash|Mihomo') } | Select-Object -First 1 -ExpandProperty Name",
+      ], { encoding: 'utf8', timeout: 3000, windowsHide: true }, (err, stdout) => {
+        const name = String(stdout || '').trim()
+        resolve({ hasTun: Boolean(!err && name), adapterName: name })
+      })
+      return
+    }
+    if (process.platform === 'darwin') {
+      execFile('scutil', ['--nwi'], { encoding: 'utf8', timeout: 2500 }, (err, stdout) => {
+        const m = !err && String(stdout || '').match(/\b(utun\d+)\b/i)
+        resolve({ hasTun: Boolean(m), adapterName: m ? m[1] : '' })
+      })
+      return
+    }
+    execFile('ip', ['-o', 'link', 'show', 'up'], { encoding: 'utf8', timeout: 2500 }, (err, stdout) => {
+      const m = !err && String(stdout || '').match(/\b((?:tun|mihomo|sing|meta|utun)[A-Za-z0-9_-]*)\b/i)
+      resolve({ hasTun: Boolean(m), adapterName: m ? m[1] : '' })
     })
   })
 }
@@ -285,12 +313,42 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
     if (counters.recentEvents.length > 20) counters.recentEvents.length = 20
   }
 
+  const buildAdvice = (topo, proxyExit, directExit) => {
+    const activeExit = topo.proxyUrl ? proxyExit : directExit
+    const advice = []
+    if (!topo.hasTun && topo.proxyUrl) {
+      advice.push('当前已处于免 TUN 系统代理模式，零虚拟网卡冲突，Antigravity v2.39+ 与爱丽丝均可直接通行。')
+    } else if (topo.hasTun) {
+      advice.push(`检测到 TUN 虚拟网卡 (${topo.tunAdapter})，如使用 Antigravity v2.39+ 配合爱丽丝可关闭 TUN 改用系统代理降低延迟。`)
+    }
+    if (activeExit?.status === 'blocked') {
+      advice.push(`⚠ 当前活动出口位于 ${activeExit.country}（不支持地区），极易触发 400 User location is not supported，请立即切至美/台/日/新节点！`)
+    } else if (activeExit?.eligible) {
+      advice.push(`活动出口 ${activeExit.country}${activeExit.colo ? ' / ' + activeExit.colo : ''} 处于 Google & OpenAI 绿灯支持区。`)
+    }
+    if (counters.geoStripped > 0) {
+      advice.push(`已自动剥离 ${counters.geoStripped} 次 Antigravity 账号地区锁 (loadCodeAssist ineligibleTiers)。`)
+    }
+    if (counters.location400 > 0) {
+      advice.push(`本会话捕获 ${counters.location400} 次上游 400 地域拒绝，请将 Clash 中 Google AI 分流锁定至单一支持地区节点。`)
+    }
+    return advice
+  }
+
+  const withDynamicMeta = (report, extra = {}) => ({
+    ...report,
+    ...extra,
+    advice: buildAdvice(report.topology, report.proxyExit, report.directExit),
+    counters: { ...counters, recentEvents: [...counters.recentEvents] },
+  })
+
   const runProbe = async () => {
     if (disabled) {
       const snap = {
         ok: true,
+        simulated: true,
         probedAt: Date.now(),
-        topology: { mode: 'system-proxy', hasTun: false, tunAdapter: '', proxyUrl: getProxyUrl?.() || '' },
+        topology: { mode: 'system-proxy', hasTun: false, tunAdapter: '', proxyUrl: getProxyUrl?.() || 'http://127.0.0.1:7897' },
         proxyExit: { ok: true, ip: '114.26.*.136', country: 'TW', colo: 'TPE', rttMs: 142, status: 'ok', label: 'TW · 优质支持地区', eligible: true },
         directExit: { ok: true, ip: '58.250.*.73', country: 'CN', colo: 'LAX', rttMs: 118, status: 'blocked', label: 'CN · 不支持地区（易触发 400）', eligible: false },
         upstreams: [
@@ -300,11 +358,10 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
           { id: 'minimax-m4', label: 'MiniMax M4 Cloud', host: 'agent.minimax.cn', ok: true, rttMs: 68, status: 404 },
         ],
         clash: { available: false, controllerUrl: 'http://127.0.0.1:9097', groups: [] },
-        advice: ['当前已免 TUN 走支持地区代理（TW），Google 地域校验绿灯通行。'],
       }
       cachedReport = snap
       lastProbeAt = Date.now()
-      return { ...snap, counters: { ...counters } }
+      return withDynamicMeta(snap)
     }
 
     const proxyUrl = getProxyUrl?.() || ''
@@ -335,37 +392,18 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
     }))
 
     const mode = tunInfo.hasTun ? 'tun' : proxyUrl ? 'system-proxy' : 'direct'
-    const activeExit = proxyUrl ? proxyExit : directExit
-    const advice = []
-    if (!tunInfo.hasTun && proxyUrl) {
-      advice.push('当前已处于免 TUN 系统代理模式，零虚拟网卡冲突，Antigravity v2.39+ 与爱丽丝均可直接通行。')
-    } else if (tunInfo.hasTun) {
-      advice.push(`检测到 TUN 虚拟网卡 (${tunInfo.adapterName})，如使用 Antigravity v2.39+ 配合爱丽丝可关闭 TUN 改用系统代理降低延迟。`)
-    }
-    if (activeExit.status === 'blocked') {
-      advice.push(`⚠ 当前活动出口位于 ${activeExit.country}（不支持地区），极易触发 400 User location is not supported，请立即切至美/台/日/新节点！`)
-    } else if (activeExit.eligible) {
-      advice.push(`活动出口 ${activeExit.country}${activeExit.colo ? ' / ' + activeExit.colo : ''} 处于 Google & OpenAI 绿灯支持区。`)
-    }
-    if (counters.geoStripped > 0) {
-      advice.push(`已自动剥离 ${counters.geoStripped} 次 Antigravity 账号地区锁 (loadCodeAssist ineligibleTiers)。`)
-    }
-    if (counters.location400 > 0) {
-      advice.push(`本会话捕获 ${counters.location400} 次上游 400 地域拒绝，请将 Clash 中 Google AI 分流锁定至单一支持地区节点。`)
-    }
-
     cachedReport = {
       ok: true,
+      simulated: false,
       probedAt: Date.now(),
       topology: { mode, hasTun: tunInfo.hasTun, tunAdapter: tunInfo.adapterName, proxyUrl: proxyUrl ? proxyUrl.replace(/\/\/[^@]+@/, '//***@') : '' },
       proxyExit,
       directExit,
       upstreams,
       clash,
-      advice,
     }
     lastProbeAt = Date.now()
-    return { ...cachedReport, counters: { ...counters } }
+    return withDynamicMeta(cachedReport)
   }
 
   return {
@@ -393,17 +431,17 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
       pushEvent(kind, detail)
     },
     getCounters() {
-      return { ...counters }
+      return { ...counters, recentEvents: [...counters.recentEvents] }
     },
     async getSnapshot({ force = false } = {}) {
       if (!force && cachedReport && Date.now() - lastProbeAt < 30000) {
-        return { ...cachedReport, cached: true, counters: { ...counters } }
+        return withDynamicMeta(cachedReport, { cached: true })
       }
       if (!inflight) {
         inflight = runProbe().finally(() => { inflight = null })
       }
       if (!force && cachedReport) {
-        return { ...cachedReport, cached: true, refreshing: true, counters: { ...counters } }
+        return withDynamicMeta(cachedReport, { cached: true, refreshing: true })
       }
       return inflight
     },

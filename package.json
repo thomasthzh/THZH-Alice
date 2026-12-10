@@ -1,6 +1,6 @@
 {
   "name": "thzh-alice",
-  "version": "15.0.0",
+  "version": "15.1.0",
   "private": true,
   "type": "module",
   "description": "THZH：上吧爱丽丝！—— 零依赖、跨 Win/macOS、百无禁忌的多引擎本地代理内核与桌面协同指挥舱",

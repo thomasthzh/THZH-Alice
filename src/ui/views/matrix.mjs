@@ -45,7 +45,7 @@ export function createMatrixView({ store, transport }) {
       </div>
       <span class="al-pill" data-fl-status>未配置</span>
     </div>
-    <div style="display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;gap:8px;align-items:center">
+    <div class="al-fl-form">
       <input type="url" class="al-input al-mono" data-fl-url placeholder="http://127.0.0.1:11434/v1/chat/completions" aria-label="Local LLM 接口地址" />
       <input type="text" class="al-input al-mono" data-fl-model placeholder="qwen2.5:14b" aria-label="Local LLM 模型名" />
       <button type="button" class="al-btn al-btn-primary al-btn-sm" data-fl-save>保存兜底槽</button>
@@ -63,6 +63,8 @@ export function createMatrixView({ store, transport }) {
       store.state.agentsSnap = r
       store.notify('agents')
       store.showToast('已更新 Local LLM 兜底基础设施槽')
+    } else {
+      store.showToast('保存失败：' + (r?.error || '内核不可达'))
     }
   })
   root.appendChild(failoverCard)
@@ -119,6 +121,7 @@ export function createMatrixView({ store, transport }) {
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             ${routes.map((r) => `<button type="button" class="al-chip ${a.route === r ? 'is-active' : ''}" data-ag-route="${r}">${r}</button>`).join('')}
           </div>
+          ${a.needsRepair ? '<button type="button" class="al-btn al-btn-primary al-btn-sm" data-ag-repair>一键无损续补 Antigravity</button>' : (a.hostVersion ? `<div class="al-mono" style="font-size:11px;color:var(--ink-3)">宿主 v${escHtml(a.hostVersion)} · 补丁健康</div>` : '')}
         `
       } else if (a.id === 'codex') {
         const efforts = ['high', 'xhigh', 'ultra', 'persistent']
@@ -171,26 +174,46 @@ export function createMatrixView({ store, transport }) {
       b.addEventListener('click', async () => {
         const r = await transport.postAction('/__alice/agents/update', { agent: 'antigravity', neonRoute: b.dataset.agRoute })
         if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('Antigravity 路由已切换至 ' + b.dataset.agRoute) }
+        else store.showToast('切换失败：' + (r?.error || '内核不可达'))
       })
+    })
+    agentGrid.querySelector('[data-ag-repair]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget
+      btn.disabled = true
+      const r = await transport.postAction('/__alice/agents/repair-antigravity', {})
+      btn.disabled = false
+      if (r?.ok) {
+        store.showToast(`Antigravity v${r.hostVersion || ''} 补丁已无损续补，重启窗口即生效`)
+        transport.refreshAgents()
+      } else {
+        store.showToast(r?.status === 'busy' ? 'Antigravity 正在运行被占用，请先关闭 IDE 窗口后再点续补' : ('续补失败：' + (r?.error || 'unknown')))
+      }
     })
     agentGrid.querySelectorAll('[data-cx-effort]').forEach((b) => {
       b.addEventListener('click', async () => {
         const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', reasoningEffort: b.dataset.cxEffort })
         if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 推理档位已设为 ' + b.dataset.cxEffort) }
+        else store.showToast('更新失败：' + (r?.error || '内核不可达'))
       })
     })
     agentGrid.querySelector('[data-cx-preview]')?.addEventListener('click', async () => {
       const r = await transport.postAction('/__alice/agents/preview', { gatewayMode: 'alice-unified' })
+      if (!r?.ok) {
+        store.showToast('预览失败：' + (r?.error || '未找到 Codex 配置文件'))
+        return
+      }
       store.setUi({ codexDiff: r }, 'agents')
-      store.showToast(r?.changed ? `预览到 ${r.diffLines.length} 行变更` : '当前已是统一网关配置，无差异')
+      store.showToast(r.changed ? `预览到 ${r.diffLines.length} 行变更` : '当前已是统一网关配置，无差异')
     })
     agentGrid.querySelector('[data-cx-gw]')?.addEventListener('click', async () => {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', gatewayMode: 'alice-unified' })
       if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 已切换至爱丽丝统一网关') }
+      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
     })
     agentGrid.querySelector('[data-cx-clear-loud]')?.addEventListener('click', async () => {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', clearLoudInstructions: true })
       if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('已卸载高熵旧指令，切换至低熵内核帧') }
+      else store.showToast('操作失败：' + (r?.error || '内核不可达'))
     })
     agentGrid.querySelector('[data-cx-copy-red]')?.addEventListener('click', async () => {
       const ok = await copyTextSafe('codex --cyber-access-program daybreak_red')
@@ -200,6 +223,7 @@ export function createMatrixView({ store, transport }) {
       b.addEventListener('click', async () => {
         const r = await transport.postAction('/__alice/agents/update', { agent: 'minimax', fallbackModel: b.dataset.mmModel })
         if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('MiniMax Pass 3 兜底模型已设为 ' + b.dataset.mmModel) }
+        else store.showToast('切换失败：' + (r?.error || '内核不可达'))
       })
     })
   }
@@ -246,6 +270,8 @@ export function createMatrixView({ store, transport }) {
           store.state.alive.settings = r.settings
           store.notify('alive')
           store.showToast('配置已原子落盘并热生效')
+        } else {
+          store.showToast('保存设置失败：' + (r?.error || '内核不可达'))
         }
       })
     })
@@ -255,6 +281,8 @@ export function createMatrixView({ store, transport }) {
         store.setUi({ pairResult: r }, 'alive')
         const ok = await copyTextSafe(r.tailscaleUrl || r.localUrl)
         store.showToast(ok ? '配对链接已生成并复制' : '配对链接已生成')
+      } else {
+        store.showToast('生成配对链接失败：' + (r?.error || '内核不可达'))
       }
     })
     controlCard.querySelector('[data-act="copy-pair"]')?.addEventListener('click', async () => {
@@ -262,6 +290,8 @@ export function createMatrixView({ store, transport }) {
       store.showToast(ok ? '已复制配对链接' : '复制失败')
     })
   }
+
+  let lastLogsSig = ''
 
   return {
     el: root,
@@ -277,7 +307,13 @@ export function createMatrixView({ store, transport }) {
       }
       renderControls(state)
       const lines = Array.isArray(state.logs) ? state.logs : []
-      logBox.textContent = lines.length ? lines.slice(-30).join('\n') : '暂无内核运行日志'
+      const nextText = lines.length ? lines.slice(-30).join('\n') : '暂无内核运行日志'
+      if (nextText !== lastLogsSig) {
+        const atBottom = (logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight) < 28
+        lastLogsSig = nextText
+        logBox.textContent = nextText
+        if (atBottom) logBox.scrollTop = logBox.scrollHeight
+      }
     },
   }
 }

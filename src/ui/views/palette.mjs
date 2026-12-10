@@ -1,4 +1,4 @@
-/* THZH：上吧爱丽丝！v14 — 独立全局 Command Palette Modal（Ctrl/Cmd/Alt+K，与列表搜索解耦） */
+/* THZH：上吧爱丽丝！v15.1 — 独立全局 Command Palette Modal（全 5 Tab + Vibe 看板 + 网络测速 + 端口直达 + 事件委托） */
 import { copyTextSafe, escHtml } from '../dom-patch.mjs'
 
 export function createCommandPalette({ store, transport }) {
@@ -14,7 +14,7 @@ export function createCommandPalette({ store, transport }) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'al-palette-in'
-  input.placeholder = '输入命令：切页、切换主题、复制 Codex 配置、热重载或跳往任务...'
+  input.placeholder = '输入命令：切页 (01-05)、Vibe 看板、网络测速、主题、端口或任务...'
   input.setAttribute('aria-label', '搜索命令')
 
   const list = document.createElement('div')
@@ -23,16 +23,59 @@ export function createCommandPalette({ store, transport }) {
   dlg.append(input, list)
   mask.appendChild(dlg)
 
+  const goTab = (id) => {
+    store.setOpen(true)
+    store.setTab(id)
+    transport.refreshActiveTab(false)
+  }
+
   const buildCommands = (state) => {
     const port = state.agentsSnap?.port || 50100
+    const isVibe = state.ui.taskViewMode === 'vibe'
     const cmds = [
-      { id: 'tab-tasks', label: '前往 01 · Agent 任务雷达', hint: '页面', run: () => { store.setOpen(true); store.setTab('tasks'); transport.refreshTasks() } },
-      { id: 'tab-ops', label: '前往 02 · Agent 服务栈', hint: '页面', run: () => { store.setOpen(true); store.setTab('ops'); transport.refreshOps(false) } },
-      { id: 'tab-tokens', label: '前往 03 · Token 遥测与品质', hint: '页面', run: () => { store.setOpen(true); store.setTab('tokens'); transport.refreshStats() } },
-      { id: 'tab-settings', label: '前往 04 · 引擎矩阵与控制', hint: '页面', run: () => { store.setOpen(true); store.setTab('settings'); transport.refreshAgents() } },
+      { id: 'tab-tasks', label: '前往 01 · 会话与工作看板', hint: 'Alt+1', run: () => goTab('tasks') },
+      {
+        id: 'toggle-vibe-board',
+        label: isVibe ? '切换为会话流视图（任务雷达）' : '切换为 Vibe 项目看板（按项目聚合会话 + 端口）',
+        hint: '视图',
+        run: () => {
+          store.setOpen(true)
+          store.setTab('tasks')
+          const next = isVibe ? 'stream' : 'vibe'
+          store.setUi({ taskViewMode: next }, 'tasks')
+          transport.refreshActiveTab(false)
+        },
+      },
+      { id: 'tab-ops', label: '前往 02 · Vibe 端口与服务栈', hint: 'Alt+2', run: () => goTab('ops') },
+      { id: 'tab-network', label: '前往 03 · 网络一体化与绕过', hint: 'Alt+3', run: () => goTab('network') },
+      { id: 'tab-tokens', label: '前往 04 · Token 遥测与品质账本', hint: 'Alt+4', run: () => goTab('tokens') },
+      { id: 'tab-settings', label: '前往 05 · 引擎矩阵与控制', hint: 'Alt+5', run: () => goTab('settings') },
+      {
+        id: 'probe-network',
+        label: '立即执行全链路网络测速与出口地域诊断',
+        hint: '网络',
+        run: () => {
+          store.setOpen(true)
+          store.setTab('network')
+          transport.refreshNetwork(true)
+          store.showToast('正在并发测速四大上游与出口地域资格...')
+        },
+      },
+      {
+        id: 'rescan-ops',
+        label: '重新扫描本机监听端口与 Agent 服务进程',
+        hint: '服务',
+        run: () => {
+          store.setOpen(true)
+          store.setTab('ops')
+          transport.refreshOps(true)
+          store.showToast('正在重新扫描本机监听服务...')
+        },
+      },
       { id: 'theme-light', label: '切换主题：暖纸松烟墨 (Archive Paper)', hint: '外观', run: () => { store.setThemeMode('light'); transport.broadcastTheme('light') } },
       { id: 'theme-dark', label: '切换主题：深空石板 (Obsidian Dark)', hint: '外观', run: () => { store.setThemeMode('dark'); transport.broadcastTheme('dark') } },
-      { id: 'reload', label: '热重载代理配置与低熵内核帧', hint: '内核', run: async () => { await transport.postAction('/__alice/reload', {}); store.showToast('已完成热重载') } },
+      { id: 'theme-auto', label: '切换主题：跟随系统明暗 (Auto)', hint: '外观', run: () => { store.setThemeMode('auto'); transport.broadcastTheme('auto') } },
+      { id: 'reload', label: '热重载代理配置与低熵内核帧', hint: '内核', run: async () => { const r = await transport.postAction('/__alice/reload', {}); store.showToast(r?.ok ? '已完成热重载' : '热重载失败') } },
       {
         id: 'copy-codex',
         label: `复制 Codex / Astra 6.2 统一接入配置 (:${port})`,
@@ -44,6 +87,20 @@ export function createCommandPalette({ store, transport }) {
         },
       },
     ]
+
+    for (const s of (state.opsSnap?.services || []).slice(0, 6)) {
+      const url = s.url || `http://127.0.0.1:${s.port}`
+      cmds.push({
+        id: 'port-' + s.port + '-' + s.pid,
+        label: `打开本地端口 :${s.port} · ${s.title || s.name}`,
+        hint: s.stack || '端口',
+        run: async () => {
+          await transport.postAction('/__alice/open', { kind: 'url', value: url })
+          store.showToast('已在浏览器打开 ' + url)
+        },
+      })
+    }
+
     for (const t of (state.tasksSnap?.tasks || []).slice(0, 6)) {
       cmds.push({
         id: 'task-' + t.id,
@@ -51,7 +108,7 @@ export function createCommandPalette({ store, transport }) {
         hint: t.agentLabel,
         run: () => {
           store.setOpen(true)
-          store.setUi({ selectedTaskId: t.id }, 'tasks')
+          store.setUi({ taskViewMode: 'stream', selectedTaskId: t.id, handoffResult: null }, 'tasks')
           store.setTab('tasks')
         },
       })
@@ -60,6 +117,7 @@ export function createCommandPalette({ store, transport }) {
   }
 
   let currentMatches = []
+  let lastRenderSig = ''
 
   const close = () => store.setUi({ paletteOpen: false, paletteQuery: '', paletteActiveIdx: 0 }, 'palette')
 
@@ -70,6 +128,12 @@ export function createCommandPalette({ store, transport }) {
 
   mask.addEventListener('mousedown', (e) => {
     if (e.target === mask) close()
+  })
+
+  list.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pidx]')
+    if (!btn) return
+    execCommand(currentMatches[Number(btn.dataset.pidx)])
   })
 
   input.addEventListener('input', (e) => {
@@ -102,7 +166,7 @@ export function createCommandPalette({ store, transport }) {
     render(state) {
       const open = Boolean(state.ui.paletteOpen)
       mask.classList.toggle('is-hidden', !open)
-      if (!open) { wasOpen = false; return }
+      if (!open) { wasOpen = false; lastRenderSig = ''; return }
 
       if (!wasOpen) {
         wasOpen = true
@@ -115,6 +179,10 @@ export function createCommandPalette({ store, transport }) {
       currentMatches = q ? all.filter((c) => (c.label + ' ' + c.hint).toLowerCase().includes(q)) : all
       const activeIdx = Math.min(state.ui.paletteActiveIdx || 0, Math.max(0, currentMatches.length - 1))
 
+      const sig = JSON.stringify([q, activeIdx, currentMatches.map((c) => c.id + ':' + c.label)])
+      if (sig === lastRenderSig) return
+      lastRenderSig = sig
+
       list.innerHTML = currentMatches.length
         ? currentMatches.map((c, idx) => `
             <button type="button" class="al-palette-item ${idx === activeIdx ? 'is-active' : ''}" data-pidx="${idx}">
@@ -123,10 +191,6 @@ export function createCommandPalette({ store, transport }) {
             </button>
           `).join('')
         : '<div class="al-empty">未找到匹配命令</div>'
-
-      list.querySelectorAll('[data-pidx]').forEach((btn) => {
-        btn.addEventListener('click', () => execCommand(currentMatches[Number(btn.dataset.pidx)]))
-      })
     },
   }
 }

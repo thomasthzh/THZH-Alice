@@ -135,14 +135,24 @@ export function stripAnchoredBlock(existing, startMark, endMark) {
 }
 
 /**
- * v14 Micro-Bootstrap (<4KB):
- * 彻底告别 858KB Base64 硬焊 app.asar —— 仅注入轻量微引导块，
- * 单向版本守护本地代理并用 WeakSet + GET /__alice/client.js 热更新 Shadow DOM 前端 UI。
+ * v15.1 Micro-Bootstrap (<4KB):
+ *  1. 区分 Bun 单文件 Sidecar (alice-core.exe) 与源码 Node 模式，确保 Tauri 打包版注入后也能正确守护拉起代理！
+ *  2. _alShouldInject 严格限定仅注入 IDE 主窗口（vscode-file:// / file:// / app:// / 127.0.0.1），
+ *     彻底禁止向 Antigravity 内置浏览器打开的外部 https:// 网页误注浮球引发 CSP 报错！
  */
-export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT) {
+export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT, opts = {}) {
   const pNum = Number(port) || 50100
-  const proxyScript = JSON.stringify(join(rootDir, 'src', 'proxy.mjs'))
-  const nodeBin = JSON.stringify(process.execPath || 'node')
+  const isBundledRuntime = opts.isBundled !== undefined
+    ? Boolean(opts.isBundled)
+    : (String(import.meta.url || '').includes('~BUN') || String(import.meta.url || '').includes('$bunfs'))
+  const spawnBin = JSON.stringify(opts.sidecarBin || process.execPath || 'node')
+  const spawnArgs = isBundledRuntime
+    ? JSON.stringify(['--serve', '--port', String(pNum)])
+    : JSON.stringify([join(rootDir, 'src', 'proxy.mjs')])
+  const dataDir = opts.dataDir || process.env.ALICE_DATA_DIR || rootDir
+  const envPatch = isBundledRuntime
+    ? `, env: Object.assign({}, process.env, { ALICE_ROOT: ${JSON.stringify(rootDir)}, ALICE_DATA_DIR: ${JSON.stringify(dataDir)} })`
+    : ''
   const tok = JSON.stringify(String(ipcToken || ''))
   return [
     '',
@@ -156,7 +166,7 @@ export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT) 
     '  const _alSpawnProxy = () => {',
     '    if (_alSpawning) return; _alSpawning = true',
     '    try {',
-    '      const cp = _alSpawn(' + nodeBin + ', [' + proxyScript + '], { detached: true, windowsHide: true, stdio: "ignore" })',
+    '      const cp = _alSpawn(' + spawnBin + ', ' + spawnArgs + ', { detached: true, windowsHide: true, stdio: "ignore"' + envPatch + ' })',
     '      cp.unref && cp.unref()',
     '    } catch {}',
     '    setTimeout(() => { _alSpawning = false }, 4000)',
@@ -175,7 +185,7 @@ export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT) 
     '        r.on("end", () => {',
     '          try {',
     '            const d = JSON.parse(buf)',
-    '            if (d && d.active === 0 && _alVerLt(d.version, ' + JSON.stringify(ALICE_VERSION) + ')) _alSpawnProxy()',
+    '            if (d && d.ok && String(d.name || "").includes("爱丽丝") && d.active === 0 && _alVerLt(d.version, ' + JSON.stringify(ALICE_VERSION) + ')) _alSpawnProxy()',
     '          } catch {}',
     '        })',
     '      })',
@@ -201,7 +211,7 @@ export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT) 
     '    if (!wc || (wc.isDestroyed && wc.isDestroyed())) return false',
     '    if (wc.getType && wc.getType() !== "window") return false',
     '    const u = (wc.getURL && wc.getURL()) || ""',
-    '    if (!u || /^(?:devtools|about|chrome-extension|data):/i.test(u)) return false',
+    '    if (!u || !/^(?:vscode-file|file|app):\\/\\//i.test(u)) return false',
     '    try {',
     '      const win = _alBw && _alBw.fromWebContents ? _alBw.fromWebContents(wc) : null',
     '      if (win && !win.isDestroyed()) {',
@@ -562,7 +572,7 @@ export function patchAsar(apply, opts = {}) {
   }
 
   const cleanMain = stripOldBadge(mainBuf.toString('utf8'))
-  const hookBlock = buildMainHookBlock(port, ipcToken, rootDir)
+  const hookBlock = buildMainHookBlock(port, ipcToken, rootDir, { dataDir: opts.dataDir })
   const nextMain = Buffer.from(cleanMain + hookBlock, 'utf8')
   const overrides = new Map([['/dist/main.js', nextMain]])
 
@@ -624,10 +634,13 @@ export function patchAsar(apply, opts = {}) {
   return { status: 'ok', asarPath, hostVersion: currentHostVer, packedCount }
 }
 
-async function runRollback(apply) {
-  const cfg = loadInstallConfig(ROOT)
-  const manifest = safeLoadJson(MANIFEST_PATH, () => null)
-  const asarPath = manifest?.asarPath || findAppAsar()
+export async function runRollback(apply, opts = {}) {
+  const rootDir = opts.rootDir || ROOT
+  const stateDir = opts.stateDir || STATE_DIR
+  const manifestPath = join(stateDir, 'install-manifest.json')
+  const cfg = loadInstallConfig(rootDir)
+  const manifest = safeLoadJson(manifestPath, () => null)
+  const asarPath = opts.asarPath || manifest?.asarPath || findAppAsar()
   const bakPath = manifest?.bakPath || (asarPath ? asarPath + '.thzh-alice-bak' : '')
   const fallbackOrig = asarPath && existsSync(asarPath + '.armor-orig') ? asarPath + '.armor-orig' : ''
   const restoreFrom = (bakPath && existsSync(bakPath)) ? bakPath : fallbackOrig
@@ -667,12 +680,12 @@ async function runRollback(apply) {
 
   rollbackRules({ homeDir: HOME })
 
-  const tokenPath = join(STATE_DIR, 'alice-ipc.token')
+  const tokenPath = join(stateDir, 'alice-ipc.token')
   const ipcToken = existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : ''
   const stopped = await shutdownRunningProxy(cfg.port, ipcToken, true)
   console.log(stopped ? `[OK] 已优雅关闭端口 ${cfg.port} 守护代理` : `[INFO] 端口 ${cfg.port} 无运行中代理或无需关闭`)
   if (manifest) {
-    atomicWriteJson(MANIFEST_PATH, { ...manifest, rolledBackAt: new Date().toISOString() })
+    atomicWriteJson(manifestPath, { ...manifest, rolledBackAt: new Date().toISOString() })
   }
 }
 

@@ -91,6 +91,23 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     notify('toast')
   }
 
+  let mediaQuery = null
+  const onMediaChange = () => {
+    if (state.ui.themeMode === 'auto') {
+      const next = resolveThemeMode('auto')
+      if (next !== state.ui.resolvedTheme) {
+        state.ui.resolvedTheme = next
+        notify('theme')
+      }
+    }
+  }
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      mediaQuery = window.matchMedia('(prefers-color-scheme: light)')
+      if (typeof mediaQuery.addEventListener === 'function') mediaQuery.addEventListener('change', onMediaChange)
+    }
+  } catch {}
+
   return {
     state,
     subscribe(fn) {
@@ -121,6 +138,15 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
         state.ui.open = next
         notify('open')
       }
+    },
+    dispose() {
+      if (state.ui.toastTimer) { clearTimeout(state.ui.toastTimer); state.ui.toastTimer = 0 }
+      try {
+        if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
+          mediaQuery.removeEventListener('change', onMediaChange)
+        }
+      } catch {}
+      listeners.clear()
     },
   }
 }
