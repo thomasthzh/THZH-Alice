@@ -164,8 +164,24 @@ export function createTelemetryView({ store, transport }) {
       kpiGrid.querySelector('[data-k="reqs"]').textContent = String(td.requests || 0)
       kpiGrid.querySelector('[data-k="rescued"]').textContent = `Pass2/3 无感救援 ${rescuedTotal} 次`
 
-      // 上下文窗口独立计量条
+      // 上下文窗口独立计量条 + v15 10 类上下文构成拆解
       const cg = an.contextGauge
+      const cb = st.contextBreakdown
+      const cbItems = Array.isArray(cb?.items) ? cb.items.filter((x) => x.tokens > 0) : []
+      const cbHtml = cbItems.length
+        ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+             <div class="al-section-hd" style="margin-bottom:6px">
+               <span class="al-section-title">10 类上下文构成拆解</span>
+               <span class="al-section-sub">${escHtml(cb.hint || '')}</span>
+             </div>
+             <div class="al-ctx-stack">
+               ${cbItems.map((x) => `<span title="${escHtml(x.label)}: ${fmtK(x.tokens)} (${x.pct}%)" style="width:${Math.max(1.5, x.pct)}%;background:${x.color}"></span>`).join('')}
+             </div>
+             <div class="al-ctx-legend">
+               ${cbItems.slice(0, 8).map((x) => `<span class="al-ctx-tag"><i style="background:${x.color}"></i>${escHtml(x.label)} <b class="al-mono">${fmtK(x.tokens)}</b> (${x.pct}%)</span>`).join('')}
+             </div>
+           </div>`
+        : ''
       if (cg) {
         const cls = cg.level === 'critical' ? 'is-crit' : cg.level === 'warm' ? 'is-warm' : ''
         ctxCard.innerHTML = `
@@ -174,9 +190,10 @@ export function createTelemetryView({ store, transport }) {
             <span class="al-mono" style="font-size:12px"><b>${cg.pct}%</b> · ${fmtK(cg.used)} / ${fmtK(cg.limit)} · ${escHtml(cg.model)}</span>
           </div>
           <div class="al-meter-track"><div class="al-meter-fill ${cls}" style="width:${Math.min(100, cg.pct)}%"></div></div>
+          ${cbHtml}
         `
       } else {
-        ctxCard.innerHTML = '<div class="al-section-sub">暂无上下文窗口水位数据（收到任意生成请求后自动显示）。</div>'
+        ctxCard.innerHTML = `<div class="al-section-sub">暂无上下文窗口水位数据（收到任意生成请求后自动显示）。</div>${cbHtml}`
       }
 
       // 四维交付品质评分卡（Pass 1 / Pass 2 / Pass 3 / 截断 EOF）

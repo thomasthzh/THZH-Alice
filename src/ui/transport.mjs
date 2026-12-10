@@ -125,10 +125,30 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  const refreshNetwork = async (force = false) => {
+    store.state.networkLoading = true
+    store.notify('network')
+    const d = await fetchJson('/__alice/network' + (force ? '?force=1' : ''), { cancelKey: 'network' })
+    store.state.networkLoading = false
+    if (d?.aborted) return d
+    if (d?.ok) store.state.networkSnap = d
+    store.notify('network')
+    return d
+  }
+
+  const refreshVibeProjects = async () => {
+    const d = await fetchJson('/__alice/vibe-projects', { cancelKey: 'vibe' })
+    if (d?.aborted || !Array.isArray(d?.projects)) return d
+    store.state.vibeProjects = d.projects
+    store.notify('tasks')
+    return d
+  }
+
   const refreshActiveTab = async (force = false) => {
     const tab = store.state.ui.tab
-    if (tab === 'tasks') await refreshTasks()
+    if (tab === 'tasks') await Promise.all([refreshTasks(), refreshVibeProjects()])
     else if (tab === 'ops') await refreshOps(force)
+    else if (tab === 'network') await refreshNetwork(force)
     else if (tab === 'tokens') await Promise.all([refreshStats(), refreshTokscale('', force)])
     else if (tab === 'settings') await Promise.all([refreshAgents(), refreshLogs()])
   }
@@ -210,6 +230,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           if (store.state.ui.tab === 'tokens' || store.state.stats) refreshStats()
         } else if (d.kind === 'tokscale') {
           if (store.state.ui.tab === 'tokens') refreshTokscale(d.range || '', false)
+        } else if (d.kind === 'network') {
+          if (store.state.ui.tab === 'network') refreshNetwork(true)
         } else if (d.kind === 'agents') {
           refreshAgents()
         }
@@ -303,8 +325,9 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   const bootstrap = async () => {
     connectSse()
     await refreshAlive()
-    await Promise.all([refreshTasks(), refreshStats(), refreshAgents()])
+    await Promise.all([refreshTasks(), refreshVibeProjects(), refreshStats(), refreshAgents()])
     if (store.state.ui.tab === 'tokens') refreshTokscale('', false)
+    if (store.state.ui.tab === 'network') refreshNetwork(false)
   }
 
   return {
@@ -312,7 +335,9 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     fetchJson,
     refreshAlive,
     refreshTasks,
+    refreshVibeProjects,
     refreshOps,
+    refreshNetwork,
     refreshStats,
     refreshTokscale,
     refreshAgents,

@@ -2,15 +2,28 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v14.2.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v15.0.0</h1>
 
 <p align="center">
-  <strong>零第三方依赖 · 跨 Windows & macOS · 零拦截登录直通 · 全开自动击穿 · Rust Tokscale 全机监控 · 专属 Agent 图标</strong>
+  <strong>Tauri 2 原生独立桌面端 · 五层全自动穿甲与六态判别 · 网络一体化智能绕过 · Vibe 项目看板与端口可视化 · Rust Tokscale</strong>
 </p>
 
 ---
 
-## 核心突破 (v14.2.0)
+## 核心突破 (v15.0.0)
+
+- **五层全自动穿甲内核（L0–L4 全链路常开、百无禁忌）**：
+  - **六态流式判别（揪出“假通过”）**：在显性硬拒答、思考拒答与防御滑坡之外，新增 **假通过识别**（识破满篇免责/泛泛概念且零实质代码的敷衍输出），自动无感重投 Pass 2；同时配备实质交付物白名单，零误杀正常代码回复。
+  - **L0 HTTP 400 政策拦截自愈**：对上游 L0 语义闸返回的 `400 content_policy_violation` 静默升级 Pass 2 降敏重塑重投，不再把 400 直接甩给客户端。
+  - **模型族群分层增量帧 + 长会话大包瘦身 + 缺尾强制补结束帧**：按 `Neon / Carbon / Hydrogen` 自动注入最优帧体；超过 1.2MB 超长会话智能压缩中段巨块防炸窗；流式缺尾自动补齐合法协议终态帧，根治客户端挂死「正在生成」。
+- **网络一体化分析与智能绕过限制（`03 网络与绕过`）**：
+  - **原生账号地区锁剥离（`GEO-STRIP`）**：自动剥除 `/v1internal:loadCodeAssist` 中的 `ineligibleTiers (UNSUPPORTED_LOCATION)`，免换号免换节点彻底消除「Sorry, this account is ineligible」整页锁死。
+  - **全链路拓扑诊断与 Clash 联动**：实时检测免 TUN 系统代理 / TUN 拓扑、对比代理出口与本机裸直连的地域资格（CN/HK 红灯预警、US/TW/JP/SG 绿灯通行）、并发测速四大 AI 上游 RTT，并可一键调用 Clash Controller 切换至支持地区节点。
+- **Vibe 项目工作看板与端口可视化（`01 会话与看板` / `02 端口与服务`）**：
+  - 支持「会话流 / Vibe 项目看板」一键切换：按工作区自动聚合 4 引擎会话、Git 脏文件、待决问题以及同项目监听的本地开发端口（一键预览 / 复制地址）。
+  - 「Token 遥测」新增 **10 类上下文构成拆解**（工具结果 / 模型回复 / 用户消息 / 系统提示 / Skill / MCP / 压缩摘要等），搭配 Rust `tokscale` 全机账单全景，让每个 Token 彻底透明。
+
+## 核心基座 (v14.2.0 / v14.1.0 / v14.0.0)
 
 - **彻底根治登录 / OAuth 拦截（三层零阻断防线）**：
   - 认证、OAuth、账户初始化路径（`/oauth`、`/auth/`、`/login`、`/token`、`loadCodeAssist`、`onboardUser`、`GetUserStatus`、`fetchAvailableModels` 等）自动识别为原样透明直通，跳过请求整形与本地缓存凭据覆盖，绝不干扰登录握手。
@@ -50,20 +63,20 @@
 ## 开箱即用安装
 
 ### 方式一：原生独立桌面软件（推荐 · 零 Node.js 依赖 · Tauri 2 + Rust）
-1. 从 Release 下载 **`THZH-Alice-v14.2.0-x64-setup.exe`**（仅 34.6 MB，内置零依赖核心引擎、Q 版爱丽丝图标、原生系统托盘、单实例锁与开机静默自启，无需安装 Node.js）。
+1. 从 Release 下载 **`THZH-Alice-v15.0.0-x64-setup.exe`**（~34.6 MB，内置零依赖核心引擎、Q 版爱丽丝图标、原生系统托盘、单实例锁与开机静默自启，无需安装 Node.js）。
 2. 双击完成向导安装，自动创建桌面与开始菜单快捷方式；点击窗口关闭自动缩入托盘守护 `:50100`，右键托盘即可一键注入 Antigravity & Codex、热重载内核或开启开机自启。
 3. 自行编译跨平台原生桌面端（Win NSIS / macOS DMG）：`npm run build:desktop`
 
 ### 方式二：轻量脚本版（仅需 Node.js 18+，零第三方依赖）
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v14.2.0-win.zip`
+1. 下载并解压 `THZH-Alice-v15.0.0-win.zip`
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
 3. 自动完成：规则锚点 + **Antigravity IDE 自动关闭/注入/重开** + **Codex `config.toml` 外科手术自动接入 `:50100`** + 冲突开机项归档 + 旧代理平滑热升级 + 桌面快捷方式与系统托盘常驻
 4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`（同时无损还原 Antigravity 与 Codex 配置）
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v14.2.0-macos.tar.gz`
+1. 解压 `THZH-Alice-v15.0.0-macos.tar.gz`
 2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 → 打开即可）
 3. 自动完成：规则锚点 + **Antigravity.app 自动退出/补丁/ad-hoc 重签/重开** + **Codex `config.toml` 自动接入 `:50100`** + `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`

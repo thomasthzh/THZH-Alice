@@ -81,9 +81,26 @@ export function createRadarView({ store, transport }) {
     transport.refreshTasks()
   })
 
-  rightTools.append(searchInput, subBtn, archBtn)
+  const viewModeBtn = document.createElement('button')
+  viewModeBtn.type = 'button'
+  viewModeBtn.className = 'al-chip'
+  viewModeBtn.dataset.act = 'toggle-vibe-board'
+  viewModeBtn.textContent = 'Vibe 项目看板'
+  viewModeBtn.addEventListener('click', () => {
+    const next = store.state.ui.taskViewMode === 'vibe' ? 'stream' : 'vibe'
+    store.setUi({ taskViewMode: next }, 'tasks')
+    if (next === 'vibe') transport.refreshVibeProjects()
+  })
+
+  rightTools.append(viewModeBtn, searchInput, subBtn, archBtn)
   toolbar.append(filterRow, rightTools)
   root.appendChild(toolbar)
+
+  // Vibe 项目看板画布（项目卡片 = 全部活跃 Agent + Git 状态 + 同项目本地监听端口一键预览！）
+  const vibeBoardEl = document.createElement('div')
+  vibeBoardEl.className = 'al-vibe-grid'
+  vibeBoardEl.style.display = 'none'
+  root.appendChild(vibeBoardEl)
 
   // 双栏主画布：42% 列表 + 58% Sticky Inspector
   const split = document.createElement('div')
@@ -297,6 +314,9 @@ export function createRadarView({ store, transport }) {
       setText(subBtn, `子代理 (${sum.subagents || 0})`)
       archBtn.classList.toggle('is-active', u.taskShowArchived)
       setText(archBtn, `历史归档 (${sum.archived || 0})`)
+      const isVibe = u.taskViewMode === 'vibe'
+      viewModeBtn.classList.toggle('is-active', isVibe)
+      setText(viewModeBtn, isVibe ? '返回会话流' : `Vibe 看板 (${(state.vibeProjects || []).length})`)
 
       if (document.activeElement !== searchInput && searchInput.value !== u.taskSearch) {
         searchInput.value = u.taskSearch
@@ -304,6 +324,63 @@ export function createRadarView({ store, transport }) {
 
       // 过滤任务列表
       const q = String(u.taskSearch || '').trim().toLowerCase()
+
+      if (isVibe) {
+        split.style.display = 'none'
+        vibeBoardEl.style.display = ''
+        const projs = (state.vibeProjects || []).filter((p) => !q || `${p.workspace} ${p.branch} ${p.agents.join(' ')}`.toLowerCase().includes(q))
+        if (!projs.length) {
+          vibeBoardEl.innerHTML = '<div class="al-empty">暂无活跃 Vibe 项目工作区，启动任意本地 Agent 会话后自动聚合。</div>'
+        } else {
+          vibeBoardEl.innerHTML = projs.map((p) => `
+            <div class="al-vibe-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <span class="al-ws-dot" style="background:${escHtml(p.color)}"></span>
+                  <strong style="font-size:14px;color:var(--ink-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(p.workspace)}</strong>
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0">
+                  ${p.askingCount > 0 ? `<span class="al-pill is-warn">${p.askingCount} 待决</span>` : ''}
+                  ${p.runningCount > 0 ? `<span class="al-pill is-ok">${p.runningCount} 执行中</span>` : `<span class="al-pill">${p.totalCount} 会话</span>`}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ink-3)">
+                <span style="display:inline-flex;align-items:center;gap:4px">${p.agents.map((a) => getAgentIconHtml(a, 18)).join('')}</span>
+                <span class="al-mono">${p.branch ? `${escHtml(p.branch)}${p.gitDirty ? ` (${p.gitDirty} 脏)` : ''}` : fmtAge(p.latestMtime)}</span>
+              </div>
+              ${(p.ports || []).length
+                ? `<div style="display:flex;flex-wrap:wrap;gap:5px;padding-top:4px">
+                     ${p.ports.map((pt) => `<button type="button" class="al-chip al-mono" data-vibe-url="${escHtml(pt.url)}" title="${escHtml(pt.name)} (PID ${pt.pid})">:${pt.port} ${escHtml(pt.stack || pt.name)}</button>`).join('')}
+                   </div>`
+                : ''}
+              <div style="display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--border)">
+                ${(p.tasks || []).slice(0, 3).map((t) => `
+                  <button type="button" class="al-vibe-task-btn" data-vibe-task="${escHtml(t.id)}">
+                    ${getAgentIconHtml(t.agent || 'antigravity', 16)}
+                    <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left">${escHtml(t.title)}</span>
+                    <span class="al-mono" style="color:var(--ink-3)">${fmtAge(t.mtime)}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')
+          vibeBoardEl.querySelectorAll('[data-vibe-url]').forEach((b) => {
+            b.addEventListener('click', async () => {
+              await transport.postAction('/__alice/open', { kind: 'url', value: b.dataset.vibeUrl })
+              store.showToast('已打开本地端口 ' + b.dataset.vibeUrl)
+            })
+          })
+          vibeBoardEl.querySelectorAll('[data-vibe-task]').forEach((b) => {
+            b.addEventListener('click', () => {
+              store.setUi({ taskViewMode: 'stream', selectedTaskId: b.dataset.vibeTask }, 'tasks')
+            })
+          })
+        }
+        return
+      }
+      split.style.display = ''
+      vibeBoardEl.style.display = 'none'
+
       const filtered = (snap.tasks || []).filter((t) => {
         if (u.taskAgentFilter !== 'all' && t.agent !== u.taskAgentFilter) return false
         if (q) {

@@ -23,6 +23,9 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     stats: null,
     tokscale: null,
     tokscaleLoading: false,
+    networkSnap: null,
+    networkLoading: false,
+    vibeProjects: [],
     tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
@@ -39,6 +42,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
       tokscaleRange: 'today',
       taskSearch: '',
       taskAgentFilter: 'all',
+      taskViewMode: 'stream', // 'stream' | 'vibe'
       taskShowArchived: false,
       taskShowSubagents: false,
       opsSearch: '',
@@ -98,7 +102,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     setThemeMode,
     showToast,
     setTab(tab) {
-      if (!['tasks', 'ops', 'tokens', 'settings'].includes(tab)) return
+      if (!['tasks', 'ops', 'network', 'tokens', 'settings'].includes(tab)) return
       if (state.ui.tab !== tab) {
         state.ui.tab = tab
         if (state.ui.layout === 'console') {

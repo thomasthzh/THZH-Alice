@@ -4,22 +4,25 @@ import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
 import { createRadarView } from './views/radar.mjs'
 import { createOpsView } from './views/ops.mjs'
+import { createNetworkView } from './views/network.mjs'
 import { createTelemetryView } from './views/telemetry.mjs'
 import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
 
 const TAB_META = {
-  tasks: ['Agent 雷达', '四引擎增量监控（Antigravity · Codex Astra · MiniMax M4 · DSH）、专属图标与跨引擎交接'],
-  ops: ['Agent 服务栈', 'PID 聚合多端口进程树、0.0.0.0 暴露预警、安全二次确认终止与可撤销忽略抽屉'],
-  tokens: ['Token 遥测', 'Rust Tokscale 全机跨 Agent 账单监控、上下文水位、缓存命中与四维交付品质账本'],
-  settings: ['引擎矩阵与控制', 'Canonical 4-Agent 实测证据矩阵、Codex TOML Diff 预览、常开自动击穿与 Tailscale 手机配对'],
+  tasks: ['会话与工作看板', '四引擎增量雷达 · Vibe 项目看板（会话 + Git + 同项目端口联动）与跨引擎交接'],
+  ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
+  network: ['网络一体化与绕过', '免 TUN 拓扑诊断 · 出口地域资格判定 · 账号地区锁剥离 (GEO-STRIP) 与 Clash 节点智能联动'],
+  tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
+  settings: ['引擎矩阵与控制', 'Canonical 4-Agent 实测证据矩阵 · Codex TOML Diff 预览 · 五层常开全穿甲与 Tailscale 配对'],
 }
 
 const NAV_ITEMS = [
-  { id: 'tasks', no: '01', label: 'Agent 雷达', icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>' },
-  { id: 'ops', no: '02', label: '服务与端口', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
-  { id: 'tokens', no: '03', label: 'Token 遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
-  { id: 'settings', no: '04', label: '引擎与控制', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
+  { id: 'tasks', no: '01', label: '会话与看板', icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>' },
+  { id: 'ops', no: '02', label: '端口与服务', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
+  { id: 'network', no: '03', label: '网络与绕过', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
+  { id: 'tokens', no: '04', label: 'Token 遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
+  { id: 'settings', no: '05', label: '引擎与控制', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ]
 
 export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '14.0.0', port = 50100 }) {
@@ -152,6 +155,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const views = {
     tasks: createRadarView({ store, transport }),
     ops: createOpsView({ store, transport }),
+    network: createNetworkView({ store, transport }),
     tokens: createTelemetryView({ store, transport }),
     settings: createMatrixView({ store, transport }),
   }
@@ -239,7 +243,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       }
       return
     }
-    if (e.altKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+    if (e.altKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) {
       e.preventDefault()
       const idx = Number(e.code.slice(-1)) - 1
       if (NAV_ITEMS[idx]) activateTab(NAV_ITEMS[idx].id)
@@ -305,6 +309,14 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       pillTasks.classList.toggle('is-warn', (sm.asking || 0) > 0)
     }
     setText(sidebar.querySelector('[data-pill="ops"]'), ':' + (al.astraCompatPort ? `${port}` : port))
+    const pillNet = sidebar.querySelector('[data-pill="network"]')
+    if (pillNet) {
+      const n400 = Number(al.netCounters?.location400 || 0)
+      const nGeo = Number(al.netCounters?.geoStripped || 0)
+      const cc = s.networkSnap?.proxyExit?.country || s.networkSnap?.directExit?.country || ''
+      setText(pillNet, n400 > 0 ? `${n400} 警` : cc || (nGeo > 0 ? `解${nGeo}` : (al.proxyMode === 'direct' ? '直连' : '代理')))
+      pillNet.classList.toggle('is-warn', n400 > 0)
+    }
     setText(sidebar.querySelector('[data-pill="tokens"]'), hitPct + '%')
 
     const isStreaming = Number(al.active || 0) > 0

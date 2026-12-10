@@ -538,6 +538,56 @@
   border: 1px dashed var(--border); border-radius: var(--r-md);
 }
 
+/* v15.0 Vibe 项目看板 / 端口可视化条 / 网络一体化双栏 / 10 类上下文拆解条（零 !important） */
+.al-vibe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.al-vibe-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 13px 14px; border-radius: var(--r-md);
+  background: var(--bg-surface); border: 1px solid var(--border);
+}
+.al-vibe-task-btn {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  padding: 5px 6px; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--ink-2); font-size: 12px; cursor: pointer;
+}
+.al-vibe-task-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
+
+.al-port-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+}
+.al-port-tile {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 10px 11px; border-radius: var(--r-md);
+  background: var(--bg-surface); border: 1px solid var(--border);
+}
+
+.al-net-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.al-ctx-stack {
+  display: flex; height: 10px; width: 100%; overflow: hidden;
+  border-radius: var(--r-pill); background: var(--bg-hover); gap: 1px;
+}
+.al-ctx-legend {
+  display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px;
+  font-size: 11px; color: var(--ink-2);
+}
+.al-ctx-tag { display: inline-flex; align-items: center; gap: 5px; }
+.al-ctx-tag i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+
+@media (max-width: 900px) {
+  .al-net-grid { grid-template-columns: 1fr; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-alice-root] *, [data-alice-root] *::before, [data-alice-root] *::after {
     animation-duration: 0.01ms;

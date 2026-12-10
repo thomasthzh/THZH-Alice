@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v14.2 — 视图 02: PID 聚合 Agent 服务栈（带引擎图标 + 固定输入框不丢 IME + 安全两步终止 + 可撤销忽略抽屉） */
-import { escHtml, patchKeyedList, setText } from '../dom-patch.mjs'
+import { copyTextSafe, escHtml, patchKeyedList, setText } from '../dom-patch.mjs'
 import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function mapOpsStackToIcon(g) {
@@ -71,6 +71,11 @@ export function createOpsView({ store, transport }) {
   ignoredDrawer.className = 'al-card'
   ignoredDrawer.style.display = 'none'
   root.appendChild(ignoredDrawer)
+
+  // v15 Vibe 端口可视化速览卡片条（按活跃端口平铺，一键预览 / 复制 URL / 标出 LAN 暴露）
+  const portStrip = document.createElement('div')
+  portStrip.className = 'al-port-strip'
+  root.appendChild(portStrip)
 
   // 双栏：左 PID 聚合进程表 + 右进程详情与安全终止抽屉
   const split = document.createElement('div')
@@ -290,6 +295,48 @@ export function createOpsView({ store, transport }) {
         }
         return true
       })
+
+      // 渲染顶部 Vibe 端口可视化速览条（最多 8 个核心端口，快速预览/复制）
+      const flatPorts = []
+      for (const g of groups) {
+        for (const pt of (g.ports || [])) {
+          if (ignoredSet.has(pt.port)) continue
+          flatPorts.push({ ...pt, stack: g.self ? '爱丽丝' : (g.stack || g.categoryLabel || g.name), ik: mapOpsStackToIcon(g), title: g.title || g.name })
+          if (flatPorts.length >= 8) break
+        }
+        if (flatPorts.length >= 8) break
+      }
+      const stripSig = flatPorts.map((x) => `${x.port}:${x.lanExposed}:${x.stack}`).join('|')
+      if (portStrip.dataset.sig !== stripSig) {
+        portStrip.dataset.sig = stripSig
+        if (!flatPorts.length) {
+          portStrip.style.display = 'none'
+        } else {
+          portStrip.style.display = ''
+          portStrip.innerHTML = flatPorts.map((p) => `
+            <div class="al-port-tile">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <span style="display:inline-flex;align-items:center;gap:6px">${getAgentIconHtml(p.ik, 18)}<strong class="al-mono" style="font-size:13px;color:var(--ink-1)">:${p.port}</strong></span>
+                <span class="al-pill ${p.lanExposed ? 'is-warn' : ''}">${escHtml(p.stack)}</span>
+              </div>
+              <div style="font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(p.title)}</div>
+              <div style="display:flex;gap:5px;margin-top:2px">
+                <button type="button" class="al-btn al-btn-sm" data-tile-open="${escHtml(p.url)}">预览</button>
+                <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-tile-copy="${escHtml(p.url)}">复制</button>
+              </div>
+            </div>
+          `).join('')
+          portStrip.querySelectorAll('[data-tile-open]').forEach((b) => {
+            b.addEventListener('click', () => transport.postAction('/__alice/open', { kind: 'url', value: b.dataset.tileOpen }))
+          })
+          portStrip.querySelectorAll('[data-tile-copy]').forEach((b) => {
+            b.addEventListener('click', async () => {
+              const ok = await copyTextSafe(b.dataset.tileCopy)
+              store.showToast(ok ? '已复制 ' + b.dataset.tileCopy : '复制失败')
+            })
+          })
+        }
+      }
 
       if (groups.length === 0) {
         listEl.innerHTML = '<div class="al-empty">未匹配到监听服务进程，可清空搜索词或点击「重新扫描」。</div>'

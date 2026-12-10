@@ -203,6 +203,7 @@ async function main() {
     ipcToken: 'tok-visual-v14',
     disableSignals: true,
     disableTokscale: true,
+    disableNetworkProbe: true,
   })
   await new Promise((r) => proxy.once('listening', r))
   const pPort = proxy.address().port
@@ -241,17 +242,24 @@ async function main() {
     trackingAlive = false
     assert.equal(aliveCallsAfterReady, 0, `Expected 0 periodic /__alice/alive calls while SSE healthy, got ${aliveCallsAfterReady}`)
 
-    // 截图 1: 独立控制台 Dark - 01 Agent 雷达 (1360x820) + 校验每 Agent 专属图标
+    // 截图 1: 独立控制台 Dark - 01 会话流 + Vibe 项目看板截图
     const radarIcons = await page.locator('.al-task-row .al-agent-ico').count()
     assert.ok(radarIcons >= 4, `Expected >=4 per-agent SVG icons in Radar rows, got ${radarIcons}`)
     await page.screenshot({ path: join(SHOT_DIR, '01-console-dark-radar.png') })
+
+    await page.click('[data-act="toggle-vibe-board"]')
+    await page.waitForSelector('.al-vibe-card', { timeout: 6000 })
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: join(SHOT_DIR, '10-console-dark-vibe-board.png') })
+    await page.click('[data-act="toggle-vibe-board"]')
+    await page.waitForTimeout(150)
 
     // 断言 B: 点击侧边栏切换页签后，Ctrl+K 独立命令面板仍能秒开、Esc 关闭，且侧边栏高亮同步！
     await page.click('.al-sidebar [data-nav="ops"]')
     await page.waitForSelector('#al-ops-search', { timeout: 6000 })
     await page.waitForTimeout(450)
     const opsTitle = await page.textContent('[data-h-title]')
-    assert.equal(opsTitle.trim(), 'Agent 服务栈')
+    assert.equal(opsTitle.trim(), 'Vibe 端口与服务栈')
     await page.keyboard.press('Control+k')
     await page.waitForTimeout(150)
     const palOpen = await page.evaluate(() => !document.querySelector('.al-palette-mask').classList.contains('is-hidden'))
@@ -294,6 +302,12 @@ async function main() {
     await page.waitForSelector('.al-ops-row', { timeout: 6000 }).catch(() => {})
     await page.waitForTimeout(300)
     await page.screenshot({ path: join(SHOT_DIR, '02-console-dark-ops.png') })
+
+    // 截图 9: v15 网络一体化分析与绕过面板 (Dark)
+    await page.click('.al-sidebar [data-nav="network"]')
+    await page.waitForSelector('.al-net-grid', { timeout: 6000 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: join(SHOT_DIR, '09-console-dark-network.png') })
 
     // 断言 D: 遥测页按稳定 requestId 锁定旧柱条 -> 注入新请求后锁定 ID 绝不漂移！
     await page.click('.al-sidebar [data-nav="tokens"]')

@@ -32,6 +32,7 @@ const JS_FILES = [
   'transport.mjs',
   'views/radar.mjs',
   'views/ops.mjs',
+  'views/network.mjs',
   'views/telemetry.mjs',
   'views/matrix.mjs',
   'views/palette.mjs',
