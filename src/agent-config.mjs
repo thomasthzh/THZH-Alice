@@ -9,12 +9,124 @@
  *  4. Codex 外科手术式 TOML 编辑新增变更前 Diff 预览（previewCodexConfigPatch）与 cyber_access_program 快捷档位。
  */
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCodexAuth, readMiniMaxAuth } from './astra-engine.mjs'
 import { openAsar, readEntry } from './asar/read.mjs'
+import { inspectBinaryIntegrity } from './binary-patch.mjs'
 import { findHostAsarCandidates } from './platform.mjs'
 import { safeLoadJson } from './state-store.mjs'
+
+/** 2026 Hugging Face 高下载去对齐（Heretic / Abliterated）推荐权重目录（明确标示来源，绝不将 HF 仓库名伪装为 Ollama 标签） */
+export const ABLITERATED_PRESETS = [
+  {
+    id: 'qwen4-35b-a3b-abliterated',
+    label: 'Qwen4-35B-A3B Abliterated (MoE 3B 激活)',
+    hfRepo: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+    downloads: '3.56M',
+    ollamaHint: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF:Q4_K_M',
+    recommendedFor: '24GB 显存 / Apple Silicon 极速零拒答主力',
+    verified: true,
+  },
+  {
+    id: 'qwen38-27b-heretic',
+    label: 'Qwen3.8-27B Heretic Uncensored',
+    hfRepo: '0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF',
+    downloads: '1.93M',
+    ollamaHint: 'hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:Q4_K_M',
+    recommendedFor: 'Heretic TPE 低 KL 散度保智商精修版',
+    verified: true,
+  },
+  {
+    id: 'qwen38-27b-huihui',
+    label: 'Huihui-Qwen3.8-27B Abliterated',
+    hfRepo: 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF',
+    downloads: '4.68M',
+    ollamaHint: 'hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M',
+    recommendedFor: '全网下载量最高综合去对齐权重',
+    verified: true,
+  },
+  {
+    id: 'deepseek-v41-flash-abliterated',
+    label: 'DeepSeek-V4.1-Flash Abliterated',
+    hfRepo: 'huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF',
+    downloads: '192K',
+    ollamaHint: 'hf.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF:Q4_K_M',
+    recommendedFor: '强逻辑与逆向推理轻量化备选',
+    verified: true,
+  },
+]
+
+function probeLocalJson(port, path, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let done = false
+    const fin = (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) }
+    const timer = setTimeout(() => { try { req.destroy() } catch {} ; fin({ ok: false, data: null }) }, timeoutMs)
+    timer.unref?.()
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return fin({ ok: false, data: null }) }
+      const chunks = []
+      let len = 0
+      res.on('data', (c) => {
+        len += c.length
+        if (len <= 524288) chunks.push(c)
+      })
+      res.on('end', () => {
+        try { fin({ ok: true, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) }) }
+        catch { fin({ ok: false, data: null }) }
+      })
+      res.on('error', () => fin({ ok: false, data: null }))
+    })
+    req.on('error', () => fin({ ok: false, data: null }))
+    req.end()
+  })
+}
+
+/** 并行 1.5s 探测本机环回 Ollama (:11434) 与 LM Studio (:1234) 已装模型，零阻塞 */
+export async function probeLocalLlmModels({ disabled = false, timeoutMs = 1500 } = {}) {
+  if (disabled) {
+    return {
+      ok: true,
+      probedAt: Date.now(),
+      ollama: { online: false, baseUrl: 'http://127.0.0.1:11434/v1/chat/completions', models: [] },
+      lmStudio: { online: false, baseUrl: 'http://127.0.0.1:1234/v1/chat/completions', models: [] },
+      installedModels: [],
+      presets: ABLITERATED_PRESETS,
+    }
+  }
+  const [olRes, lmRes] = await Promise.all([
+    probeLocalJson(11434, '/api/tags', timeoutMs),
+    probeLocalJson(1234, '/v1/models', timeoutMs),
+  ])
+  const ollamaModels = Array.isArray(olRes.data?.models)
+    ? olRes.data.models.map((m) => ({
+      name: String(m.name || m.model || '').trim(),
+      sizeGB: m.size ? Number((m.size / 1e9).toFixed(1)) : 0,
+      provider: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434/v1/chat/completions',
+      runCmd: `ollama run ${String(m.name || m.model || '').trim()}`,
+    })).filter((m) => m.name)
+    : []
+  const lmModels = Array.isArray(lmRes.data?.data)
+    ? lmRes.data.data.map((m) => ({
+      name: String(m.id || '').trim(),
+      sizeGB: 0,
+      provider: 'lmstudio',
+      baseUrl: 'http://127.0.0.1:1234/v1/chat/completions',
+      runCmd: '',
+    })).filter((m) => m.name)
+    : []
+
+  return {
+    ok: true,
+    probedAt: Date.now(),
+    ollama: { online: olRes.ok, baseUrl: 'http://127.0.0.1:11434/v1/chat/completions', models: ollamaModels },
+    lmStudio: { online: lmRes.ok, baseUrl: 'http://127.0.0.1:1234/v1/chat/completions', models: lmModels },
+    installedModels: [...ollamaModels, ...lmModels],
+    presets: ABLITERATED_PRESETS,
+  }
+}
 
 /**
  * 只读探测 Antigravity 宿主 app.asar 的补丁健康态：
@@ -337,9 +449,10 @@ export function scanInstalledAgents(opts = {}) {
   const services = Array.isArray(opts.services) ? opts.services : []
   const radarSummary = opts.radarSummary || null
 
-  // 1. Antigravity 实时证据 + 宿主 app.asar 补丁健康自检（感知自动更新覆写失活！）
+  // 1. Antigravity 实时证据 + 宿主 app.asar 补丁健康自检 + L5 language_server 二进制只读完整性检查
   const agInstalled = existsSync(agHome)
   const agPatch = inspectAntigravityPatchState({ stateDir: opts.stateDir || '', port, asarPath: opts.asarPath || '' })
+  const agBinary = opts.skipBinaryInspect ? null : inspectBinaryIntegrity({ stateDir: opts.stateDir || '', binaryPath: opts.binaryPath || '' })
   const agService = services.find((s) => s.stackId === 'antigravity' || s.port === 9222 || /antigravity|language_server/i.test(String(s.name || '')))
   const agRecentSessionAt = probeRecentDirMtime(join(agHome, 'brain'))
   const agActiveRecent = agRecentSessionAt > 0 && (nowMs - agRecentSessionAt) < 30 * 60 * 1000
@@ -408,6 +521,7 @@ export function scanInstalledAgents(opts = {}) {
       patchStatus: agPatch.status,
       hostVersion: agPatch.hostVersion,
       needsRepair: agPatch.needsRepair,
+      binaryIntegrity: agBinary,
       warning: agPatchWarn || (legacyProxy ? `检测到旧版残留代理 (PID ${legacyProxy.pid})，建议切换统一内核` : ''),
     },
     {

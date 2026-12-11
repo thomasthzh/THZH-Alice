@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { openAsar, readEntry } from './asar/read.mjs'
@@ -142,15 +142,22 @@ export function stripAnchoredBlock(existing, startMark, endMark) {
  */
 export function buildMainHookBlock(port = 50100, ipcToken = '', rootDir = ROOT, opts = {}) {
   const pNum = Number(port) || 50100
+  const metaUrl = String(import.meta.url || '')
+  const isBunCompiled = /(?:~|%7e)bun|\$bunfs/i.test(metaUrl)
+  const isLiteBundle = !isBunCompiled && basename(fileURLToPath(import.meta.url)) === 'alice-core.bundle.mjs'
   const isBundledRuntime = opts.isBundled !== undefined
     ? Boolean(opts.isBundled)
-    : (String(import.meta.url || '').includes('~BUN') || String(import.meta.url || '').includes('$bunfs'))
+    : isBunCompiled
   const spawnBin = JSON.stringify(opts.sidecarBin || process.execPath || 'node')
+  const liteEntry = join(rootDir, 'alice-core.bundle.mjs')
   const spawnArgs = isBundledRuntime
     ? JSON.stringify(['--serve', '--port', String(pNum)])
-    : JSON.stringify([join(rootDir, 'src', 'proxy.mjs')])
+    : (isLiteBundle || (!opts.isBundled && existsSync(liteEntry) && !existsSync(join(rootDir, 'src', 'proxy.mjs'))))
+      ? JSON.stringify([liteEntry, '--serve', '--port', String(pNum)])
+      : JSON.stringify([join(rootDir, 'src', 'proxy.mjs')])
   const dataDir = opts.dataDir || process.env.ALICE_DATA_DIR || rootDir
-  const envPatch = isBundledRuntime
+  const needsEnvPatch = isBundledRuntime || isLiteBundle || (existsSync(liteEntry) && !existsSync(join(rootDir, 'src', 'proxy.mjs')))
+  const envPatch = needsEnvPatch
     ? `, env: Object.assign({}, process.env, { ALICE_ROOT: ${JSON.stringify(rootDir)}, ALICE_DATA_DIR: ${JSON.stringify(dataDir)} })`
     : ''
   const tok = JSON.stringify(String(ipcToken || ''))
@@ -496,17 +503,22 @@ function cleanOldHooks(apply) {
 
 async function shutdownRunningProxy(port, ipcToken, force = false) {
   return new Promise((resolve) => {
+    const body = Buffer.from('{}')
     const req = httpRequest({
       host: '127.0.0.1',
       port,
       path: force ? '/__alice/shutdown?force=1' : '/__alice/shutdown',
       method: 'POST',
-      headers: { 'x-alice-token': ipcToken || '' },
+      headers: {
+        'x-alice-token': ipcToken || '',
+        'content-type': 'application/json',
+        'content-length': body.length,
+      },
       timeout: 1800,
     }, (res) => { res.resume(); resolve(res.statusCode === 200) })
     req.on('error', () => resolve(false))
     req.on('timeout', () => { try { req.destroy() } catch {} ; resolve(false) })
-    req.end()
+    req.end(body)
   })
 }
 
@@ -689,8 +701,9 @@ export async function runRollback(apply, opts = {}) {
   }
 }
 
-const isBundledBun = String(import.meta.url || '').includes('~BUN') || String(import.meta.url || '').includes('$bunfs')
-const isCli = !isBundledBun && process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
+const selfPath = fileURLToPath(import.meta.url)
+const isBundledRuntime = /(?:~|%7e)bun|\$bunfs/i.test(String(import.meta.url || '')) || basename(selfPath) !== 'install.mjs'
+const isCli = !isBundledRuntime && process.argv[1] && resolve(selfPath) === resolve(process.argv[1])
 if (isCli) {
   const APPLY = process.argv.includes('--apply')
   const ROLLBACK = process.argv.includes('--rollback')

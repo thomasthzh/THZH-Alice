@@ -72,6 +72,40 @@ export function createCommandPalette({ store, transport }) {
           store.showToast('正在重新扫描本机监听服务...')
         },
       },
+      {
+        id: 'probe-local-models',
+        label: '探测本机 Ollama / LM Studio 模型与 Heretic 离线权重预设',
+        hint: 'Pass 3',
+        run: () => {
+          store.setOpen(true)
+          store.setTab('settings')
+          transport.refreshLocalModels()
+          store.showToast('正在并行探测本机 Ollama (:11434) 与 LM Studio (:1234)...')
+        },
+      },
+      {
+        id: 'l5-binary-dryrun',
+        label: '干跑自检 Antigravity L5 二进制限制条文完整性（只读）',
+        hint: 'L5 自检',
+        run: async () => {
+          store.setOpen(true)
+          store.setTab('settings')
+          const r = await transport.postAction('/__alice/agents/l5-patch', { apply: false })
+          store.setUi({ l5Preview: r }, 'agents')
+          store.showToast(r?.ok ? `L5 自检完成：待清理 ${r.plannedEdits || 0} 处` : (r?.error || 'L5 自检完成'))
+        },
+      },
+      {
+        id: 'scan-mcp-hub',
+        label: '刷新逆向与安全 MCP / Skills 生态中心（IDA / Ghidra / IG5）',
+        hint: 'MCP',
+        run: () => {
+          store.setOpen(true)
+          store.setTab('settings')
+          transport.refreshMcpHub()
+          store.showToast('正在扫描本机 Codex / Antigravity MCP 配置...')
+        },
+      },
       { id: 'theme-light', label: '切换主题：暖纸松烟墨 (Archive Paper)', hint: '外观', run: () => { store.setThemeMode('light'); transport.broadcastTheme('light') } },
       { id: 'theme-dark', label: '切换主题：深空石板 (Obsidian Dark)', hint: '外观', run: () => { store.setThemeMode('dark'); transport.broadcastTheme('dark') } },
       { id: 'theme-auto', label: '切换主题：跟随系统明暗 (Auto)', hint: '外观', run: () => { store.setThemeMode('auto'); transport.broadcastTheme('auto') } },

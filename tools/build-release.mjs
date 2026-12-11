@@ -18,8 +18,8 @@ const DIST = join(ROOT, 'dist')
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 const VER = PKG.version || '11.0.0'
 
-const EXCLUDE_DIRS = new Set(['state', 'logs', 'dist', '.git', 'node_modules', '.DS_Store', 'target', 'binaries', 'gen'])
-const EXCLUDE_FILES = new Set(['alice-ipc.token', '.env'])
+const EXCLUDE_DIRS = new Set(['state', 'logs', 'dist', '.git', 'node_modules', '.DS_Store', 'target', 'binaries', 'gen', 'tests'])
+const EXCLUDE_FILES = new Set(['alice-ipc.token', '.env', 'config.json.bak', 'alice.gif', 'alice.b64', 'alice.png', 'icon-512.png', 'alice-core.bundle.mjs', 'tauri.lite.conf.json'])
 
 function collectCleanFiles(dir, base = dir, out = []) {
   for (const name of readdirSync(dir)) {
@@ -166,6 +166,10 @@ const sumLines = [
 const winSetup = join(DIST, `THZH-Alice-v${VER}-x64-setup.exe`)
 if (existsSync(winSetup)) {
   sumLines.push(`${sha256(winSetup)}  THZH-Alice-v${VER}-x64-setup.exe`)
+}
+const winLiteSetup = join(DIST, `THZH-Alice-v${VER}-x64-lite-setup.exe`)
+if (existsSync(winLiteSetup)) {
+  sumLines.push(`${sha256(winLiteSetup)}  THZH-Alice-v${VER}-x64-lite-setup.exe`)
 }
 const sums = sumLines.join('\n') + '\n'
 writeFileSync(join(DIST, 'SHA256SUMS.txt'), sums, 'utf8')

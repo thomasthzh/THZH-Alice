@@ -45,12 +45,19 @@ enum CoreProbe {
     VerifiedAlice(AliveInfo),
 }
 
+#[derive(Debug, Clone)]
+struct RuntimeSpec {
+    program: PathBuf,
+    args_prefix: Vec<String>,
+    mode: &'static str,
+}
+
 struct CoreState {
     child: Option<Child>,
     spawned_by_us: bool,
     root_dir: PathBuf,
     data_dir: PathBuf,
-    sidecar_bin: Option<PathBuf>,
+    runtime: Option<RuntimeSpec>,
 }
 
 fn semver_lt(a: &str, b: &str) -> bool {
@@ -154,6 +161,93 @@ fn resolve_sidecar_bin() -> Option<PathBuf> {
             let dev_p = dir.join("..").join("..").join("binaries").join(name);
             if dev_p.exists() {
                 return Some(dev_p);
+            }
+        }
+    }
+    None
+}
+
+fn check_node_version_ge_18(node_bin: &Path) -> bool {
+    let mut cmd = Command::new(node_bin);
+    cmd.arg("-v").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let major = txt.trim().trim_start_matches('v').split('.').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            return major >= 18;
+        }
+    }
+    false
+}
+
+fn find_trusted_node_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let candidates: Vec<PathBuf> = {
+        let mut v = vec![
+            PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            v.push(PathBuf::from(&local).join("Programs").join("nodejs").join("node.exe"));
+        }
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let c = dir.join("node.exe");
+                if c.exists() {
+                    v.push(c);
+                }
+            }
+        }
+        v
+    };
+    #[cfg(not(target_os = "windows"))]
+    let candidates: Vec<PathBuf> = {
+        let mut v = vec![
+            PathBuf::from("/opt/homebrew/bin/node"),
+            PathBuf::from("/usr/local/bin/node"),
+            PathBuf::from("/usr/bin/node"),
+        ];
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let c = dir.join("node");
+                if c.exists() {
+                    v.push(c);
+                }
+            }
+        }
+        v
+    };
+    for c in candidates {
+        if c.exists() && check_node_version_ge_18(&c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// 统一解析核心运行时：优先内置免 Node `standalone` Sidecar；Lite 发行版自动切换本机 Node (>=18) + ~220KB 单文件 Bundle
+fn resolve_runtime_spec(root_dir: &Path) -> Option<RuntimeSpec> {
+    if let Some(bin) = resolve_sidecar_bin() {
+        return Some(RuntimeSpec {
+            program: bin,
+            args_prefix: Vec::new(),
+            mode: "standalone",
+        });
+    }
+    let bundle_candidates = [
+        root_dir.join("alice-core.bundle.mjs"),
+        root_dir.join("src").join("sidecar-entry.mjs"),
+    ];
+    for entry in bundle_candidates {
+        if entry.exists() {
+            if let Some(node) = find_trusted_node_binary() {
+                return Some(RuntimeSpec {
+                    program: node,
+                    args_prefix: vec![entry.to_string_lossy().to_string()],
+                    mode: "lite-node",
+                });
             }
         }
     }
@@ -267,10 +361,11 @@ fn post_alice_ipc(port: u16, path: &str, token: &str) -> bool {
     txt.starts_with("HTTP/1.1 200") || txt.starts_with("HTTP/1.0 200")
 }
 
-fn spawn_sidecar(bin: &Path, root_dir: &Path, data_dir: &Path, args: &[&str]) -> std::io::Result<Child> {
+fn spawn_runtime(rt: &RuntimeSpec, root_dir: &Path, data_dir: &Path, extra_args: &[&str]) -> std::io::Result<Child> {
     let _ = fs::create_dir_all(data_dir);
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
+    let mut cmd = Command::new(&rt.program);
+    cmd.args(&rt.args_prefix)
+        .args(extra_args)
         .env("ALICE_ROOT", root_dir)
         .env("ALICE_DATA_DIR", data_dir)
         .stdin(Stdio::null())
@@ -281,10 +376,11 @@ fn spawn_sidecar(bin: &Path, root_dir: &Path, data_dir: &Path, args: &[&str]) ->
     cmd.spawn()
 }
 
-fn run_sidecar_install(bin: &Path, root_dir: &Path, data_dir: &Path) -> i32 {
+fn run_runtime_install(rt: &RuntimeSpec, root_dir: &Path, data_dir: &Path) -> i32 {
     let _ = fs::create_dir_all(data_dir);
-    let mut cmd = Command::new(bin);
-    cmd.args(["--install"])
+    let mut cmd = Command::new(&rt.program);
+    cmd.args(&rt.args_prefix)
+        .args(["--install"])
         .env("ALICE_ROOT", root_dir)
         .env("ALICE_DATA_DIR", data_dir)
         .stdin(Stdio::null())
@@ -345,9 +441,9 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
             return probe_alice_core(ALICE_PORT);
         }
     }
-    if let Some(ref bin) = guard.sidecar_bin {
+    if let Some(ref rt) = guard.runtime {
         let port_str = ALICE_PORT.to_string();
-        if let Ok(child) = spawn_sidecar(bin, &guard.root_dir, &guard.data_dir, &["--serve", "--port", &port_str]) {
+        if let Ok(child) = spawn_runtime(rt, &guard.root_dir, &guard.data_dir, &["--serve", "--port", &port_str]) {
             guard.child = Some(child);
             guard.spawned_by_us = true;
         }
@@ -427,14 +523,15 @@ pub fn run() {
             let handle = app.handle().clone();
             let root_dir = resolve_root_dir(&handle);
             let data_dir = resolve_data_dir(&handle);
-            let sidecar_bin = resolve_sidecar_bin();
+            let runtime = resolve_runtime_spec(&root_dir);
+            let runtime_mode = runtime.as_ref().map(|r| r.mode).unwrap_or("missing");
 
             let core_state = Arc::new(Mutex::new(CoreState {
                 child: None,
                 spawned_by_us: false,
                 root_dir,
                 data_dir,
-                sidecar_bin,
+                runtime,
             }));
             app.manage(core_state.clone());
 
@@ -443,8 +540,14 @@ pub fn run() {
                 show_main_window(&handle);
             }
 
-            // 构建原生系统托盘菜单（带实时状态行 + Q 版爱丽丝图标）
-            let status_item = MenuItem::with_id(app, "status", "○ 正在连接本地内核 :50100...", false, None::<&str>)?;
+            // 构建原生系统托盘菜单（带实时状态行 + 运行轨标注 + Q 版爱丽丝图标）
+            let status_item = MenuItem::with_id(
+                app,
+                "status",
+                format!("○ 正在连接本地内核 :50100 ({})...", runtime_mode),
+                false,
+                None::<&str>,
+            )?;
             let sep0 = PredefinedMenuItem::separator(app)?;
             let open_item = MenuItem::with_id(app, "open", "打开爱丽丝指挥舱", true, None::<&str>)?;
             let browser_item = MenuItem::with_id(app, "browser", "在浏览器中打开 (:50100)", true, None::<&str>)?;
@@ -551,10 +654,10 @@ pub fn run() {
                         std::thread::spawn(move || {
                             let _ = s_item.set_text("○ 正在注入 Antigravity & Codex...");
                             let params = st.lock().ok().and_then(|g| {
-                                g.sidecar_bin.clone().map(|b| (b, g.root_dir.clone(), g.data_dir.clone()))
+                                g.runtime.clone().map(|rt| (rt, g.root_dir.clone(), g.data_dir.clone()))
                             });
-                            if let Some((bin, root_dir, data_dir)) = params {
-                                let code = run_sidecar_install(&bin, &root_dir, &data_dir);
+                            if let Some((rt, root_dir, data_dir)) = params {
+                                let code = run_runtime_install(&rt, &root_dir, &data_dir);
                                 let msg = match code {
                                     0 => "● 注入成功（Codex & Antigravity 就绪）",
                                     2 => "⚠ Codex 已就绪，请先关闭 Antigravity 后重试注入",
@@ -562,7 +665,7 @@ pub fn run() {
                                 };
                                 let _ = s_item.set_text(msg);
                             } else {
-                                let _ = s_item.set_text("⚠ 未找到 alice-core 二进制");
+                                let _ = s_item.set_text("⚠ 未检测到 alice-core 或本机 Node.js >=18");
                             }
                         });
                     }

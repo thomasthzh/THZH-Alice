@@ -1,15 +1,16 @@
 /**
- * THZH：上吧爱丽丝！v14 — 零外部依赖前端模块内联打包器
+ * THZH：上吧爱丽丝！v15.2 — 零外部依赖前端模块内联打包与预压缩引擎
  *
- * 读取 src/ui/ 下真实 .css 与 .mjs 模块，剥离本地相对 import/export 并封装为干净 IIFE，
- * 计算 SHA-256 短内容哈希，供：
- *  1. 独立控制台缓存静态资源：/__alice/assets/alice-ui.<hash>.{css,js}
- *  2. IDE 叠加层 Shadow DOM + Constructable Stylesheets 热挂载脚本：/__alice/client.js
+ * 升级亮点：
+ *  1. 读取 src/ui/ 下真实 .css 与 .mjs 模块，剥离本地 import/export 并做安全空白/注释轻量压缩；
+ *  2. 一次性在内存中预计算 Buffer、gzipSync(level: 9) 产物与分编码 ETag，代理层响应零 CPU 重压且原生支持 304；
+ *  3. 计算 SHA-256 内容哈希供独立控制台强缓存与 IDE Shadow DOM 热挂载复用。
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 function getUiDir() {
@@ -45,6 +46,15 @@ function stripModuleSyntax(code) {
     .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '')
 }
 
+function minifyCssSafe(css) {
+  return String(css)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\r?\n\s*/g, '')
+    .replace(/\s*([{}:;,])\s*/g, '$1')
+    .replace(/;}/g, '}')
+    .trim()
+}
+
 let cachedBundle = null
 
 export function getUiBundleAssets() {
@@ -58,10 +68,11 @@ export function getUiBundleAssets() {
     return cachedBundle
   }
 
-  const css = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
-  const jsBody = JS_FILES.map((f) => `/* --- src/ui/${f} --- */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n\n')
+  const rawCss = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
+  const css = minifyCssSafe(rawCss)
+  const jsBody = JS_FILES.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
 
-  const js = `/* THZH-Alice v14 Modular UI Runtime (zero-dep) */
+  const js = `/* THZH-Alice v15.2 Modular UI Runtime (zero-dep) */
 (function(global){
   'use strict';
 ${jsBody}
@@ -69,23 +80,41 @@ ${jsBody}
 })(typeof window !== 'undefined' ? window : globalThis);
 `
 
-  const cssHash = createHash('sha256').update(css).digest('hex').slice(0, 10)
-  const jsHash = createHash('sha256').update(js).digest('hex').slice(0, 10)
-  cachedBundle = { mtimeSig, css, cssHash, js, jsHash }
+  const cssBuf = Buffer.from(css, 'utf8')
+  const jsBuf = Buffer.from(js, 'utf8')
+  const cssGzip = gzipSync(cssBuf, { level: 9 })
+  const jsGzip = gzipSync(jsBuf, { level: 9 })
+  const cssHash = createHash('sha256').update(cssBuf).digest('hex').slice(0, 10)
+  const jsHash = createHash('sha256').update(jsBuf).digest('hex').slice(0, 10)
+  cachedBundle = {
+    mtimeSig,
+    css,
+    cssHash,
+    cssBuf,
+    cssGzip,
+    cssEtag: `W/"css-${cssHash}"`,
+    cssGzipEtag: `W/"css-${cssHash}-gz"`,
+    js,
+    jsHash,
+    jsBuf,
+    jsGzip,
+    jsEtag: `W/"js-${jsHash}"`,
+    jsGzipEtag: `W/"js-${jsHash}-gz"`,
+  }
   return cachedBundle
 }
 
 /**
  * 构建 IDE 叠加层挂载脚本（Shadow DOM + Constructable Stylesheets + 幂等 dispose()）
  */
-export function buildIdeOverlayScript(port = 50100, ipcToken = '', version = '15.1.0') {
+export function buildIdeOverlayScript(port = 50100, ipcToken = '', version = '15.2.0') {
   const bundle = getUiBundleAssets()
   const safeCss = JSON.stringify(bundle.css)
   const safeTok = JSON.stringify(String(ipcToken || ''))
-  const safeVer = JSON.stringify(String(version || '15.1.0'))
+  const safeVer = JSON.stringify(String(version || '15.2.0'))
   const p = Number(port || 50100)
 
-  return `/* thzh-alice-pet v14 */
+  return `/* thzh-alice-pet v15.2 */
 ;(function(){
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window.__THZH_STANDALONE__) return;

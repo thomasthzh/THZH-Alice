@@ -1,7 +1,8 @@
-/* THZH：上吧爱丽丝！v15.1 — 视图 03: 网络一体化分析与智能绕过限制（完整签名守卫 + 事件委托 + 清晰异常/模拟态） */
+/* THZH：上吧爱丽丝！v15.2 — 视图 03: 网络一体化分析、叠车/环回检测与智能绕过限制 */
 import { escHtml, fmtAge } from '../dom-patch.mjs'
 
 function modeLabel(mode) {
+  if (mode === 'tun+proxy') return 'TUN + 系统代理（可能叠车）'
   if (mode === 'tun') return 'TUN 虚拟网卡'
   if (mode === 'system-proxy') return '免 TUN 系统代理'
   return '直连模式'
@@ -14,13 +15,12 @@ export function createNetworkView({ store, transport }) {
   root.style.flexDirection = 'column'
   root.style.gap = '12px'
 
-  // 顶部控制条
   const bar = document.createElement('div')
   bar.className = 'al-toolbar'
   bar.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span class="al-pill is-ok">账号地区锁剥离 (GEO-STRIP) · 常开</span>
-      <span class="al-pill is-accent">L0 策略 400 / 假通过 / 缺尾补帧 · 常开</span>
+      <span class="al-pill is-accent">L0 400 / no-visible / 假通过 / 补帧 · 常开</span>
       <span class="al-pill" data-sim-badge style="display:none">离线模拟夹具</span>
     </div>
     <div style="display:flex;gap:6px">
@@ -31,7 +31,7 @@ export function createNetworkView({ store, transport }) {
   const simBadge = bar.querySelector('[data-sim-badge]')
   probeBtn.addEventListener('click', () => {
     transport.refreshNetwork(true)
-    store.showToast('正在并发测速四大上游与出口地域资格...')
+    store.showToast('正在并发测速四大上游、检测代理叠车/环回与出口地域资格...')
   })
   root.appendChild(bar)
 
@@ -41,7 +41,6 @@ export function createNetworkView({ store, transport }) {
   content.style.gap = '12px'
   root.appendChild(content)
 
-  // 事件委托：避免高频重绘反复绑监听
   content.addEventListener('click', async (e) => {
     const clashBtn = e.target.closest('[data-clash-group]')
     if (clashBtn) {
@@ -71,19 +70,25 @@ export function createNetworkView({ store, transport }) {
       simBadge.style.display = net?.simulated ? '' : 'none'
 
       const c = net?.counters || {}
+      const eg = net?.egress || {}
       const sig = JSON.stringify([
         loading,
         net?.ok,
         net?.error,
         net?.probedAt,
         net?.simulated,
+        eg.mode,
+        eg.selfLoopBlocked,
+        eg.stackingRisk,
         c.geoStripped,
         c.location400,
         c.directFallbacks,
         c.l0Rescues,
         c.fakePassRescues,
+        c.noVisibleRescues,
         c.eofSeals,
         c.oversizedTrims,
+        c.selfLoopBlocks,
         c.recentEvents?.length,
         c.recentEvents?.[0]?.at,
         net?.advice,
@@ -93,7 +98,13 @@ export function createNetworkView({ store, transport }) {
       lastSig = sig
 
       if (loading && !net) {
-        content.innerHTML = '<div class="al-card"><div class="al-section-sub">正在并发探测本机出口地域、TUN/系统代理拓扑、四大 AI 上游 RTT 与 Clash 控制器...</div></div>'
+        content.innerHTML = `
+          <div class="al-skel" aria-busy="true">
+            <div class="al-skel-line" style="width:42%"></div>
+            <div class="al-skel-line" style="width:88%"></div>
+            <div class="al-skel-line" style="width:68%"></div>
+          </div>
+        `
         return
       }
       if (!net) {
@@ -117,16 +128,40 @@ export function createNetworkView({ store, transport }) {
       const px = net.proxyExit || {}
       const dx = net.directExit || {}
       const activeExit = topo.proxyUrl ? px : dx
-      const totalRescues = Number(c.l0Rescues || 0) + Number(c.fakePassRescues || 0) + Number(c.eofSeals || 0)
+      const totalRescues = Number(c.l0Rescues || 0) + Number(c.fakePassRescues || 0) + Number(c.noVisibleRescues || 0) + Number(c.eofSeals || 0)
       const exitBadgeCls = activeExit.status === 'blocked' ? 'is-danger' : (activeExit.eligible ? 'is-ok' : 'is-warn')
       const exitKpiCls = activeExit.status === 'blocked' ? 'is-danger' : (activeExit.eligible ? 'is-ok' : 'is-warn')
+
+      // 仅在检测到自指环回或 TUN+代理叠车风险时渲染高亮告警条，平时零噪音
+      let routeAlertHtml = ''
+      if (eg.selfLoopBlocked) {
+        routeAlertHtml = `
+          <div class="al-alert-banner is-danger">
+            <div>
+              <strong>已拦截自指环回代理 (${escHtml(eg.selfLoopEndpoint || 'loopback')})</strong>
+              <div style="font-size:12px;color:var(--ink-2);margin-top:2px">上级代理地址命中爱丽丝自身监听端口，已强制熔断防止环回死锁；请检查系统代理或 config.json。</div>
+            </div>
+            <button type="button" class="al-btn al-btn-sm" data-act="retry-net">重新检测</button>
+          </div>
+        `
+      } else if (eg.stackingRisk) {
+        routeAlertHtml = `
+          <div class="al-alert-banner">
+            <div>
+              <strong>TUN (${escHtml(topo.tunAdapter || 'virtual')}) 与系统代理并存 · 可能两段叠车</strong>
+              <div style="font-size:12px;color:var(--ink-2);margin-top:2px">Antigravity v2.39+ 自身也会读系统代理；若体感高延迟，建议关闭 TUN 仅留系统代理，或将 config.json 的 proxy 设为 "direct"。</div>
+            </div>
+            <button type="button" class="al-btn al-btn-sm" data-act="retry-net">重新检测</button>
+          </div>
+        `
+      }
 
       const kpiHtml = `
         <div class="al-kpi-grid">
           <div class="al-kpi">
             <span class="al-kpi-lbl">本机代理拓扑</span>
-            <span class="al-kpi-val">${escHtml(modeLabel(topo.mode))}</span>
-            <span class="al-kpi-sub al-mono">${escHtml(topo.proxyUrl || 'direct')}</span>
+            <span class="al-kpi-val" style="font-size:16px">${escHtml(modeLabel(topo.mode))}</span>
+            <span class="al-kpi-sub al-mono">${escHtml(topo.proxyUrl || 'direct')} · ${escHtml(eg.source || 'auto')}</span>
           </div>
           <div class="al-kpi">
             <span class="al-kpi-lbl">活动出口地域资格</span>
@@ -136,7 +171,7 @@ export function createNetworkView({ store, transport }) {
           <div class="al-kpi">
             <span class="al-kpi-lbl">地区锁剥离 / 五层自愈</span>
             <span class="al-kpi-val is-ok">${Number(c.geoStripped || 0)} / ${totalRescues}</span>
-            <span class="al-kpi-sub">GEO-STRIP ${Number(c.geoStripped || 0)} · 瘦身 ${Number(c.oversizedTrims || 0)} · 自愈 ${totalRescues}</span>
+            <span class="al-kpi-sub">GEO ${Number(c.geoStripped || 0)} · no-vis ${Number(c.noVisibleRescues || 0)} · 瘦身 ${Number(c.oversizedTrims || 0)}</span>
           </div>
           <div class="al-kpi">
             <span class="al-kpi-lbl">400 地区拒绝 / 直连回退</span>
@@ -225,6 +260,19 @@ export function createNetworkView({ store, transport }) {
              <div class="al-section-sub">未探测到开启外部控制端口的 Clash Controller（默认检查 127.0.0.1:9097）。若在 Clash Verge 开启 External Controller，可直接在此面板一键切换美/台/日/新节点。</div>
            </div>`
 
+      const proxyLaneGuideHtml = `
+        <details class="al-details">
+          <summary>
+            <span class="al-section-title">免 TUN 进程级透明代理协同指南（Antigravity v2.39+ / ProxyLane）</span>
+            <span class="al-pill is-info">不改系统代理</span>
+          </summary>
+          <div class="al-details-body" style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2)">
+            <div>• <strong>模式 A（推荐 · 零 TUN）</strong>：关闭虚拟网卡 TUN，仅开系统 HTTP 代理（如 <code class="al-mono">127.0.0.1:7897</code>），爱丽丝自动通过 CONNECT 隧道转发至上游并避开自身端口环回。</div>
+            <div>• <strong>模式 B（单进程强劫持）</strong>：若某 IDE/CLI 忽略系统代理，可用 <code class="al-mono">threatexpert/ProxyLane</code> 或 <code class="al-mono">yuaotian/antigravity-proxy</code> 按进程树单独走 SOCKS5/HTTP，无需全局 TUN 虚拟网卡。</div>
+          </div>
+        </details>
+      `
+
       const evs = Array.isArray(c.recentEvents) ? c.recentEvents : []
       const evHtml = `
         <div class="al-card">
@@ -235,7 +283,7 @@ export function createNetworkView({ store, transport }) {
         </div>
       `
 
-      content.innerHTML = kpiHtml + adviceHtml + exitCompareHtml + clashHtml + evHtml
+      content.innerHTML = routeAlertHtml + kpiHtml + adviceHtml + exitCompareHtml + clashHtml + proxyLaneGuideHtml + evHtml
     },
   }
 }

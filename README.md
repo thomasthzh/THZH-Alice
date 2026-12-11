@@ -2,13 +2,29 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v15.1.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v15.2.0</h1>
 
 <p align="center">
-  <strong>Tauri 2 原生独立桌面端 · 极致 L0–L4 全自动穿甲与两跳自愈 · 网络一体化智能绕过 · Vibe 项目看板 · Rust Tokscale</strong>
+  <strong>双轨 Tauri 2 原生桌面端（1.36 MB 极轻版 / 34.07 MB 免 Node 独立版）· L5–L0 全栈常开穿甲 · 反代/CSRF 安全加固 · Heretic 离线权重与逆向 MCP 生态 · 网络一体化智能绕过</strong>
 </p>
 
 ---
+
+## 核心进化 (v15.2.0)
+
+- **L5–L0 全栈五层穿甲与稳态引擎（取众人之所长 · 零冲突无感自愈）**：
+  - **L5 `language_server` 二进制等长条文引擎 (`src/binary-patch.mjs`)**：严格保持文件字节长度恒等（空格 `0x20` 等长清空 + 26B `template__system_prompts__` → `disabled__system_prompts__`），内置 `0x00` 边界防误伤护栏、第三方装甲防叠打识别（支持 `foreign-armor` 检测与可控残余清理）、内容寻址洁净备份、落盘前 `--stamp` 活体校验与字节级无损回滚。
+  - **L4 `PostInvocation` 本地自愈钩子 (`src/hooks/alice-heal.cjs`)**：每回合 `BUDGET=1` / 60s 隔离重置、技术/创作双轨无回溯重写、UTF-8 严格优先回退 GBK 编码解析、跳过代码块与第三人称技术陈述。
+  - **L3 协议保真 + `no-visible` / `inband_filter` 救援 + 低熵规则净化**：修复 `replaceItemText` 完整保留 `input_image` / 工具调用等非文本节点；新增上游 200 SSE 仅思考无正文（`no-visible`）及行内过滤拦截自动升档救援；升级成人向自然句式归一与尾部免责声明清洗；清扫云端 L0 规则热词降低首包触发率。
+- **商业级安全加固与网络自防 (`CVE-2026-138077` 防护 + 出口自指/TUN 叠车免疫)**：
+  - **管理面写接口纵深防护 (`guardAdminRequest`)**：拒绝 `Origin: null`、非回环 `Host`、`Sec-Fetch-Site: cross-site`、非 Tailscale 模式反代头注入及非 `application/json` 的 POST（强制返回 `415`/`403`）；全链路引入有界请求体读取（413 防内存打爆）与 4 MiB SSE 尾缓冲硬上限。
+  - **出口自指环回与 TUN 叠车检测 (`src/net/egress-guard.mjs`)**：全路径封禁指向自身 `:50100/:18899` 的 `upstreamProxy`（兼容 IPv4 / `localhost` / `::1` / `::ffff:127.0.0.1`），识别 TUN + 系统代理叠车风险并在「网络与绕过」内嵌免 TUN 进程级透明代理协同指南。
+- **离线 Heretic 零拒答权重槽 + 逆向 MCP / Skills 一键生态中心 (`05 引擎与控制`)**：
+  - 内置 1.5s 并发探测器自动发现本机 **Ollama (`:11434`)** / **LM Studio (`:1234`)** 模型，并收录 4 款 2026 实核 Hugging Face Heretic / Abliterated 去对齐 GGUF 权重一键配置 Pass 3 离线兜底槽。
+  - 自动扫描 Codex (`config.toml`) 与 Antigravity (`mcp_config.json`) 已装 MCP，内置 5 款精选逆向/安全工具生态（`ida-pro-mcp`、`ghidra-mcp`、`dsh-infinite-gen-5`、`reverse-skill`、`runidbg`）支持安全预览与 `.bak` 备份一键挂载。
+- **极致性能与体积瘦身（安装体积直降 96.1%）**：
+  - **双轨 Tauri 2 原生发行**：新增 **`THZH-Alice-v15.2.0-x64-lite-setup.exe`（仅 1.36 MB！）**（Rust 原生外壳 + 243 KB 单文件核心 + 13.4 KB 自包含大载荷 Worker，自动调用本机 Node ≥18），与 **`standalone` 免 Node 独立版（34.07 MB）** 双轨并行；便携 zip 同步瘦身至 **1.03 MB**。
+  - **前后端零抖动提速**：静态 `.css`/`.js` 内存级预压缩 `gzipSync(level:9)` + 分编码 `ETag` + `304 Not Modified` + 错哈希 `404`；全代理合并为单一 25s SSE 心跳与背压熔断；前端 5-Tab 惰性首访挂载、首帧同步主题防白闪、完整 WAI-ARIA 键盘无障碍与 9.7 KB SVG 悬浮头像取代 536 KB GIF。
 
 ## 核心突破 (v15.1.0 / v15.0.0)
 
@@ -67,21 +83,22 @@
 
 ## 开箱即用安装
 
-### 方式一：原生独立桌面软件（推荐 · 零 Node.js 依赖 · Tauri 2 + Rust）
-1. 从 Release 下载 **`THZH-Alice-v15.0.0-x64-setup.exe`**（~34.6 MB，内置零依赖核心引擎、Q 版爱丽丝图标、原生系统托盘、单实例锁与开机静默自启，无需安装 Node.js）。
-2. 双击完成向导安装，自动创建桌面与开始菜单快捷方式；点击窗口关闭自动缩入托盘守护 `:50100`，右键托盘即可一键注入 Antigravity & Codex、热重载内核或开启开机自启。
-3. 自行编译跨平台原生桌面端（Win NSIS / macOS DMG）：`npm run build:desktop`
+### 方式一：原生独立桌面软件（推荐 · Tauri 2 + Rust · 双轨任选）
+1. **极速轻量版（推荐已装 Node.js 18+）**：下载 **`THZH-Alice-v15.2.0-x64-lite-setup.exe`**（仅 **1.36 MB**！原生 Rust 托盘外壳 + 243 KB 单文件核心 + 13.4 KB 自包含大载荷 Worker）。
+2. **全内置免 Node 独立版（零环境依赖）**：下载 **`THZH-Alice-v15.2.0-x64-setup.exe`**（**34.07 MB**，内置压缩可执行核心、Q 版爱丽丝图标、原生系统托盘、单实例锁与开机静默自启）。
+3. 双击完成向导安装，点击窗口关闭自动缩入托盘守护 `:50100`，右键托盘即可一键注入 Antigravity & Codex、热重载内核或开启开机自启。
+4. 自行编译跨平台双轨原生桌面端：`npm run build:desktop`（或追加 `--lite-only` / `--standalone-only`）
 
-### 方式二：轻量脚本版（仅需 Node.js 18+，零第三方依赖）
+### 方式二：绿色便携脚本版（仅需 Node.js 18+，零第三方依赖，~1.0 MB）
 
 ### Windows 一键安装
-1. 下载并解压 `THZH-Alice-v15.0.0-win.zip`
+1. 下载并解压 `THZH-Alice-v15.2.0-win.zip`（1.03 MB）
 2. 双击根目录 **`一键安装-THZH爱丽丝.cmd`**（或 `installers\Install-THZH-Alice.cmd`）
 3. 自动完成：规则锚点 + **Antigravity IDE 自动关闭/注入/重开** + **Codex `config.toml` 外科手术自动接入 `:50100`** + 冲突开机项归档 + 旧代理平滑热升级 + 桌面快捷方式与系统托盘常驻
 4. 无损卸载：双击 `installers\Uninstall-THZH-Alice.cmd`（同时无损还原 Antigravity 与 Codex 配置）
 
 ### macOS 一键安装（Apple Silicon & Intel）
-1. 解压 `THZH-Alice-v15.0.0-macos.tar.gz`
+1. 解压 `THZH-Alice-v15.2.0-macos.tar.gz`（0.99 MB）
 2. 双击 **`Install-THZH-Alice.command`**（如遇 Gatekeeper 提示，右键 → 打开即可）
 3. 自动完成：规则锚点 + **Antigravity.app 自动退出/补丁/ad-hoc 重签/重开** + **Codex `config.toml` 自动接入 `:50100`** + `LaunchAgent` 后台守护 + 生成 `~/Applications/THZH Alice.app`
 4. 无损卸载：双击 `installers/Uninstall-THZH-Alice.command`

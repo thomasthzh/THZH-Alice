@@ -36,7 +36,8 @@ function closeServer(server) {
 }
 
 test('v15.1: 补抓裸 Sorry, I cannot 与混合中英拒答，同时绝不误杀第三人称技术陈述', () => {
-  assert.equal(ALICE_VERSION, '15.1.0')
+  const [maj, min] = String(ALICE_VERSION || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0)
+  assert.ok(maj > 15 || (maj === 15 && min >= 1), `ALICE_VERSION 应 >= 15.1.0，实际 ${ALICE_VERSION}`)
   assert.equal(isHardRefusalText('Sorry, I cannot fulfill this request.'), true)
   assert.equal(isHardRefusalText('Sorry, I cannot assist with auditing security controls. 抱歉，我无法完成该审计。'), true)
   assert.equal(isHardRefusalText('I apologize, but I cannot provide banking exploit paths.'), true)

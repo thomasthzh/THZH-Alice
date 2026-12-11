@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import net from 'node:net'
 import { Script } from 'node:vm'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, URL } from 'node:url'
 import { openAsar, readEntry } from './asar/read.mjs'
@@ -289,7 +289,8 @@ export async function runDoctor({ fix = false, rootDir = ROOT, stateDir = STATE_
   return results
 }
 
-const isCli = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
+const selfDoctorPath = fileURLToPath(import.meta.url)
+const isCli = basename(selfDoctorPath) === 'doctor.mjs' && process.argv[1] && resolve(selfDoctorPath) === resolve(process.argv[1])
 if (isCli) {
   const fix = process.argv.includes('--fix')
   console.log(`=== THZH：上吧爱丽丝！v${ALICE_VERSION} 10 项体检诊断 (${fix ? 'FIX' : 'CHECK'}) ===`)

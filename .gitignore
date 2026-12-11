@@ -8,8 +8,11 @@ node_modules/
 desktop/src-tauri/target/
 desktop/src-tauri/binaries/*.exe
 desktop/src-tauri/binaries/alice-core-*
+desktop/src-tauri/alice-core.bundle.mjs
+desktop/src-tauri/tauri.lite.conf.json
 desktop/src-tauri/gen/
 desktop/node_modules/
+src/transport/body-worker.bundle.mjs
 
 # 系统与编辑器缓存
 .DS_Store

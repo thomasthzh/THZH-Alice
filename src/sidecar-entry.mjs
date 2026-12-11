@@ -25,14 +25,21 @@ const getArg = (f, fallback = '') => {
   return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback
 }
 
-// 自动探测 ALICE_ROOT（若 Tauri 未显式设置，则回退至可执行文件所在目录或同级 resources/）
+// 自动探测 ALICE_ROOT（优先 ALICE_ROOT / ALICE_RESOURCE_DIR，否则扫描脚本/可执行文件目录及同级 resources/）
+if (!process.env.ALICE_ROOT && process.env.ALICE_RESOURCE_DIR) {
+  process.env.ALICE_ROOT = resolve(process.env.ALICE_RESOURCE_DIR)
+}
 if (!process.env.ALICE_ROOT) {
   const exeDir = dirname(process.execPath)
+  const scriptDir = process.argv[1] ? dirname(resolve(process.argv[1])) : ''
   const candidates = [
+    scriptDir,
+    scriptDir ? join(scriptDir, 'resources') : '',
+    scriptDir ? resolve(scriptDir, '..') : '',
     join(exeDir, 'resources'),
     exeDir,
     resolve(exeDir, '..'),
-  ]
+  ].filter(Boolean)
   for (const c of candidates) {
     if (existsSync(join(c, 'assets', 'alice-frame.txt'))) {
       process.env.ALICE_ROOT = c
@@ -92,13 +99,15 @@ if (hasFlag('--rollback')) {
     .catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
 } else {
   const portOverride = Number(getArg('--port', '0'))
+  const compatArg = getArg('--compat-port', '')
   const proxyOpts = {
-    allowSelfReplace: true,
+    allowSelfReplace: process.env.ALICE_SKIP_SINGLE_INSTANCE === '1' ? false : true,
     stateDir,
     logDir,
     configPath: userCfg,
   }
   if (portOverride > 0) proxyOpts.port = portOverride
+  if (compatArg !== '') proxyOpts.astraCompatPort = Number(compatArg) || 0
 
   startAliceProxy(proxyOpts)
 }

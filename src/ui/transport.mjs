@@ -1,4 +1,4 @@
-/* THZH：上吧爱丽丝！v14 — 唯一 (epoch, seq) SSE 传输层 + 零周期轮询架构 */
+/* THZH：上吧爱丽丝！v15.2 — 唯一 (epoch, seq) SSE 传输层 + 序号缺口自愈 + 零周期轮询架构 */
 
 export function createAliceTransport({ apiBase = '', token = '', store }) {
   let disposed = false
@@ -24,10 +24,11 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const ac = new AbortController()
     if (key) inflightControllers.set(key, ac)
     try {
+      const hasBody = opts.body !== undefined
       const res = await fetch(apiBase + path, {
         method: opts.method || 'GET',
-        headers: authHeaders(Boolean(opts.body)),
-        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        headers: authHeaders(hasBody),
+        body: hasBody ? JSON.stringify(opts.body) : undefined,
         signal: ac.signal,
       })
       const data = await res.json().catch(() => ({ ok: false, error: 'invalid-json' }))
@@ -43,8 +44,16 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
 
   const refreshAlive = async () => {
     const d = await fetchJson('/__alice/alive', { cancelKey: 'alive' })
-    if (d?.aborted || !d?.ok) return d
+    if (d?.aborted) return d
+    store.state.aliveLoaded = true
+    if (!d?.ok) {
+      store.state.connected = false
+      store.state.aliveError = String(d?.error || '内核未响应')
+      store.notify('connection')
+      return d
+    }
     store.state.connected = true
+    store.state.aliveError = ''
     store.state.alive = d
     if (d.sseEpoch) store.state.sseEpoch = d.sseEpoch
     store.notify('alive')
@@ -121,6 +130,28 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  const refreshLocalModels = async () => {
+    store.state.localModelsLoading = true
+    store.notify('localModels')
+    const d = await fetchJson('/__alice/local-models', { cancelKey: 'localModels' })
+    if (d?.aborted) return d
+    store.state.localModelsLoading = false
+    if (d?.ok) store.state.localModelsSnap = d
+    store.notify('localModels')
+    return d
+  }
+
+  const refreshMcpHub = async () => {
+    store.state.mcpHubLoading = true
+    store.notify('mcpHub')
+    const d = await fetchJson('/__alice/mcp-hub', { cancelKey: 'mcpHub' })
+    if (d?.aborted) return d
+    store.state.mcpHubLoading = false
+    if (d?.ok) store.state.mcpHubSnap = d
+    store.notify('mcpHub')
+    return d
+  }
+
   const refreshLogs = async () => {
     const d = await fetchJson('/__alice/logs', { cancelKey: 'logs' })
     if (d?.aborted || !d?.ok) return d
@@ -151,11 +182,22 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
 
   const refreshActiveTab = async (force = false) => {
     const tab = store.state.ui.tab
-    if (tab === 'tasks') await Promise.all([refreshTasks(), refreshVibeProjects()])
-    else if (tab === 'ops') await refreshOps(force)
-    else if (tab === 'network') await refreshNetwork(force)
-    else if (tab === 'tokens') await Promise.all([refreshStats(), refreshTokscale('', force)])
-    else if (tab === 'settings') await Promise.all([refreshAgents(), refreshLogs()])
+    if (tab === 'tasks') {
+      const jobs = [refreshTasks()]
+      if (store.state.ui.taskViewMode === 'vibe' || force) jobs.push(refreshVibeProjects())
+      await Promise.all(jobs)
+    } else if (tab === 'ops') {
+      await refreshOps(force)
+    } else if (tab === 'network') {
+      await refreshNetwork(force)
+    } else if (tab === 'tokens') {
+      await Promise.all([refreshStats(), refreshTokscale('', force)])
+    } else if (tab === 'settings') {
+      const jobs = [refreshAgents(), refreshLogs()]
+      if (!store.state.mcpHubSnap || force) jobs.push(refreshMcpHub())
+      if (!store.state.localModelsSnap || force) jobs.push(refreshLocalModels())
+      await Promise.all(jobs)
+    }
   }
 
   const stopFallbackPolling = () => {
@@ -171,6 +213,16 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     }, 10000)
   }
 
+  let gapSyncScheduled = false
+  const scheduleGapResync = () => {
+    if (gapSyncScheduled || disposed) return
+    gapSyncScheduled = true
+    setTimeout(() => {
+      gapSyncScheduled = false
+      if (!disposed && store.state.ui.open) refreshActiveTab(false)
+    }, 350)
+  }
+
   const acceptSeq = (payload) => {
     if (!payload) return true
     if (payload.epoch && store.state.sseEpoch && payload.epoch !== store.state.sseEpoch) {
@@ -180,6 +232,10 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     }
     const seq = Number(payload.seq || 0)
     if (seq > 0 && seq <= store.state.sseSeq) return false
+    // 同 epoch 下若检测到序号跳空超过 1 帧，自动安排一次轻量增量快照补齐
+    if (seq > 0 && store.state.sseSeq > 0 && seq > store.state.sseSeq + 1) {
+      scheduleGapResync()
+    }
     if (seq > 0) store.state.sseSeq = seq
     if (payload.epoch) store.state.sseEpoch = payload.epoch
     return true
@@ -204,6 +260,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         store.state.sseEpoch = d.epoch || store.state.sseEpoch
         store.state.sseSeq = Number(d.seq || 0)
         store.state.connected = true
+        store.state.aliveError = ''
         store.state.sseHealthy = true
         reconnectDelay = 1000
         stopFallbackPolling()
@@ -250,6 +307,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           if (store.state.ui.tab === 'network') refreshNetwork(true)
         } else if (d.kind === 'agents') {
           refreshAgents()
+          if (store.state.ui.tab === 'settings') refreshMcpHub()
         }
       } catch {}
     })
@@ -347,17 +405,11 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     try { bc?.postMessage({ type: 'theme', mode }) } catch {}
   }
 
-  // 引导拉取首屏数据 + 启动单一 SSE 通道（先保证当前激活 Tab 完整加载，再静默补全其余概览，绝不漏 #ops/#settings！）
+  // v15.2 轻量首屏引导：先建 SSE + 拉取 alive + 当前激活 Tab，绝不首屏抢跑非当前 Tab 请求！
   const bootstrap = async () => {
     connectSse()
     await refreshAlive()
     await refreshActiveTab(false)
-    const tab = store.state.ui.tab
-    const bg = []
-    if (tab !== 'tasks') { bg.push(refreshTasks()); bg.push(refreshVibeProjects()) }
-    if (tab !== 'tokens') bg.push(refreshStats())
-    if (tab !== 'settings') bg.push(refreshAgents())
-    if (bg.length) Promise.all(bg).catch(() => {})
   }
 
   return {
@@ -371,11 +423,13 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshStats,
     refreshTokscale,
     refreshAgents,
+    refreshLocalModels,
+    refreshMcpHub,
     refreshLogs,
     refreshActiveTab,
     broadcastTheme,
-    // 业务动作封装
-    async postAction(path, body) {
+    // 业务动作封装（自动带 application/json 头匹配 guardAdminWrite）
+    async postAction(path, body = {}) {
       return fetchJson(path, { method: 'POST', body })
     },
     dispose() {

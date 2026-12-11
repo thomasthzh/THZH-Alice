@@ -16,6 +16,7 @@ import { request as httpsRequest } from 'node:https'
 import tls from 'node:tls'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { evaluateEgressSnapshot } from './egress-guard.mjs'
 
 // Google Gemini / Antigravity & OpenAI 明确拒绝或极高风险的出口地区码
 const BLOCKED_COUNTRIES = new Set(['CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'])
@@ -287,7 +288,7 @@ async function probeClashGroups() {
   return { available: true, controllerUrl: ctrl.url, groups: groups.slice(0, 8) }
 }
 
-export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false } = {}) {
+export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, getListenPorts, disabled = false } = {}) {
   let cachedReport = null
   let lastProbeAt = 0
   let inflight = null
@@ -305,6 +306,8 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
     fakePassRescues: 0,
     eofSeals: 0,
     oversizedTrims: 0,
+    noVisibleRescues: 0,
+    selfLoopBlocks: 0,
     recentEvents: [],
   }
 
@@ -313,10 +316,15 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
     if (counters.recentEvents.length > 20) counters.recentEvents.length = 20
   }
 
-  const buildAdvice = (topo, proxyExit, directExit) => {
+  const buildAdvice = (topo, proxyExit, directExit, egress = null) => {
     const activeExit = topo.proxyUrl ? proxyExit : directExit
     const advice = []
-    if (!topo.hasTun && topo.proxyUrl) {
+    if (egress?.selfLoopBlocked) {
+      advice.push(`⛔ 已拦截代理自指环回（${egress.selfLoopEndpoint} 指向爱丽丝自身监听端口），请检查系统代理或 config.json 中的 proxy 配置。`)
+    }
+    if (egress?.stackingRisk) {
+      advice.push(`⚠ 检测到 TUN 虚拟网卡 (${topo.tunAdapter || 'virtual-tun'}) 与上级代理 (${topo.proxyUrl}) 并存：Antigravity 2.39+ 客户端自身也会读取系统代理，可能产生两段叠车延迟；建议关闭 TUN 或将 config.json 的 proxy 设为 "direct"。`)
+    } else if (!topo.hasTun && topo.proxyUrl) {
       advice.push('当前已处于免 TUN 系统代理模式，零虚拟网卡冲突，Antigravity v2.39+ 与爱丽丝均可直接通行。')
     } else if (topo.hasTun) {
       advice.push(`检测到 TUN 虚拟网卡 (${topo.tunAdapter})，如使用 Antigravity v2.39+ 配合爱丽丝可关闭 TUN 改用系统代理降低延迟。`)
@@ -338,17 +346,28 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
   const withDynamicMeta = (report, extra = {}) => ({
     ...report,
     ...extra,
-    advice: buildAdvice(report.topology, report.proxyExit, report.directExit),
+    advice: buildAdvice(report.topology, report.proxyExit, report.directExit, report.egress),
     counters: { ...counters, recentEvents: [...counters.recentEvents] },
   })
 
   const runProbe = async () => {
+    const listenPorts = getListenPorts?.() || [50100, 18899]
+    const rawEgress = getEgressInfo?.() || { configuredProxy: '', envProxy: '', systemProxy: getProxyUrl?.() || '' }
     if (disabled) {
+      const egress = evaluateEgressSnapshot({
+        configuredProxy: rawEgress.configuredProxy || '',
+        envProxy: rawEgress.envProxy || '',
+        systemProxy: rawEgress.systemProxy || getProxyUrl?.() || 'http://127.0.0.1:7897',
+        hasTun: false,
+        tunAdapter: '',
+        listenPorts,
+      })
       const snap = {
         ok: true,
         simulated: true,
         probedAt: Date.now(),
-        topology: { mode: 'system-proxy', hasTun: false, tunAdapter: '', proxyUrl: getProxyUrl?.() || 'http://127.0.0.1:7897' },
+        topology: { mode: egress.mode, hasTun: false, tunAdapter: '', proxyUrl: egress.endpoint || 'http://127.0.0.1:7897' },
+        egress,
         proxyExit: { ok: true, ip: '114.26.*.136', country: 'TW', colo: 'TPE', rttMs: 142, status: 'ok', label: 'TW · 优质支持地区', eligible: true },
         directExit: { ok: true, ip: '58.250.*.73', country: 'CN', colo: 'LAX', rttMs: 118, status: 'blocked', label: 'CN · 不支持地区（易触发 400）', eligible: false },
         upstreams: [
@@ -381,6 +400,15 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
       ...targets.map((t) => probeHttpEndpoint(t.url, t.id === 'minimax-m4' ? '' : proxyUrl, 4500)),
     ])
 
+    const egress = evaluateEgressSnapshot({
+      configuredProxy: rawEgress.configuredProxy || '',
+      envProxy: rawEgress.envProxy || '',
+      systemProxy: rawEgress.systemProxy || proxyUrl,
+      hasTun: tunInfo.hasTun,
+      tunAdapter: tunInfo.adapterName,
+      listenPorts,
+    })
+
     const upstreams = targets.map((t, i) => ({
       id: t.id,
       label: t.label,
@@ -391,12 +419,12 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
       error: upRes[i].error,
     }))
 
-    const mode = tunInfo.hasTun ? 'tun' : proxyUrl ? 'system-proxy' : 'direct'
     cachedReport = {
       ok: true,
       simulated: false,
       probedAt: Date.now(),
-      topology: { mode, hasTun: tunInfo.hasTun, tunAdapter: tunInfo.adapterName, proxyUrl: proxyUrl ? proxyUrl.replace(/\/\/[^@]+@/, '//***@') : '' },
+      topology: { mode: egress.mode, hasTun: tunInfo.hasTun, tunAdapter: tunInfo.adapterName, proxyUrl: egress.endpoint },
+      egress,
       proxyExit,
       directExit,
       upstreams,
@@ -428,6 +456,8 @@ export function createNetworkIntel({ getProxyUrl, getUpstreams, disabled = false
       else if (kind === 'fake_pass') counters.fakePassRescues++
       else if (kind === 'eof_seal') counters.eofSeals++
       else if (kind === 'trim') counters.oversizedTrims++
+      else if (kind === 'no_visible') counters.noVisibleRescues++
+      else if (kind === 'self_loop') counters.selfLoopBlocks++
       pushEvent(kind, detail)
     },
     getCounters() {

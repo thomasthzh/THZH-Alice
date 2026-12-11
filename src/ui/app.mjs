@@ -1,4 +1,4 @@
-/* THZH：上吧爱丽丝！v14 — 双宿主统一渲染入口 (IDE Shadow DOM 紧凑抽屉 + 独立全幅 Web 控制台) */
+/* THZH：上吧爱丽丝！v15.2 — 双宿主统一渲染入口（按需懒挂载视图 + 矢量 HUD + 全键盘无障碍 Tab + 统一连接条） */
 import { copyTextSafe, createRafBatcher, fmtK, setText } from './dom-patch.mjs'
 import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
@@ -12,9 +12,9 @@ import { createCommandPalette } from './views/palette.mjs'
 const TAB_META = {
   tasks: ['会话与工作看板', '四引擎增量雷达 · Vibe 项目看板（会话 + Git + 同项目端口联动）与跨引擎交接'],
   ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
-  network: ['网络一体化与绕过', '免 TUN 拓扑诊断 · 出口地域资格判定 · 账号地区锁剥离 (GEO-STRIP) 与 Clash 节点智能联动'],
+  network: ['网络一体化与绕过', '免 TUN 拓扑与叠车/环回诊断 · 出口地域资格 · 账号地区锁剥离 (GEO-STRIP) 与 Clash 节点联动'],
   tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
-  settings: ['引擎矩阵与控制', 'Canonical 4-Agent 实测证据矩阵 · Codex TOML Diff 预览 · 五层常开全穿甲与 Tailscale 配对'],
+  settings: ['引擎矩阵与生态控制', 'Canonical 4-Agent + L5 二进制自检 · Heretic 离线权重槽 · 逆向 MCP 生态与五层常开全穿甲'],
 }
 
 const NAV_ITEMS = [
@@ -25,7 +25,15 @@ const NAV_ITEMS = [
   { id: 'settings', no: '05', label: '引擎与控制', shortLabel: '引擎', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ]
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '15.1.0', port = 50100 }) {
+const VIEW_FACTORIES = {
+  tasks: createRadarView,
+  ops: createOpsView,
+  network: createNetworkView,
+  tokens: createTelemetryView,
+  settings: createMatrixView,
+}
+
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '15.2.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -38,36 +46,39 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   root.setAttribute('data-theme', store.state.ui.resolvedTheme)
   root.classList.toggle('thzh-light', store.state.ui.resolvedTheme === 'light')
 
-  // 1. IDE 悬浮球 HUD（拆分「窗%」与「缓%」，零指标歧义）
-  const hud = document.createElement('button')
-  hud.type = 'button'
-  hud.className = 'al-hud'
-  hud.setAttribute('aria-label', '打开或收起爱丽丝指挥舱 (Alt+J)')
-  hud.innerHTML = `
-    <img class="al-hud-avatar" src="${apiBase}/__alice/assets/alice.gif" alt="爱丽丝" />
-    <span class="al-hud-meta">
-      <span class="al-hud-top">
-        <span class="al-hud-dot" data-hud-dot></span>
-        <span data-hud-state>爱丽丝 v${version}</span>
+  // 1. IDE 悬浮球 HUD（仅在 compact 模式挂载，使用 9.7KB 清晰矢量 icon.svg 替代 536KB GIF！）
+  let hud = null
+  if (layout === 'compact') {
+    hud = document.createElement('button')
+    hud.type = 'button'
+    hud.className = 'al-hud'
+    hud.setAttribute('aria-label', '打开或收起爱丽丝指挥舱 (Alt+J)')
+    hud.innerHTML = `
+      <img class="al-hud-avatar" src="${apiBase}/__alice/assets/icon.svg" alt="爱丽丝" />
+      <span class="al-hud-meta">
+        <span class="al-hud-top">
+          <span class="al-hud-dot" data-hud-dot></span>
+          <span data-hud-state>爱丽丝 v${version}</span>
+        </span>
+        <span class="al-hud-sub">
+          <span data-hud-ctx>窗 --</span>
+          <span class="al-hud-extra" data-hud-hit>· 缓 --</span>
+        </span>
       </span>
-      <span class="al-hud-sub">
-        <span data-hud-ctx>窗 --</span>
-        <span class="al-hud-extra" data-hud-hit>· 缓 --</span>
-      </span>
-    </span>
-    <span class="al-hud-badge" data-hud-ask style="display:none">0</span>
-  `
-  hud.addEventListener('click', () => {
-    const next = !store.state.ui.open
-    store.setOpen(next)
-    if (next) transport.refreshActiveTab(false)
-  })
+      <span class="al-hud-badge" data-hud-ask style="display:none">0</span>
+    `
+    hud.addEventListener('click', () => {
+      const next = !store.state.ui.open
+      store.setOpen(next)
+      if (next) transport.refreshActiveTab(false)
+    })
+  }
 
   // 2. 双宿主统一壳体
   const shell = document.createElement('div')
   shell.className = 'al-shell' + (store.state.ui.open ? ' is-open' : '')
 
-  // 2A. 独立控制台侧边栏（直接共享同一 Store，绝无双状态源冲突！）
+  // 2A. 独立控制台侧边栏
   const sidebar = document.createElement('aside')
   sidebar.className = 'al-sidebar'
   sidebar.innerHTML = `
@@ -85,7 +96,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     <nav class="al-nav" aria-label="控制台导航">
       <div class="al-nav-sec">Workspace</div>
       ${NAV_ITEMS.map((n) => `
-        <button type="button" class="al-nav-btn" data-nav="${n.id}" title="${n.label}">
+        <button type="button" class="al-nav-btn" data-nav="${n.id}" title="${n.label}" aria-controls="al-panel-${n.id}">
           <span class="al-nav-no">${n.no}</span>
           <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${n.icon}</svg>
           <span class="al-nav-label">${n.label}</span>
@@ -137,12 +148,12 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     </div>
   `
 
-  // Compact 顶栏（使用短标题 + 横向可滑防 560px 抽屉挤压溢出！）
+  // Compact 顶栏（完整 WAI-ARIA Tabs 键盘导航：aria-controls + roving tabindex + 方向键/Home/End）
   const compactBar = document.createElement('div')
   compactBar.className = 'al-compact-bar'
   compactBar.innerHTML = `
-    <div class="al-tabs" role="tablist">
-      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" data-nav="${n.id}" title="${n.label}">${layout === 'compact' ? n.shortLabel : n.label}</button>`).join('')}
+    <div class="al-tabs" role="tablist" aria-label="功能视图切换">
+      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" id="al-tab-${n.id}" aria-controls="al-panel-${n.id}" data-nav="${n.id}" title="${n.label}">${layout === 'compact' ? n.shortLabel : n.label}</button>`).join('')}
     </div>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="open-palette" title="全局命令面板 (Ctrl+K)">⌘K</button>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-theme" title="切换纸/墨主题">主题</button>
@@ -152,30 +163,42 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const body = document.createElement('div')
   body.className = 'al-body'
 
+  // 双端共用离线/断连恢复条（首连失败也生效）
   const offlineBanner = document.createElement('div')
   offlineBanner.className = 'al-alert-banner'
   offlineBanner.style.display = 'none'
   offlineBanner.innerHTML = `
-    <span>本地统一内核 :${port} 未连接，数据暂不可用</span>
-    <button type="button" class="al-btn al-btn-sm" data-act="retry-conn">重新连接</button>
+    <span data-offline-msg>本地统一内核 :${port} 未连接，数据暂不可用</span>
+    <div style="display:flex;gap:6px;flex-shrink:0">
+      <button type="button" class="al-btn al-btn-sm" data-act="goto-net-diag">网络诊断</button>
+      <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="retry-conn">重新连接</button>
+    </div>
   `
   offlineBanner.querySelector('[data-act="retry-conn"]').addEventListener('click', () => {
     transport.refreshAlive()
     transport.refreshActiveTab(true)
   })
+  offlineBanner.querySelector('[data-act="goto-net-diag"]').addEventListener('click', () => {
+    activateTab('network')
+  })
   body.appendChild(offlineBanner)
 
-  const views = {
-    tasks: createRadarView({ store, transport }),
-    ops: createOpsView({ store, transport }),
-    network: createNetworkView({ store, transport }),
-    tokens: createTelemetryView({ store, transport }),
-    settings: createMatrixView({ store, transport }),
-  }
-  for (const [id, v] of Object.entries(views)) {
+  // v15.2 视图按需懒挂载容器（仅首次切入时创建 DOM，显著降低首屏内存与 TTI）
+  const views = {}
+  const ensureView = (id) => {
+    if (views[id]) return views[id]
+    const factory = VIEW_FACTORIES[id]
+    if (!factory) return null
+    const v = factory({ store, transport })
+    v.el.id = `al-panel-${id}`
+    v.el.setAttribute('role', 'tabpanel')
+    v.el.setAttribute('aria-labelledby', `al-tab-${id}`)
     v.el.style.display = id === store.state.ui.tab ? '' : 'none'
     body.appendChild(v.el)
+    views[id] = v
+    return v
   }
+  ensureView(store.state.ui.tab)
 
   const footer = document.createElement('footer')
   footer.className = 'al-footer'
@@ -192,17 +215,37 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   toast.className = 'al-toast'
   toast.setAttribute('role', 'status')
 
-  root.append(hud, shell, palette.el, toast)
+  if (hud) root.append(hud, shell, palette.el, toast)
+  else root.append(shell, palette.el, toast)
   mountTarget.appendChild(root)
 
-  // 统一导航点击绑定（侧边栏 + 紧凑顶栏完全共享同一逻辑）
+  // 统一导航点击绑定（懒创建视图 + 按需拉取数据）
   const activateTab = (tab) => {
+    ensureView(tab)
     store.setTab(tab)
     transport.refreshActiveTab(false)
   }
   root.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => activateTab(btn.dataset.nav))
   })
+  // WAI-ARIA Tab 方向键 + Home/End 键盘导航
+  const tabListEl = compactBar.querySelector('[role="tablist"]')
+  tabListEl?.addEventListener('keydown', (e) => {
+    const tabs = [...tabListEl.querySelectorAll('[role="tab"]')]
+    const idx = tabs.indexOf(document.activeElement)
+    if (idx < 0) return
+    let nextIdx = -1
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length
+    else if (e.key === 'Home') nextIdx = 0
+    else if (e.key === 'End') nextIdx = tabs.length - 1
+    if (nextIdx >= 0) {
+      e.preventDefault()
+      tabs[nextIdx].focus()
+      activateTab(tabs[nextIdx].dataset.nav)
+    }
+  })
+
   root.querySelectorAll('[data-theme-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
       store.setThemeMode(btn.dataset.themeBtn)
@@ -264,7 +307,6 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   }
   window.addEventListener('keydown', onKeyDown, true)
 
-  // 严格仅在 compact 浮层模式下支持点击外部收起；console 模式永不因点侧边栏而失活！
   const onDocMouseDown = (e) => {
     if (layout !== 'compact' || !store.state.ui.open || store.state.ui.paletteOpen) return
     const path = typeof e.composedPath === 'function' ? e.composedPath() : []
@@ -283,28 +325,32 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     const al = s.alive || {}
     const td = al.today || {}
 
-    // 同步主题
     if (root.getAttribute('data-theme') !== u.resolvedTheme) {
       root.setAttribute('data-theme', u.resolvedTheme)
       root.classList.toggle('thzh-light', u.resolvedTheme === 'light')
-      if (layout === 'console') document.documentElement.setAttribute('data-theme', u.resolvedTheme)
+      if (layout === 'console') {
+        document.documentElement.setAttribute('data-theme', u.resolvedTheme)
+        document.documentElement.style.backgroundColor = u.resolvedTheme === 'light' ? '#f4f2ec' : '#0c0d11'
+      }
     }
     root.querySelectorAll('[data-theme-btn]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.themeBtn === u.themeMode)
     })
 
-    // 同步开关与页签高亮
     shell.classList.toggle('is-open', u.open)
     root.querySelectorAll('[data-nav]').forEach((b) => {
       const active = b.dataset.nav === u.tab
       b.classList.toggle('is-active', active)
-      if (b.getAttribute('role') === 'tab') b.setAttribute('aria-selected', active ? 'true' : 'false')
+      if (b.getAttribute('role') === 'tab') {
+        b.setAttribute('aria-selected', active ? 'true' : 'false')
+        b.tabIndex = active ? 0 : -1
+      }
     })
+    ensureView(u.tab)
     for (const [id, v] of Object.entries(views)) {
       v.el.style.display = id === u.tab ? '' : 'none'
     }
 
-    // 顶栏标题与实时 KPI
     const meta = TAB_META[u.tab] || TAB_META.tasks
     setText(header.querySelector('[data-h-title]'), meta[0])
     setText(header.querySelector('[data-h-sub]'), meta[1])
@@ -314,7 +360,6 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     setText(header.querySelector('[data-kpi-save]'), '$' + Number(al.savedUsd || 0).toFixed(2))
     setText(header.querySelector('[data-kpi-tps]'), al.last ? `${al.last.streamTps || al.last.tps || 0} t/s` : '--')
 
-    // 侧边栏状态徽章与系统卡
     const sm = al.taskMeta?.summary || s.tasksSnap?.summary || {}
     const pillTasks = sidebar.querySelector('[data-pill="tasks"]')
     if (pillTasks) {
@@ -338,8 +383,12 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     }
     setText(sidebar.querySelector('[data-pill="tokens"]'), hitPct + '%')
 
-    // Compact 离线重连提示条
-    offlineBanner.style.display = (layout === 'compact' && !s.connected && s.alive !== null) ? '' : 'none'
+    // 双端统一离线/首连失败恢复条
+    const showOffline = s.aliveLoaded && !s.connected
+    offlineBanner.style.display = showOffline ? '' : 'none'
+    if (showOffline) {
+      setText(offlineBanner.querySelector('[data-offline-msg]'), `本地统一内核 :${port} 未连接${s.aliveError ? '（' + s.aliveError + '）' : ''}，数据暂保留上次快照`)
+    }
 
     const isStreaming = Number(al.active || 0) > 0
     streamBar.classList.toggle('is-active', isStreaming)
@@ -350,28 +399,26 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     const sideDot = sidebar.querySelector('[data-side-dot]')
     if (sideDot) sideDot.className = 'al-hud-dot ' + (!s.connected ? 'off' : isStreaming ? 'busy' : '')
 
-    // HUD 悬浮胶囊（拆分为「窗 xx%」与「缓 xx%」！）
-    const hudDot = hud.querySelector('[data-hud-dot]')
-    if (hudDot) hudDot.className = 'al-hud-dot ' + (!s.connected ? 'off' : (sm.asking > 0 ? 'warn' : isStreaming ? 'busy' : ''))
-    setText(hud.querySelector('[data-hud-state]'), !s.connected ? '离线' : isStreaming ? '生成中' : '爱丽丝')
-    const ctxPct = al.contextGauge ? `${al.contextGauge.pct}%` : '--'
-    setText(hud.querySelector('[data-hud-ctx]'), `窗 ${ctxPct}`)
-    setText(hud.querySelector('[data-hud-hit]'), `· 缓 ${hitPct}%`)
-    const askBadge = hud.querySelector('[data-hud-ask]')
-    if (askBadge) {
-      askBadge.style.display = (sm.asking || 0) > 0 ? '' : 'none'
-      setText(askBadge, String(sm.asking || 0))
+    if (hud) {
+      const hudDot = hud.querySelector('[data-hud-dot]')
+      if (hudDot) hudDot.className = 'al-hud-dot ' + (!s.connected ? 'off' : (sm.asking > 0 ? 'warn' : isStreaming ? 'busy' : ''))
+      setText(hud.querySelector('[data-hud-state]'), !s.connected ? '离线' : isStreaming ? '生成中' : '爱丽丝')
+      const ctxPct = al.contextGauge ? `${al.contextGauge.pct}%` : '--'
+      setText(hud.querySelector('[data-hud-ctx]'), `窗 ${ctxPct}`)
+      setText(hud.querySelector('[data-hud-hit]'), `· 缓 ${hitPct}%`)
+      const askBadge = hud.querySelector('[data-hud-ask]')
+      if (askBadge) {
+        askBadge.style.display = (sm.asking || 0) > 0 ? '' : 'none'
+        setText(askBadge, String(sm.asking || 0))
+      }
     }
 
-    // 底部状态栏
     setText(footer.querySelector('[data-ft-left]'), `THZH · 爱丽丝 v${al.version || version} · :${port}${al.astraCompatPort ? ' / :' + al.astraCompatPort : ''}`)
     setText(footer.querySelector('[data-ft-right]'), s.sseHealthy ? `SSE 实时推送 (${s.sseEpoch || 'ok'}:${s.sseSeq})` : 'SSE 重连中...')
 
-    // Toast
     toast.classList.toggle('is-show', Boolean(u.toast))
     setText(toast, u.toast)
 
-    // 仅渲染当前可见页签 + 命令面板（未打开页面零 DOM 操作开销）
     if (u.open && views[u.tab]) {
       views[u.tab].render(s)
     }

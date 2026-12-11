@@ -51,7 +51,7 @@ function logGate(idx, title, ok, detail) {
   const radarFiles = []
   const walkFiles = (dir, out) => {
     for (const name of readdirSync(dir)) {
-      if (['.git', 'node_modules', 'dist', 'state', 'logs'].includes(name)) continue
+      if (['.git', 'node_modules', 'dist', 'state', 'logs', 'target'].includes(name)) continue
       const full = join(dir, name)
       const st = statSync(full)
       if (st.isDirectory()) walkFiles(full, out)
@@ -66,7 +66,12 @@ function logGate(idx, title, ok, detail) {
     }
   }
 
-  const allowedCleanupFiles = new Set(['src/install.mjs', 'src/doctor.mjs', 'src/platform.mjs'])
+  const allowedCleanupFiles = new Set([
+    'src/install.mjs',
+    'src/doctor.mjs',
+    'src/platform.mjs',
+    'desktop/src-tauri/alice-core.bundle.mjs',
+  ])
   const brandLeaks = []
   const allFiles = []
   walkFiles(ROOT, allFiles)

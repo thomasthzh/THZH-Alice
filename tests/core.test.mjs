@@ -136,7 +136,7 @@ test('pet-inject v11: vm.Script 编译通过、物理键码跨平台、浅色主
   new Script(js, { filename: 'alice-renderer-test.js' })
   assert.ok(js.includes('tok-abcdef123456'))
   assert.ok(js.includes('x-alice-token'))
-  assert.ok(js.includes('/__alice/assets/alice.gif'))
+  assert.ok(js.includes('/__alice/assets/icon.svg'))
   assert.ok(js.includes('escHtml'))
   assert.ok(js.includes('@container aliceHud'))
   assert.ok(js.includes('.thzh-light'))

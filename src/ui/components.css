@@ -45,8 +45,10 @@
 .al-hud:hover { border-color: var(--accent); transform: translateY(-1px); }
 .al-hud-avatar {
   width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
-  border: 1px solid var(--border-hi);
+  border: 1px solid var(--border-hi); background: var(--accent-soft); padding: 2px;
+  transition: transform 220ms ease;
 }
+.al-hud:hover .al-hud-avatar { transform: scale(1.06) rotate(-3deg); }
 .al-hud-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .al-hud-top { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 600; }
 .al-hud-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
@@ -354,10 +356,14 @@
   background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
   color: var(--ink-1); font-size: var(--fs-sm);
 }
+.al-alert-banner.is-danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 48%, transparent);
+}
 .al-radar-split {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); min-height: 0; flex: 1;
 }
-[data-layout="console"] .al-radar-split { grid-template-columns: minmax(0, 42%) minmax(0, 58%); }
+[data-layout="console"] .al-radar-split { grid-template-columns: minmax(0, 42fr) minmax(0, 58fr); }
 @media (max-width: 960px) {
   [data-layout="console"] .al-radar-split { grid-template-columns: minmax(0, 1fr); }
 }
@@ -601,6 +607,43 @@
 }
 .al-ctx-tag { display: inline-flex; align-items: center; gap: 5px; }
 .al-ctx-tag i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+
+/* v15.2 骨架屏 / 可折叠工具抽屉 / Heretic 预设条 / 逆向 MCP 面板 */
+.al-skel {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px;
+  border-radius: var(--r-md); background: var(--bg-surface); border: 1px solid var(--border);
+}
+.al-skel-line {
+  height: 12px; border-radius: var(--r-sm);
+  background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
+  background-size: 200% 100%; animation: alSkelPulse 1.35s ease-in-out infinite;
+}
+@keyframes alSkelPulse { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+.al-details { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-surface); overflow: hidden; }
+.al-details > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 11px 13px; user-select: none;
+  transition: background-color 120ms ease;
+}
+.al-details > summary::-webkit-details-marker { display: none; }
+.al-details > summary:hover { background: var(--bg-hover); }
+.al-details-body { padding: 0 13px 13px; border-top: 1px solid var(--border); padding-top: 11px; }
+
+.al-preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 8px; }
+.al-mcp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.al-mcp-card {
+  padding: 9px 10px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+  transition: border-color 120ms ease;
+}
+.al-mcp-card:hover { border-color: var(--border-hi); }
+
+.al-vibe-card, .al-port-tile, .al-agent-card, .al-kpi {
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.al-vibe-card:hover, .al-port-tile:hover, .al-agent-card:hover { border-color: var(--border-hi); }
+.al-btn:active:not(:disabled) { transform: translateY(0.5px); }
 
 @media (max-width: 900px) {
   .al-net-grid { grid-template-columns: 1fr; }

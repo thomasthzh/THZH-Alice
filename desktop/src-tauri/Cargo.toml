@@ -1,7 +1,7 @@
 [package]
 name = "thzh-alice-desktop"
-version = "15.1.0"
-description = "THZH：上吧爱丽丝！v15.1 原生桌面端 — 极致五层穿甲 · Vibe 项目看板 · 网络一体化智能绕过"
+version = "15.2.0"
+description = "THZH：上吧爱丽丝！v15.2 原生桌面端 — L0–L5 全栈穿甲 · Vibe 看板 · 网络智能绕过 · 双轨极速轻量化"
 authors = ["THZH"]
 edition = "2021"
 rust-version = "1.77.2"
@@ -25,5 +25,5 @@ serde_json = "1"
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 strip = true

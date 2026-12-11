@@ -1,4 +1,4 @@
-/* THZH：上吧爱丽丝！v14 — 规范化单一响应式 Store */
+/* THZH：上吧爱丽丝！v15.2 — 规范化单一响应式 Store（严格区分加载/真空/失败/旧快照） */
 
 const THEME_KEY = 'thzh_alice_theme_mode'
 
@@ -16,6 +16,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
 
   const state = {
     connected: false,
+    aliveLoaded: false,
+    aliveError: '',
     sseHealthy: false,
     sseEpoch: '',
     sseSeq: 0,
@@ -25,6 +27,10 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     tokscaleLoading: false,
     networkSnap: null,
     networkLoading: false,
+    localModelsSnap: null,
+    localModelsLoading: false,
+    mcpHubSnap: null,
+    mcpHubLoading: false,
     vibeProjects: [],
     tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
@@ -53,6 +59,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
       paletteQuery: '',
       paletteActiveIdx: 0,
       codexDiff: null,
+      l5Preview: null,
+      mcpPreview: null,
       handoffResult: null,
       pairResult: null,
       toast: '',
@@ -80,7 +88,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     notify('theme')
   }
 
-  const showToast = (msg, durationMs = 2200) => {
+  const showToast = (msg, durationMs = 2400) => {
     if (state.ui.toastTimer) clearTimeout(state.ui.toastTimer)
     state.ui.toast = String(msg || '')
     state.ui.toastTimer = setTimeout(() => {
