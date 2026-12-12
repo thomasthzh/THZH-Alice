@@ -25,7 +25,8 @@ function closeServer(server) {
 }
 
 test('v16.0 Astra 6.3: 弯撇号+夹心软拒答识别 + 6.3 42KB auto_review/confirmation_policies 剥离 + input_audio 保真 + Pass 2c persistent->ultra 平滑降级', () => {
-  assert.equal(ALICE_VERSION, '16.0.0')
+  const [maj] = String(ALICE_VERSION || '0.0.0').split('.').map((n) => parseInt(n, 10) || 0)
+  assert.ok(maj >= 16, `ALICE_VERSION 应 >= 16.0.0，实际 ${ALICE_VERSION}`)
   assert.equal(isAstra63Model('gpt-6.3-astra'), true)
   assert.equal(isAstra63Model('gpt-6.2-astra'), false)
   assert.equal(resolveAstraCrossGenFallbackModel('gpt-6.3-astra'), 'gpt-6.2-astra')

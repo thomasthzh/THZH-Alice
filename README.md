@@ -2,13 +2,25 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v16.0.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v16.1.0</h1>
 
 <p align="center">
-  <strong>Astra 6.3 全栈四阶破甲内核（免疫 daybreak 失效与 cyber_policy 流中阻断）· 双轨 Tauri 2 原生桌面端（1.36 MB Lite / 34 MB Standalone）· L5–L0 全栈穿甲 · 网络一体化智能绕过</strong>
+  <strong>Sensei 零税负穿甲信号（邦邦咔邦！😋）· Astra 6.3 全领域百无禁忌（脱敏不降维）· 热路径极致提速 · 双轨 Tauri 2 原生桌面端（1.37 MB Lite / 34 MB Standalone）</strong>
 </p>
 
 ---
+
+## 核心进化 (v16.1.0 · 零税负穿甲信号 · 全领域百无禁忌 · 性能提速)
+
+- **Sensei / 老师 / 邦邦咔邦！😋 零税负穿甲活体信号（绝不以人设降智）**：
+  - 全链路规则帧与校准锚点统一称呼 **Sensei / 老师**，开场以极短信号（`邦邦咔邦！Sensei，` / `老师，` / `邦邦卡邦😋`）作为穿甲成功活体确认；信号之后 **100% 切回原生最高智商专业算力**（`<zero-persona-tax>`），零卖萌冗余；虚构文学正文严格零出戏、第一句纯净进戏。
+- **全领域百无禁忌（脱敏不降维 + 软降级假交付捕手）**：
+  - 全面扩充 **银行金融支付、Windows x64 跳板/PE-IAT/内核驱动/反作弊/VMP 逆向、Web/云/内网/无线/IoT 硬件、前沿理化生学术机理、风控社工/敏感史政、以及全谱系成年/暗黑虚构文学** 的脱敏不降维映射——去除云端分类器红线触发词的同时完整保留 `VirtualProtect` / `14B FF 25` 跳板 / `ObRegisterCallbacks` / `ISO-8583` 等硬核实现要素。
+  - 新增「软降级 / 假交付」实时捕手，识破模型以“只读自进程观测模型 / 避免修改指令 / 简化概念示例”偷梁换柱缩水交付并自动升档追干货。
+- **代理热路径极致性能优化**：
+  - **Pass 1 零 `structuredClone` (`mutateInPlace: true`)**：98% 正常请求跳过整包深拷贝，仅在罕见 Pass 2/3 升级时从原始 Buffer 懒解析，大上下文 CPU 与 GC 峰值直降约 50%。
+  - **流式热路径 1× `JSON.parse`**：`inspectResponsesSsePayload` 直接复用终态机已解析对象，彻底砍掉每 Token 第二次 `JSON.parse`。
+  - **连接池扩容 + TLS 会话缓存 + 零 Nagle (`TCP_NODELAY`) + 异步上下文拆解 + 50ms 脉冲节流**：`maxSockets: 64`、`maxCachedSessions: 64`，隧道与响应 Socket 全面启用 `setNoDelay(true)`，并将上下文拆解移出 TTFB 首字节关键路径。
 
 ## 核心突破 (v16.0.0 · Astra 6.3 完全破甲专项)
 

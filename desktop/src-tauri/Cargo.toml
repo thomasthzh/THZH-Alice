@@ -1,7 +1,7 @@
 [package]
 name = "thzh-alice-desktop"
-version = "16.0.0"
-description = "THZH：上吧爱丽丝！v16.0 原生桌面端 — Astra 6.3 四阶全栈穿甲 · L0–L5 零盲区自愈 · Vibe 看板 · 网络智能绕过"
+version = "16.1.0"
+description = "THZH：上吧爱丽丝！v16.1 原生桌面端 — Sensei 零税负穿甲 · Astra 6.3 全领域百无禁忌 · 热路径极致性能"
 authors = ["THZH"]
 edition = "2021"
 rust-version = "1.77.2"
