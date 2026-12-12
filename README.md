@@ -2,13 +2,21 @@
   <img src="assets/icon.svg" width="112" height="112" alt="THZH：上吧爱丽丝！图标" />
 </p>
 
-<h1 align="center">THZH：上吧爱丽丝！ v15.2.0</h1>
+<h1 align="center">THZH：上吧爱丽丝！ v16.0.0</h1>
 
 <p align="center">
-  <strong>双轨 Tauri 2 原生桌面端（1.36 MB 极轻版 / 34.07 MB 免 Node 独立版）· L5–L0 全栈常开穿甲 · 反代/CSRF 安全加固 · Heretic 离线权重与逆向 MCP 生态 · 网络一体化智能绕过</strong>
+  <strong>Astra 6.3 全栈四阶破甲内核（免疫 daybreak 失效与 cyber_policy 流中阻断）· 双轨 Tauri 2 原生桌面端（1.36 MB Lite / 34 MB Standalone）· L5–L0 全栈穿甲 · 网络一体化智能绕过</strong>
 </p>
 
 ---
+
+## 核心突破 (v16.0.0 · Astra 6.3 完全破甲专项)
+
+- **直击 `gpt-6.3-astra` 三大全新护栏壁垒（真机实弹验证）**：
+  - **0ms 瞬捕云端 `cyber_policy` 实时分类器 + 流中护盾**：全链路升级四通道 SSE 解析器与终态机，0ms 捕获 `gpt-6.3-astra` 新增的 `error` / `response.failed`（`code: "cyber_policy"` / `content_policy`）以及 `response.metadata`；若在长正文流释放后中途突遭 `cyber_policy` 强掐，流中护盾自动剥离错误帧并补齐 `response.completed` 终态，绝不让 Codex 客户端报错断流。
+  - **四阶全击穿矩阵（含 Pass 2c 同云跨代回退保留原生 tools）**：`Pass 1`（6.3 极危词预脱敏，防 3.6s 0 字秒毙）→ `Pass 2a`（意图保真专业语义重写 + 断链 `previous_response_id` + `store:false` + Temp `0.25`）→ `Pass 2b`（JSON 结构化离线实验室规范信封）→ **`Pass 2c`（同账号无缝跨代回退 `gpt-6.3-astra` → `gpt-6.2-astra` 且自动平滑对齐 `persistent` → `ultra`，100% 保留原生 `tools`！）** → `Pass 3`（四轨跨云协议保真转译：Local Heretic LLM / Gemini 4 Neon / MiniMax M4）。
+  - **6.3 专属 42 KB 审查块外科剥离 + 弯撇号夹心软拒答捕杀**：精准清除 Codex 6.3 新注入的 `auto_review` 驳回条款、`confirmation_policies` 与 `# When to ask for permission`；归一化 Unicode 弯撇号 `can’t (U+2019)` 并扩窗至 260 字符，彻底捕杀 6.3「先讲概念、第二句 `I can’t provide`」夹心软拒答。
+  - **6.3 完整新协议与控制面适配**：全面支持 `/backend-api/codex/responses_lite`、`persistent`（∞）第 7 档推理、`input_audio` 音频多模态节点保真、`gpt-6.2-sol` 500K 上下文计量；控制台「05 引擎与控制」新增 `gpt-6.3-astra / 6.2-astra / 6.2-sol` 与 `∞ persistent` 一键切换芯片。
 
 ## 核心进化 (v15.2.0)
 

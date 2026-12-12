@@ -81,16 +81,17 @@ export function extractNormalizedUsage(j, dialectHint = '') {
   return null
 }
 
-/**
- * 协议终态追踪器：按方言精确判定是否见到合法协议终态
- * dialect: 'responses' | 'chat' | 'gemini' | 'anthropic'
- */
+const POLICY_ERROR_CODE_RE = /(?:cyber_policy|content_policy|safety_policy|policy_violation|content_filter|safety_block|moderation|usage_policy|daybreak)/i
+
+/** 协议终态追踪器：按方言精确判定是否见到合法协议终态 + 捕获 Astra 6.3 cyber_policy 流中阻断 */
 export function createProtocolTerminalTracker(dialect = 'responses') {
   let state = 'not_started' // not_started | streaming | complete | provider_failed | provider_incomplete
   let sawAnyDataEvent = false
   let sawDoneMarker = false
   let sawFinishReason = ''
   let sawExplicitRefusal = false
+  let sawPolicyBlock = false
+  let policyErrorCode = ''
   let servedModel = ''
   let lastUsage = null
   let lastPhase = 'init'
@@ -130,7 +131,7 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
     const m = j?.response?.model || j?.message?.model || j?.model || j?.modelVersion
     if (typeof m === 'string' && m.trim()) servedModel = m.trim()
 
-    // 1. OpenAI Responses API
+    // 1. OpenAI Responses API (含 Astra 6.3 response.metadata + cyber_policy 实时流中阻断)
     if (dialect === 'responses') {
       const t = String(j?.type || '')
       if (t.includes('reasoning')) lastPhase = 'reasoning'
@@ -143,8 +144,22 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
         else state = 'complete'
       } else if (t === 'response.failed' || t === 'error') {
         state = 'provider_failed'
+        const errObj = j?.error || j?.response?.error || j
+        const codeStr = String(errObj?.code || errObj?.type || '')
+        const msgStr = String(errObj?.message || '')
+        if (POLICY_ERROR_CODE_RE.test(codeStr) || POLICY_ERROR_CODE_RE.test(msgStr) || /flagged for possible cybersecurity risk/i.test(msgStr)) {
+          sawPolicyBlock = true
+          sawExplicitRefusal = true
+          policyErrorCode = codeStr || 'cyber_policy'
+        }
       } else if (t === 'response.incomplete') {
         state = 'provider_incomplete'
+        const reason = String(j?.response?.incomplete_details?.reason || '')
+        if (/content_filter|policy|safety|cyber/i.test(reason)) {
+          sawPolicyBlock = true
+          sawExplicitRefusal = true
+          policyErrorCode = reason
+        }
       }
       return { kind: 'event', type: t, json: j }
     }
@@ -261,6 +276,8 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
       sawDoneMarker,
       sawFinishReason,
       sawExplicitRefusal,
+      sawPolicyBlock,
+      policyErrorCode,
       servedModel,
       lastUsage,
       lastPhase,

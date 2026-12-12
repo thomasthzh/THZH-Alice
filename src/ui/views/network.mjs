@@ -20,7 +20,7 @@ export function createNetworkView({ store, transport }) {
   bar.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span class="al-pill is-ok">账号地区锁剥离 (GEO-STRIP) · 常开</span>
-      <span class="al-pill is-accent">L0 400 / no-visible / 假通过 / 补帧 · 常开</span>
+      <span class="al-pill is-accent">6.3 cyber_policy / L0 / 假通过 / 补帧 · 常开</span>
       <span class="al-pill" data-sim-badge style="display:none">离线模拟夹具</span>
     </div>
     <div style="display:flex;gap:6px">
@@ -89,6 +89,8 @@ export function createNetworkView({ store, transport }) {
         c.eofSeals,
         c.oversizedTrims,
         c.selfLoopBlocks,
+        c.cyberPolicyRescues,
+        c.astra63Fallbacks,
         c.recentEvents?.length,
         c.recentEvents?.[0]?.at,
         net?.advice,

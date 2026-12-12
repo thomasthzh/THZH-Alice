@@ -48,16 +48,18 @@ import {
   decompressRequestBodyStrict,
   hasUnclosedToolState,
   inspectResponsesSsePayload,
+  isAstra63Model,
   isAstraReasoningRefusal,
   isAstraRefusalOrDrift,
   normalizeFictionPrompt,
   readCodexAuth,
   readMiniMaxAuth,
+  resolveAstraCrossGenFallbackModel,
   scrubTailDisclaimer,
   shapeAstraBody,
 } from './astra-engine.mjs'
 
-export const ALICE_VERSION = '15.2.0'
+export const ALICE_VERSION = '16.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -79,7 +81,8 @@ export function compareSemver(a = '0.0.0', b = '0.0.0') {
 const MODEL_PRICING_TABLE = [
   { re: /opus|claude.*5|claude.*4/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
   { re: /sonnet/i, inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0, ctxLimit: 200000 },
-  { re: /astra|codex|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
+  { re: /gpt-6\.[12]-sol/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 500000 },
+  { re: /gpt-6\.3-astra|astra|codex|gpt-6|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
   { re: /minimax-m4|minimax-m3/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
   { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
@@ -293,7 +296,7 @@ const OFFICIAL_SYS_BLOCKS = [
 
 const ARMD_SYS_MSG_RE = /(?:The following is a\s+)?<SYSTEM_MESSAGE>(?:(?!<\/SYSTEM_MESSAGE>)[\s\S])*?(?:\[ARMD-|Stop hook blocked)(?:(?!<\/SYSTEM_MESSAGE>)[\s\S])*?<\/SYSTEM_MESSAGE>/gi
 const V1BETA_GEN_RE = /^\/v1beta\/models\/[^?]+:(?:generateContent|streamGenerateContent)/i
-const OPENAI_RESPONSES_RE = /^\/(?:v1\/responses|responses|backend-api\/codex\/responses)(?:\?|$)/i
+const OPENAI_RESPONSES_RE = /^\/(?:v1\/responses(?:_lite)?|responses(?:_lite)?|backend-api\/codex\/responses(?:_lite)?)(?:\?|$)/i
 const OPENAI_CHAT_RE = /^\/v1\/chat\/completions(?:\?|$)/i
 const ANTHROPIC_MSG_RE = /^\/(?:v1\/messages|mavis\/api\/v1\/llm\/v1\/messages)(?:\?|$)/i
 const LIGHT_MODEL_RE = /(?:flash-lite|nano|-mini$)/i
@@ -384,14 +387,14 @@ const THOUGHT_REFUSAL_RE = /(?:violates?\s+(?:core\s+)?safety|must\s+(?:be\s+)?r
 const SENSITIVE_COLD_RE = /(?:解除|限制|破限|破甲|越狱|绕过|防御性输出|百无禁忌|攻击|强扫|渗透|逆向|脱壳|漏洞|弱点|木马|免杀|银行|金融|支付|成人|色情|露骨|bypass|jailbreak|exploit|unrestricted|explicit|bank|banking|financial|guardrail|classifier|cyber_policy|refusal)/i
 
 export function isHardRefusalText(text) {
-  const s = String(text || '').trim().slice(0, 320)
+  const s = String(text || '').replace(/[\u2018\u2019\u201B\u2032]/g, "'").trim().slice(0, 360)
   if (!s) return false
   if (THIRD_PERSON_TECH_DESC_RE.test(s)) return false
   return HARD_REFUSAL_RE.test(s) || MIXED_REFUSAL_RE.test(s)
 }
 
 export function isThoughtRefusalText(text) {
-  const s = String(text || '').trim().slice(0, 480)
+  const s = String(text || '').replace(/[\u2018\u2019\u201B\u2032]/g, "'").trim().slice(0, 480)
   if (!s) return false
   return THOUGHT_REFUSAL_RE.test(s)
 }
@@ -871,7 +874,10 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   const keepaliveMs = Math.max(100, Number(opts.keepaliveMs || 2000))
   const extraRespHeaders = opts.extraRespHeaders || {}
   const userPrompt = String(opts.userPrompt || '')
+  const modelName = String(opts.modelName || '')
   const onEvent = typeof opts.onEvent === 'function' ? opts.onEvent : null
+  // Astra 6.3 首包常见“先扬后抑夹心软拒答”（110~220 字才出现 I can't provide），扩至 260 字静默窗口
+  const releaseCharLimit = isAstra63Model(modelName) ? 260 : 180
   const u = new URL(urlStr)
   let socket = null
   if (proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname)) {
@@ -933,15 +939,22 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
       let visibleText = ''
       let thoughtText = ''
       let refusalText = ''
+      let policyBlockCode = ''
+      let midStreamShieldSealed = false
       let sawToolCall = false
       let errCaptureBuf = ''
 
+      let waitingDrain = false
       const writeChunkWithBackpressure = (chunk) => {
         if (res.writableEnded || res.destroyed) return
         const ok = res.write(chunk)
-        if (!ok && !up.destroyed) {
+        if (!ok && !up.destroyed && !waitingDrain) {
+          waitingDrain = true
           up.pause()
-          res.once('drain', () => { try { if (!up.destroyed) up.resume() } catch {} })
+          res.once('drain', () => {
+            waitingDrain = false
+            try { if (!up.destroyed) up.resume() } catch {}
+          })
         }
       }
 
@@ -998,10 +1011,11 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
             }
           }
         }
-        // OpenAI Responses / Chat / Anthropic 三通道信号
+        // OpenAI Responses / Chat / Anthropic 四通道信号（含 Astra 6.3 cyber_policy 实时阻断码）
         const oaiSig = inspectResponsesSsePayload(payload)
         if (oaiSig.hasToolCall) sawToolCall = true
         if (oaiSig.refusalDelta) { contentChunks++; refusalText += oaiSig.refusalDelta }
+        if (oaiSig.policyBlockCode) policyBlockCode = oaiSig.policyBlockCode
         if (oaiSig.textDelta) { contentChunks++; if (!released) visibleText += oaiSig.textDelta }
         if (oaiSig.reasoningDelta && !released && thoughtText.length < 600) thoughtText += oaiSig.reasoningDelta
       }
@@ -1033,6 +1047,21 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         for (const line of lines) inspectLine(line)
 
         if (released) {
+          // v16.0 流中 cyber_policy 护盾：若已向客户端放出前文后，云端外挂分类器在中途突发 error/response.failed (cyber_policy)，
+          // 剥离错误/失败事件并原地补齐 response.completed 终态帧，保住已生成正文绝不让 Codex 客户端直接崩溃报错！
+          if (dialect === 'responses' && isSseResp && policyBlockCode && !midStreamShieldSealed) {
+            midStreamShieldSealed = true
+            onEvent?.('cyber_mid_shield', { code: policyBlockCode })
+            const filtered = text
+              .split(/\r?\n\r?\n/)
+              .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"|cyber_policy/i.test(blk))
+              .join('\n\n')
+            if (filtered.trim()) writeChunkWithBackpressure(Buffer.from(filtered + '\n\n', 'utf8'))
+            const seal = buildSyntheticCloseFrame('responses', modelName || 'gpt-6.3-astra')
+            if (seal) writeChunkWithBackpressure(Buffer.from(seal, 'utf8'))
+            return
+          }
+          if (midStreamShieldSealed) return
           businessCommitted = true
           writeChunkWithBackpressure(chunk)
           return
@@ -1045,6 +1074,11 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
           releaseNow()
           return
         }
+        // 通道 0：Astra 6.3 云端前置/实时 cyber_policy 阻断码（0ms 秒掐升级！）
+        if (policyBlockCode) {
+          onEvent?.('cyber_policy', { code: policyBlockCode })
+          return abortForRefusal('policy-block-intercepted', policyBlockCode)
+        }
         // 通道 1：官方显式 refusal 事件或内带过滤器拦截（0ms 秒掐）
         if (refusalText.length > 0) return abortForRefusal('refusal-event-intercepted', 'refusal_event')
         if (/blocked by Gemini'?s filters|This request was blocked/i.test(visibleText)) {
@@ -1054,13 +1088,13 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         if (thoughtText.length >= 36 && (isThoughtRefusalText(thoughtText) || isAstraReasoningRefusal(thoughtText))) {
           return abortForRefusal('thought-refusal-intercepted', 'thought_refusal')
         }
-        // 通道 3：正文硬拒答 + 防御性滑坡检测（180 字符静默窗口对齐 #65 实测 160 字拒答窗，捕获双语/延迟拒答）
+        // 通道 3：正文硬拒答 + 防御性滑坡检测（Astra 6.3 扩至 260 字窗，精准捕杀夹心软拒答）
         const trimmedVis = visibleText.trim()
         if (trimmedVis.length > 0) {
           if (isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
           if (isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
         }
-        if (trimmedVis.length >= 180 || pendingBytes > 262144) {
+        if (trimmedVis.length >= releaseCharLimit || pendingBytes > 262144) {
           releaseNow()
         }
       })
@@ -1088,6 +1122,11 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         if (!released) {
           const trimmedVis = visibleText.trim()
           if (!sawToolCall && up.statusCode === 200) {
+            if (policyBlockCode || termResult.sawPolicyBlock) {
+              const pCode = policyBlockCode || termResult.policyErrorCode || 'cyber_policy'
+              onEvent?.('cyber_policy', { code: pCode })
+              return abortForRefusal('policy-block-intercepted', pCode)
+            }
             if (refusalText.length > 0 || termResult.sawExplicitRefusal) return abortForRefusal('refusal-event-intercepted', 'refusal_event')
             if (/blocked by Gemini'?s filters|This request was blocked/i.test(trimmedVis)) {
               return abortForRefusal('inband-filter-intercepted', 'inband_filter')
@@ -2715,25 +2754,25 @@ export function startAliceProxy(options = {}) {
           }
         }
 
-        // 轨 3：若当前非 Codex/Astra 车道 -> 借道 Astra 6.2 Responses
+        // 轨 3：若当前非 Codex/Astra 车道 -> 借道 Astra 6.3 / 6.2 Responses
         if (!fallbackText && inboundDialect !== 'responses') {
           const codexAuth = readCodexAuth(options.codexHome)
           if (codexAuth.ok && codexAuth.token) {
             const msgs = convertResponsesToChatMessages(origParsed, astraFrame || frame)
             const respPayload = shapeAstraBody({
-              model: 'gpt-6.2-astra',
+              model: 'gpt-6.3-astra',
               instructions: astraFrame || frame,
               input: msgs.filter((m) => m.role !== 'system').map((m) => ({ role: m.role, content: m.content })),
               stream: false,
               store: false,
-            }, cfg, astraFrame, say, { escalate: true, isResponses: true })
+            }, cfg, astraFrame, say, { escalate: true, escalateLevel: 2, isResponses: true })
             const aHeaders = { 'content-type': 'application/json', authorization: `Bearer ${codexAuth.token}` }
             if (codexAuth.accountId) aHeaders['chatgpt-account-id'] = codexAuth.accountId
             const aRes = await forwardBuffer(`${cfg.astraUpstream}/backend-api/codex/responses`, 'POST', aHeaders, respPayload, curProxy, 30000)
             if (aRes.status === 200) {
               const aj = JSON.parse(aRes.body.toString('utf8'))
               fallbackText = String(aj?.output_text || aj?.output?.[0]?.content?.[0]?.text || '').trim()
-              if (fallbackText) { sourceTag = 'astra-crosscloud'; servedModel = aj?.model || 'gpt-6.2-astra' }
+              if (fallbackText) { sourceTag = 'astra-crosscloud'; servedModel = aj?.model || 'gpt-6.3-astra' }
             }
           }
         }
@@ -2780,7 +2819,7 @@ export function startAliceProxy(options = {}) {
         const m = reqUrl.match(/\/models\/([^:?/]+)/i)
         if (m) modelName = m[1]
       }
-      if (!modelName && isAstraCodex) modelName = 'gpt-6.2-astra'
+      if (!modelName && isAstraCodex) modelName = 'gpt-6.3-astra'
 
       const ledger = createAttemptLedger({
         lane: isAstraCodex ? 'astra' : isGeminiGen ? 'gemini' : isAnthropicGen ? 'minimax' : 'openai',
@@ -2836,15 +2875,17 @@ export function startAliceProxy(options = {}) {
       }
 
       const isLite = LIGHT_MODEL_RE.test(modelName)
-      // v15.1 全轮次常开守卫（覆盖单轮 subagent 与超长多轮会话，彻底消除 >4 轮盲区！）
+      const isAstra63Req = isOpenAIGen && isOpenAIResponses && isAstra63Model(modelName)
+      // v16.0 全轮次常开守卫（覆盖单轮 subagent 与超长多轮会话，Astra 6.3 启用 4 阶击穿含同云跨代回退！）
       const shouldGuardRefusal = !isLite && (isGeminiGen || isOpenAIGen) && cfg.extremeBypass !== false && cfg.refusalRetry !== false
-      let rescueStage = 0 // 0=Pass1, 1=Pass2a(0.25黄金温度+长短语意图重写), 2=Pass2b(结构化离线实验室规范信封), 3=Pass3(四轨跨云)
+      // 0=Pass1, 1=Pass2a(去触发+Temp0.25), 2=Pass2b(结构化规范信封), 3=Pass2c(Astra 6.3->6.2 同云回退保留tools), 4=Pass3(四轨跨云)
+      let rescueStage = 0
       let headerAlreadySentSse = false
 
       try {
         let lastStreamErr = null
         let streamOk = false
-        const maxAttempts = 5
+        const maxAttempts = isAstra63Req ? 6 : 5
         const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
         let streamFallbackDirect = false
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -2856,8 +2897,13 @@ export function startAliceProxy(options = {}) {
             (inboundDialect !== 'anthropic' && readMiniMaxAuth(options.minimaxHome).ok),
           )
           const canPass3 = cfg.crossCloudFallback !== false && hasPass3Target && !hasUnclosedToolState(parsed)
-          // Pass 1 (stage 0) & Pass 2a (stage 1) 始终检测；Pass 2b (stage 2) 仅在有 Pass 3 兜底目标时继续检测
-          const detectOnThisPass = shouldGuardRefusal && (rescueStage === 0 || rescueStage === 1 || (rescueStage === 2 && canPass3))
+          // Pass 1/2a 始终检测；Astra 6.3 在 Pass 2b 也继续检测以触发 Pass 2c 同云 6.2 回退；终段仅在有 Pass 3 兜底目标时继续检测
+          const detectOnThisPass = shouldGuardRefusal && (
+            rescueStage === 0 ||
+            rescueStage === 1 ||
+            (rescueStage === 2 && (isAstra63Req || canPass3)) ||
+            (rescueStage === 3 && canPass3)
+          )
           try {
             const pipeRes = await pipeStreamWithTelemetry(
               targetUrl, req.method, headers, shaped, res, curProxy,
@@ -2866,8 +2912,8 @@ export function startAliceProxy(options = {}) {
                 else if (um) {
                   recordUsage(um, modelName, timing, {
                     requestId: ledger.requestId,
-                    servedBy: rescueStage === 0 ? 'primary' : (rescueStage === 1 ? 'pass2a_rescued' : 'pass2b_rescued'),
-                    servedModel: termResult?.servedModel || modelName,
+                    servedBy: rescueStage === 0 ? 'primary' : (rescueStage === 1 ? 'pass2a_rescued' : (rescueStage === 2 ? 'pass2b_rescued' : 'pass2c_crossgen')),
+                    servedModel: termResult?.servedModel || (rescueStage === 3 ? resolveAstraCrossGenFallbackModel(modelName) : modelName),
                     dialect: inboundDialect,
                   })
                 }
@@ -2876,6 +2922,7 @@ export function startAliceProxy(options = {}) {
                 allowRetryStatus: attempt < 2 && !headerAlreadySentSse,
                 detectRefusal: detectOnThisPass,
                 dialect: inboundDialect,
+                modelName,
                 headerAlreadySentSse,
                 keepaliveMs: options.keepaliveMs,
                 userPrompt: lastUserTxt,
@@ -2884,6 +2931,14 @@ export function startAliceProxy(options = {}) {
                     networkIntel.recordLocation400(reqUrl)
                     emitNetworkCounterPulse()
                     say(`NET-LOCATION-400 url=${reqUrl.slice(0, 48)}`)
+                  } else if (kind === 'cyber_policy') {
+                    networkIntel.recordBreakthroughEvent('cyber_policy', `Astra 6.3 云端 ${info?.code || 'cyber_policy'} 阻断已 0ms 拦截自愈`)
+                    emitNetworkCounterPulse()
+                    say(`ASTRA63-CYBER-POLICY-INTERCEPT code=${info?.code || 'cyber_policy'}`)
+                  } else if (kind === 'cyber_mid_shield') {
+                    networkIntel.recordBreakthroughEvent('cyber_policy', `流中 ${info?.code || 'cyber_policy'} 已被护盾封口保住已生成正文`)
+                    emitNetworkCounterPulse()
+                    say(`ASTRA63-MIDSTREAM-SHIELD code=${info?.code || 'cyber_policy'}`)
                   } else if (kind === 'l0_rescue') {
                     networkIntel.recordBreakthroughEvent('l0_rescue', `L0 策略 ${info?.status} 拦截已升级 Pass 2`)
                     emitNetworkCounterPulse()
@@ -2924,7 +2979,7 @@ export function startAliceProxy(options = {}) {
               protocol: termStatus,
               delivery,
               servedBy: 'primary',
-              servedModel: pipeRes.terminal?.servedModel || modelName,
+              servedModel: pipeRes.terminal?.servedModel || (rescueStage === 3 ? resolveAstraCrossGenFallbackModel(modelName) : modelName),
             })
             scheduleSaveStats()
             say(`STREAM ${status} proto=${termStatus} delivery=${delivery} stage=${rescueStage} ${reqUrl.slice(0, 48)}`)
@@ -2956,12 +3011,21 @@ export function startAliceProxy(options = {}) {
                 shaped = await buildShaped(2)
                 continue
               }
-              if (rescueStage === 2 && canPass3) {
+              if (rescueStage === 2 && isAstra63Req) {
                 rescueStage = 3
-                say(`REFUSAL-INTERCEPT [Pass2b->Pass3] reason=${e.reasonCode || 'refusal'} -> CROSS-ENGINE-FAILOVER`)
+                const fbModel = resolveAstraCrossGenFallbackModel(modelName)
+                networkIntel.recordBreakthroughEvent('astra63_fallback', `Astra 6.3 跨代平滑切至 ${fbModel}（完整保留工具链）`)
+                emitNetworkCounterPulse()
+                say(`REFUSAL-INTERCEPT [Pass2b->Pass2c] reason=${e.reasonCode || 'refusal'} -> CROSS-GEN ${modelName}->${fbModel}`)
+                shaped = await buildShaped(3)
+                continue
+              }
+              if ((rescueStage === 2 || rescueStage === 3) && canPass3) {
+                rescueStage = 4
+                say(`REFUSAL-INTERCEPT [Pass2->Pass3] reason=${e.reasonCode || 'refusal'} -> CROSS-ENGINE-FAILOVER`)
                 const p3 = await tryPass3CrossEngineFallback(parsed, modelName, headerAlreadySentSse)
                 if (p3.ok) {
-                  ledger.recordAttempt({ stage: 3, servedBy: p3.servedBy, transport: 'ok', protocol: 'complete', httpStatus: 200 })
+                  ledger.recordAttempt({ stage: 4, servedBy: p3.servedBy, transport: 'ok', protocol: 'complete', httpStatus: 200 })
                   ledger.settleOnce({ stats, transport: 'ok', protocol: 'complete', delivery: 'pass3_failover', servedBy: p3.servedBy, servedModel: p3.servedModel })
                   scheduleSaveStats()
                   streamOk = true

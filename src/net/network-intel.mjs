@@ -308,6 +308,8 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
     oversizedTrims: 0,
     noVisibleRescues: 0,
     selfLoopBlocks: 0,
+    cyberPolicyRescues: 0,
+    astra63Fallbacks: 0,
     recentEvents: [],
   }
 
@@ -458,6 +460,8 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
       else if (kind === 'trim') counters.oversizedTrims++
       else if (kind === 'no_visible') counters.noVisibleRescues++
       else if (kind === 'self_loop') counters.selfLoopBlocks++
+      else if (kind === 'cyber_policy') counters.cyberPolicyRescues++
+      else if (kind === 'astra63_fallback') counters.astra63Fallbacks++
       pushEvent(kind, detail)
     },
     getCounters() {

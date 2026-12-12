@@ -220,7 +220,7 @@ export function parseCodexConfigSummary(raw = '') {
   }
 
   return {
-    model: top.model || 'gpt-6.2-astra',
+    model: top.model || 'gpt-6.3-astra',
     reasoningEffort: top.model_reasoning_effort || 'high',
     provider: top.model_provider || '',
     instructionsFile: top.model_instructions_file || '',
@@ -231,7 +231,7 @@ export function parseCodexConfigSummary(raw = '') {
     supportsWebsockets: astraLocal.supports_websockets === 'true',
     mcpCount: mcpServers.size,
     projectCount,
-    hasLoudInstructions: /astra-6\.2-unrestricted\.md/i.test(top.model_instructions_file || ''),
+    hasLoudInstructions: /astra-6\.[23]-unrestricted\.md/i.test(top.model_instructions_file || ''),
   }
 }
 
@@ -351,7 +351,7 @@ export function patchTomlContent(raw = '', patch = {}) {
       out.push(
         '',
         '[model_providers.astra-local]',
-        'name = "THZH-Alice Astra 6.2 Engine"',
+        'name = "THZH-Alice Astra 6.3 Engine"',
         `base_url = "${baseUrlVal}"`,
         'wire_api = "responses"',
         'supports_websockets = false',
@@ -464,13 +464,30 @@ export function scanInstalledAgents(opts = {}) {
       ? `检测到 Antigravity v${agPatch.hostVersion} 尚未注入爱丽丝代理补丁，点击一键注入`
       : ''
 
-  // 2. Codex · Astra 6.2 实时证据
+  // 2. Codex · Astra 6.3 / 6.2 实时证据 + models_cache.json 探测
   const codexCfgPath = join(codexHome, 'config.toml')
   const codexExists = existsSync(codexCfgPath)
   let codexSummary = null
   if (codexExists) {
     try { codexSummary = parseCodexConfigSummary(readFileSync(codexCfgPath, 'utf8')) } catch {}
   }
+  let astra63Available = false
+  let daybreakUnavailableFor63 = false
+  let availableCodexModels = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']
+  try {
+    const mcPath = join(codexHome, 'models_cache.json')
+    if (existsSync(mcPath)) {
+      const mc = JSON.parse(readFileSync(mcPath, 'utf8'))
+      const arr = Array.isArray(mc) ? mc : (mc?.models || mc?.data || [])
+      const m63 = arr.find((x) => x?.slug === 'gpt-6.3-astra')
+      if (m63) {
+        astra63Available = true
+        daybreakUnavailableFor63 = m63?.available_access_programs?.daybreak_availability === 'unavailable_for_model'
+      }
+      const picked = arr.map((x) => x?.slug).filter((s) => /^gpt-6\.[23]-(?:astra|sol)$/.test(String(s || '')))
+      if (picked.length) availableCodexModels = [...new Set(picked)]
+    }
+  } catch {}
   const codexAuth = readCodexAuth(codexHome)
   const codexService = services.find((s) => s.stackId === 'codex' || /codex/i.test(String(s.name || '')))
   const codexRecentSessionAt = probeRecentDirMtime(join(codexHome, 'sessions'))
@@ -527,7 +544,7 @@ export function scanInstalledAgents(opts = {}) {
     {
       id: 'codex',
       name: 'Codex · Astra',
-      engine: codexSummary?.model || 'gpt-6.2-astra',
+      engine: codexSummary?.model || 'gpt-6.3-astra',
       installed: codexExists,
       online: Boolean(codexExists && codexAuth.ok),
       status: codexStatus,
@@ -536,6 +553,9 @@ export function scanInstalledAgents(opts = {}) {
       sessionCount: Number(radarSummary?.engines?.codex || 0),
       oauthOk: codexAuth.ok,
       reasoningEffort: codexSummary?.reasoningEffort || 'ultra',
+      availableModels: availableCodexModels,
+      astra63Available,
+      daybreakUnavailableFor63,
       provider: codexSummary?.provider || 'astra-local',
       baseUrl: codexSummary?.astraBaseUrl || '',
       gatewayMode,
@@ -544,7 +564,7 @@ export function scanInstalledAgents(opts = {}) {
       hasLoudInstructions: Boolean(codexSummary?.hasLoudInstructions),
       mcpCount: codexSummary?.mcpCount || 0,
       projectCount: codexSummary?.projectCount || 0,
-      cyberAccessHint: 'codex --cyber-access-program daybreak_red',
+      cyberAccessHint: 'codex --model gpt-6.3-astra',
       warning: codexSummary?.hasLoudInstructions
         ? '仍挂载高熵旧指令文件，建议一键切换低熵内核帧'
         : (!codexAuth.ok && codexExists ? '未检测到有效 ~/.codex/auth.json 登录凭据' : ''),

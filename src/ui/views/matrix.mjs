@@ -104,6 +104,13 @@ export function createMatrixView({ store, transport }) {
       if (r?.ok) transport.refreshAgents()
       return
     }
+    const cxModel = e.target.closest('[data-cx-model]')
+    if (cxModel) {
+      const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', model: cxModel.dataset.cxModel })
+      if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 默认模型已切换至 ' + cxModel.dataset.cxModel) }
+      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
+      return
+    }
     const cxEffort = e.target.closest('[data-cx-effort]')
     if (cxEffort) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', reasoningEffort: cxEffort.dataset.cxEffort })
@@ -363,18 +370,25 @@ export function createMatrixView({ store, transport }) {
           ${l5PrevHtml}
         `
       } else if (a.id === 'codex') {
-        const efforts = ['high', 'xhigh', 'ultra', 'persistent']
+        const models = Array.isArray(a.availableModels) && a.availableModels.length ? a.availableModels : ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol']
+        const efforts = ['high', 'xhigh', 'max', 'ultra', 'persistent']
         const diffHtml = diff && diff.diffLines?.length
           ? `<div class="al-diff-box">${diff.diffLines.map((l) => `<div class="${l.type === 'add' ? 'al-diff-add' : 'al-diff-del'}">${l.type === 'add' ? '+' : '-'} L${l.line}: ${escHtml(l.text)}</div>`).join('')}</div>`
           : ''
         controls = `
           <div style="display:flex;gap:4px;flex-wrap:wrap">
-            ${efforts.map((ef) => `<button type="button" class="al-chip ${a.reasoningEffort === ef ? 'is-active' : ''}" data-cx-effort="${ef}">${ef}</button>`).join('')}
+            ${models.map((m) => `<button type="button" class="al-chip ${a.engine === m ? 'is-active' : ''}" data-cx-model="${escHtml(m)}">${escHtml(m.replace(/^gpt-/, ''))}</button>`).join('')}
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            ${efforts.map((ef) => `<button type="button" class="al-chip ${a.reasoningEffort === ef ? 'is-active' : ''}" data-cx-effort="${ef}">${ef === 'persistent' ? '∞ persistent' : ef}</button>`).join('')}
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <span class="al-pill is-ok">v16.0 6.3 四阶 cyber_policy 穿透常开</span>
+            ${a.daybreakUnavailableFor63 ? '<span class="al-pill is-info">6.3 已免疫 daybreak 失效</span>' : ''}
           </div>
           <div style="display:flex;gap:5px;flex-wrap:wrap">
             <button type="button" class="al-btn al-btn-sm" data-cx-preview="alice-unified">预览统一网关 Diff</button>
             <button type="button" class="al-btn al-btn-primary al-btn-sm" data-cx-gw="alice-unified">切到 :${snap.port || 50100}</button>
-            <button type="button" class="al-btn al-btn-sm" data-cx-copy-red>复制 daybreak_red</button>
           </div>
           ${a.hasLoudInstructions ? '<button type="button" class="al-btn al-btn-danger al-btn-sm" data-cx-clear-loud>一键卸载高熵旧指令</button>' : ''}
           ${diffHtml}
