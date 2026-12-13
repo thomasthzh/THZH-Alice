@@ -67,6 +67,31 @@ export function setText(el, next) {
 }
 
 /**
+ * v16.2 人话错误翻译器（来自 Astra 6.3 UX 联合评审）：
+ * 把 ECONNREFUSED / ETIMEDOUT / 400 location / 502 等底层异常转译为“影响 + 原因 + 一键修复动作”
+ */
+export function humanizeError(raw = '') {
+  const s = String(raw || '').trim()
+  if (!s) return { title: '服务连接异常', cause: '本地内核暂未响应，请检查进程是否已启动。', action: 'retry', actionLabel: '重新连接' }
+  if (/ECONNREFUSED|Failed to fetch|NetworkError/i.test(s)) {
+    return { title: '本地爱丽丝核心未启动或端口不可达', cause: '无法连接到本机代理端口，可能核心进程尚未启动或被防火墙拦截。', action: 'retry', actionLabel: '立即重连' }
+  }
+  if (/ETIMEDOUT|timeout|AbortError/i.test(s)) {
+    return { title: '上游响应超时', cause: '当前代理节点或网络出口延迟过高，建议切换至 US/TW/JP/SG 低延迟节点。', action: 'network', actionLabel: '去网络诊断' }
+  }
+  if (/location|region|400|ineligible/i.test(s)) {
+    return { title: '出口地区受限 (HTTP 400)', cause: '当前代理出口位于不支持地区（如 CN/HK），建议在网络页一键切换 Clash 节点。', action: 'network', actionLabel: '一键切节点' }
+  }
+  if (/401|403|unauthorized|token/i.test(s)) {
+    return { title: '登录凭据过期或未授权', cause: '本地 OAuth 会话或 IPC 令牌已失效，请刷新凭据或重新登录对应 Agent。', action: 'settings', actionLabel: '检查引擎凭据' }
+  }
+  if (/502|503|504|UNAVAILABLE/i.test(s)) {
+    return { title: '上游网关暂时不可用 (5xx)', cause: '代理节点断连或上游服务波动，爱丽丝已自动尝试直连回退，可点网络测速确认。', action: 'network', actionLabel: '全链路测速' }
+  }
+  return { title: '运行状态异常', cause: s.slice(0, 120), action: 'retry', actionLabel: '重试' }
+}
+
+/**
  * 零依赖 Keyed DOM 列表差分器：
  * - 复用已有 key 对应的 DOM 节点（零重建、零焦点丢失、零滚动漂移）
  * - 仅移除已消失的节点、插入新节点，并按目标顺序最小化移动

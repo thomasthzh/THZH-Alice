@@ -134,12 +134,14 @@ export function createOpsView({ store, transport }) {
           <div class="al-ops-sub"></div>
         </div>
       </div>
-      <div class="al-ops-act">
-        <button type="button" class="al-btn al-btn-sm al-o-open">打开</button>
+      <div class="al-ops-act" style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+        <button type="button" class="al-btn al-btn-sm al-o-open" title="在浏览器打开">打开 ↗</button>
+        <button type="button" class="al-btn al-btn-ghost al-btn-sm al-o-copy" title="复制本地地址">复制</button>
+        <button type="button" class="al-btn al-btn-ghost al-btn-sm al-o-kill" title="安全停止进程">停止</button>
       </div>
     `
     row.addEventListener('click', (e) => {
-      if (e.target.closest('.al-o-open')) return
+      if (e.target.closest('.al-o-open, .al-o-copy, .al-o-kill')) return
       const pid = Number(row.dataset.alKey || 0)
       if (pid) store.setUi({ selectedPid: pid, confirmKillPid: 0 }, 'ops')
     })
@@ -158,6 +160,28 @@ export function createOpsView({ store, transport }) {
         store.showToast('已在浏览器打开 ' + url)
       }
     })
+    row.querySelector('.al-o-copy').addEventListener('click', async (e) => {
+      e.stopPropagation()
+      const url = row.dataset.primaryUrl
+      if (url) {
+        const ok = await copyTextSafe(url)
+        store.showToast(ok ? ('已复制地址 ' + url) : '复制失败')
+      }
+    })
+    row.querySelector('.al-o-kill').addEventListener('click', async (e) => {
+      e.stopPropagation()
+      const pid = Number(row.dataset.alKey || 0)
+      if (!pid || row.dataset.protected === '1') return
+      if (store.state.ui.confirmKillPid !== pid) {
+        store.setUi({ selectedPid: pid, confirmKillPid: pid }, 'ops')
+        store.showToast(`再次点击「确认停止」终止 PID ${pid}`)
+        return
+      }
+      const r = await transport.postAction('/__alice/kill', { pid })
+      store.setUi({ confirmKillPid: 0 }, 'ops')
+      store.showToast(r?.ok ? `已优雅停止进程 PID ${pid}` : `停止失败：${r?.error || '受保护或无权限'}`)
+      transport.refreshOps(true)
+    })
     return row
   }
 
@@ -165,6 +189,18 @@ export function createOpsView({ store, transport }) {
     const isSel = store.state.ui.selectedPid === g.pid
     row.classList.toggle('is-selected', isSel)
     row.dataset.primaryUrl = g.primaryUrl || ''
+    row.dataset.protected = (g.self || g.protected) ? '1' : '0'
+    const killBtn = row.querySelector('.al-o-kill')
+    if (killBtn) {
+      if (g.self || g.protected) {
+        killBtn.style.display = 'none'
+      } else {
+        killBtn.style.display = ''
+        const confirming = store.state.ui.confirmKillPid === g.pid
+        setText(killBtn, confirming ? '确认停止' : '停止')
+        killBtn.className = 'al-btn al-btn-sm al-o-kill ' + (confirming ? 'al-btn-danger' : 'al-btn-ghost')
+      }
+    }
     const icoEl = row.querySelector('.al-o-ico')
     const ik = mapOpsStackToIcon(g)
     if (icoEl && icoEl.dataset.ik !== ik) {

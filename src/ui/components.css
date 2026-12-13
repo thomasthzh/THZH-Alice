@@ -14,6 +14,28 @@
 .al-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .al-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* v16.2 首屏一键工作台红绿灯总检条 */
+.al-ready-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 8px 12px; margin-bottom: 12px; border-radius: var(--r-md);
+  background: var(--bg-surface); border: 1px solid var(--border);
+}
+.al-ready-lamps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.al-ready-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.al-lamp {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: var(--r-pill);
+  background: var(--bg-elevated, var(--bg-canvas)); border: 1px solid var(--border);
+  color: var(--ink-2); font-size: var(--fs-xs); cursor: pointer; transition: border-color 140ms ease;
+}
+.al-lamp:hover { border-color: var(--accent); color: var(--ink-1); }
+.al-lamp b { font-family: var(--font-mono); font-weight: 600; color: var(--ink-1); }
+.al-lamp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex-shrink: 0; }
+.al-lamp.is-ok .al-lamp-dot { background: var(--ok); }
+.al-lamp.is-warn { border-color: var(--warn); background: var(--warn-soft); }
+.al-lamp.is-warn .al-lamp-dot { background: var(--warn); }
+.al-lamp.is-err { border-color: var(--danger); }
+.al-lamp.is-err .al-lamp-dot { background: var(--danger); }
+
 /* 焦点可见环（WCAG 2.1 AA 键盘无障碍） */
 [data-alice-root] :focus-visible {
   outline: 2px solid var(--border-focus);

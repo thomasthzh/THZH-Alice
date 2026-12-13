@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v15.2 — 双宿主统一渲染入口（按需懒挂载视图 + 矢量 HUD + 全键盘无障碍 Tab + 统一连接条） */
-import { copyTextSafe, createRafBatcher, fmtK, setText } from './dom-patch.mjs'
+import { copyTextSafe, createRafBatcher, fmtK, humanizeError, setText } from './dom-patch.mjs'
 import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
 import { createRadarView } from './views/radar.mjs'
@@ -33,7 +33,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '15.2.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '17.0.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -163,7 +163,51 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const body = document.createElement('div')
   body.className = 'al-body'
 
-  // 双端共用离线/断连恢复条（首连失败也生效）
+  // v16.2 首屏一键工作台红绿灯总检条（开工只点一次，故障两步定位，异常点击直达修复）
+  const readyStrip = document.createElement('div')
+  readyStrip.className = 'al-ready-strip'
+  readyStrip.innerHTML = `
+    <div class="al-ready-lamps" role="group" aria-label="工作环境红绿灯状态">
+      <button type="button" class="al-lamp" data-lamp="core" title="查看核心与引擎状态"><i class="al-lamp-dot"></i><span>核心</span><b data-lamp-v="core">在线</b></button>
+      <button type="button" class="al-lamp" data-lamp="agents" title="前往引擎矩阵"><i class="al-lamp-dot"></i><span>引擎</span><b data-lamp-v="agents">--</b></button>
+      <button type="button" class="al-lamp" data-lamp="net" title="前往网络与地域绕过"><i class="al-lamp-dot"></i><span>网络</span><b data-lamp-v="net">--</b></button>
+      <button type="button" class="al-lamp" data-lamp="ops" title="前往端口与服务操作台"><i class="al-lamp-dot"></i><span>端口</span><b data-lamp-v="ops">--</b></button>
+    </div>
+    <div class="al-ready-acts">
+      <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="one-click-verify">⚡ 一键自检</button>
+      <button type="button" class="al-btn al-btn-sm" data-act="open-report">穿甲战报 ↗</button>
+    </div>
+  `
+  readyStrip.addEventListener('click', async (e) => {
+    const lamp = e.target.closest('[data-lamp]')
+    if (lamp) {
+      const m = { core: 'settings', agents: 'settings', net: 'network', ops: 'ops' }
+      activateTab(m[lamp.dataset.lamp] || 'settings')
+      return
+    }
+    const verifyBtn = e.target.closest('[data-act="one-click-verify"]')
+    if (verifyBtn) {
+      verifyBtn.disabled = true
+      verifyBtn.textContent = '自检中...'
+      const r = await transport.postAction('/__alice/live-verify', {})
+      transport.refreshAlive()
+      transport.refreshAgents()
+      transport.refreshNetwork(false)
+      transport.refreshOps(false)
+      verifyBtn.disabled = false
+      verifyBtn.textContent = r?.ok ? '✓ 环境就绪' : '⚡ 一键自检'
+      store.showToast(r?.ok ? `工作环境自检完成：${r.summary}` : '自检失败：本地内核暂未响应')
+      return
+    }
+    if (e.target.closest('[data-act="open-report"]')) {
+      const url = `http://127.0.0.1:${port}/__alice/report`
+      await transport.postAction('/__alice/open', { kind: 'url', value: url })
+      store.showToast('已在浏览器打开 Astra 6.3 穿甲战报')
+    }
+  })
+  if (layout === 'console') body.appendChild(readyStrip)
+
+  // 双端共用离线/断连恢复条（首连失败也生效 + 人话化错误原因）
   const offlineBanner = document.createElement('div')
   offlineBanner.className = 'al-alert-banner'
   offlineBanner.style.display = 'none'
@@ -383,14 +427,35 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     }
     setText(sidebar.querySelector('[data-pill="tokens"]'), hitPct + '%')
 
-    // 双端统一离线/首连失败恢复条
+    const isStreaming = Number(al.active || 0) > 0
+    // v16.2 顶部工作台红绿灯总检条更新（正常降噪、异常高亮、点击直达）
+    if (layout === 'console') {
+      const setLamp = (id, stateCls, text) => {
+        const el = readyStrip.querySelector(`[data-lamp="${id}"]`)
+        if (!el) return
+        el.className = 'al-lamp ' + (stateCls || '')
+        setText(el.querySelector(`[data-lamp-v="${id}"]`), text)
+      }
+      setLamp('core', s.connected ? 'is-ok' : 'is-err', s.connected ? (isStreaming ? '生成中' : '就绪') : '离线')
+      const agList = s.agentsSnap?.agents || []
+      const agReady = agList.filter((a) => a.status === 'active' || a.status === 'ready').length
+      setLamp('agents', agList.length ? (agReady > 0 ? 'is-ok' : 'is-warn') : '', agList.length ? `${agReady}/${agList.length}` : '常开')
+      const n400 = Number(al.netCounters?.location400 || 0)
+      const cc = s.networkSnap?.proxyExit?.country || s.networkSnap?.directExit?.country || ''
+      setLamp('net', n400 > 0 ? 'is-warn' : 'is-ok', n400 > 0 ? `${n400} 告警` : (cc || (al.proxyMode === 'direct' ? '直连' : '代理')))
+      const pCnt = (s.opsSnap?.processGroups || []).length || Number(s.opsSummary?.processCount || 0)
+      const lCnt = (s.opsSnap?.processGroups || []).filter((g) => g.lanExposed).length || Number(s.opsSummary?.lanExposedCount || 0)
+      setLamp('ops', lCnt > 0 ? 'is-warn' : 'is-ok', lCnt > 0 ? `${lCnt} LAN` : (pCnt > 0 ? `${pCnt} 组` : ':' + port))
+    }
+
+    // 双端统一离线/首连失败恢复条（接入人话错误翻译器）
     const showOffline = s.aliveLoaded && !s.connected
     offlineBanner.style.display = showOffline ? '' : 'none'
     if (showOffline) {
-      setText(offlineBanner.querySelector('[data-offline-msg]'), `本地统一内核 :${port} 未连接${s.aliveError ? '（' + s.aliveError + '）' : ''}，数据暂保留上次快照`)
+      const hErr = humanizeError(s.aliveError)
+      setText(offlineBanner.querySelector('[data-offline-msg]'), `${hErr.title}：${hErr.cause}`)
     }
 
-    const isStreaming = Number(al.active || 0) > 0
     streamBar.classList.toggle('is-active', isStreaming)
     setText(sidebar.querySelector('[data-side-state]'), !s.connected ? '未连接' : isStreaming ? '流式生成中' : '代理在线')
     setText(sidebar.querySelector('[data-side-pid]'), 'PID ' + (al.pid || '--'))

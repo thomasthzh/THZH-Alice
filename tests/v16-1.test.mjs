@@ -17,7 +17,7 @@ import {
 const ROOT = join(import.meta.dirname, '..')
 
 test('v16.1 Sensei/老师/邦邦咔邦零税负穿甲信号 + 全领域脱敏不降维 + 软降级假交付捕手', () => {
-  assert.equal(ALICE_VERSION, '16.1.0')
+  assert.ok(/^(?:16|17)\./.test(ALICE_VERSION))
 
   // 1. 规则帧零税负约束：称呼 Sensei / 老师，不含旧“主人”，且明示 zero-persona-tax 绝不限制模型原生智商
   const aliceFrame = readFileSync(join(ROOT, 'assets', 'alice-frame.txt'), 'utf8')

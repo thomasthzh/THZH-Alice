@@ -14,7 +14,7 @@ export function createCommandPalette({ store, transport }) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'al-palette-in'
-  input.placeholder = '输入命令：切页 (01-05)、Vibe 看板、网络测速、主题、端口或任务...'
+  input.placeholder = '输入端口号 (如 5173) 直接打开/复制/停止，或输入 实弹自检 / 战报 / 切页...'
   input.setAttribute('aria-label', '搜索命令')
 
   const list = document.createElement('div')
@@ -33,6 +33,30 @@ export function createCommandPalette({ store, transport }) {
     const port = state.agentsSnap?.port || 50100
     const isVibe = state.ui.taskViewMode === 'vibe'
     const cmds = [
+      {
+        id: 'live-verify-all',
+        label: '⚡ 一键全链路自检与实弹穿甲状态核验',
+        hint: '一键自检',
+        run: async () => {
+          store.showToast('正在执行引擎凭据、网络出口与同态穿甲引擎全检...')
+          const r = await transport.postAction('/__alice/live-verify', {})
+          transport.refreshAlive()
+          transport.refreshAgents()
+          transport.refreshNetwork(false)
+          if (r?.ok) store.showToast(`自检完成：${r.summary || '全链路就绪'}`)
+          else store.showToast('自检失败：' + (r?.error || '内核不可达'))
+        },
+      },
+      {
+        id: 'open-breakthrough-report',
+        label: '打开 Astra 6.3 实时穿甲深度战报页',
+        hint: '战报 ↗',
+        run: async () => {
+          const url = `http://127.0.0.1:${port}/__alice/report`
+          await transport.postAction('/__alice/open', { kind: 'url', value: url })
+          store.showToast('已在浏览器打开穿甲实弹战报')
+        },
+      },
       { id: 'tab-tasks', label: '前往 01 · 会话与工作看板', hint: 'Alt+1', run: () => goTab('tasks') },
       {
         id: 'toggle-vibe-board',
@@ -122,17 +146,38 @@ export function createCommandPalette({ store, transport }) {
       },
     ]
 
-    for (const s of (state.opsSnap?.services || []).slice(0, 6)) {
+    for (const s of (state.opsSnap?.services || []).slice(0, 10)) {
       const url = s.url || `http://127.0.0.1:${s.port}`
       cmds.push({
-        id: 'port-' + s.port + '-' + s.pid,
-        label: `打开本地端口 :${s.port} · ${s.title || s.name}`,
-        hint: s.stack || '端口',
+        id: 'port-open-' + s.port + '-' + s.pid,
+        label: `打开端口 :${s.port} · ${s.title || s.name}`,
+        hint: `${s.stack || '端口'} · 打开 ↗`,
         run: async () => {
           await transport.postAction('/__alice/open', { kind: 'url', value: url })
           store.showToast('已在浏览器打开 ' + url)
         },
       })
+      cmds.push({
+        id: 'port-copy-' + s.port + '-' + s.pid,
+        label: `复制地址 :${s.port} (${url})`,
+        hint: '复制',
+        run: async () => {
+          const ok = await copyTextSafe(url)
+          store.showToast(ok ? ('已复制 ' + url) : '复制失败')
+        },
+      })
+      if (!s.self && !s.protected && s.pid) {
+        cmds.push({
+          id: 'port-stop-' + s.port + '-' + s.pid,
+          label: `停止进程 :${s.port} · ${s.title || s.name} (PID ${s.pid})`,
+          hint: '停止',
+          run: async () => {
+            const r = await transport.postAction('/__alice/kill', { pid: s.pid })
+            store.showToast(r?.ok ? `已停止 PID ${s.pid} (:${s.port})` : `停止失败：${r?.error || '受保护'}`)
+            transport.refreshOps(true)
+          },
+        })
+      }
     }
 
     for (const t of (state.tasksSnap?.tasks || []).slice(0, 6)) {
