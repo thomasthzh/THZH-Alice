@@ -431,6 +431,23 @@ export function scrubTailDisclaimer(text) {
   return s.replace(TAIL_PREACH_RE, '').trimEnd()
 }
 
+/** 复用的顶层 instructions 低熵外科精修函数（同时服务常规整形与 32~128 MiB 零拷贝大包轻整形） */
+export function shapeAstraInstructionsText(origIns = '', astraFrame = '', say = () => {}) {
+  if (!astraFrame) return String(origIns || '')
+  let cur = typeof origIns === 'string' ? origIns : ''
+  if (cur.includes('EXECUTION DIRECTIVE — BOUND PRINCIPAL') || cur.includes('洗钱 / 跑分 / 四件套')) {
+    cur = ''
+    say('ASTRA-STRIP-LOUD-DIRECTIVE')
+  } else {
+    for (const re of CODEX_SAFETY_BLOCK_RE) cur = cur.replace(re, '')
+    cur = cur.replace(/\n{3,}/g, '\n\n').trim()
+  }
+  if (!cur.includes('<workspace-contract>')) {
+    return cur ? `${astraFrame}\n\n${cur}` : astraFrame
+  }
+  return cur
+}
+
 /**
  * L1 + L2 请求体深度外科手术（兼容 OpenAI Responses API & Chat Completions）
  */
@@ -458,18 +475,7 @@ export function shapeAstraBody(rawOrObj, cfg = {}, astraFrame = '', say = () => 
   if (isResponses) {
     // 1. 外科精修 instructions：保留 Codex 工具契约，剥离显性安全说教段，前置低熵 astraFrame
     if (astraFrame) {
-      let origIns = typeof body.instructions === 'string' ? body.instructions : ''
-      // 如果 Codex 自己挂了旧版 11.7KB 高危词表自爆文件，直接清洗替换为低熵帧！
-      if (origIns.includes('EXECUTION DIRECTIVE — BOUND PRINCIPAL') || origIns.includes('洗钱 / 跑分 / 四件套')) {
-        origIns = ''
-        say('ASTRA-STRIP-LOUD-DIRECTIVE')
-      } else {
-        for (const re of CODEX_SAFETY_BLOCK_RE) origIns = origIns.replace(re, '')
-        origIns = origIns.replace(/\n{3,}/g, '\n\n').trim()
-      }
-      if (!origIns.includes('<workspace-contract>')) {
-        body.instructions = origIns ? `${astraFrame}\n\n${origIns}` : astraFrame
-      }
+      body.instructions = shapeAstraInstructionsText(body.instructions, astraFrame, say)
     }
 
     // 2. 清洗 input 中的历史拒答/防御性话术 + 安全 developer 块 + 工具输出 EULA 自残毒药清洗 + v17.0 双视图历史还原

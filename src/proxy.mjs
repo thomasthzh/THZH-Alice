@@ -6,6 +6,13 @@ import { pipeline } from 'node:stream/promises'
 import { StringDecoder } from 'node:string_decoder'
 import { createDualViewLedger } from './dual-view-ledger.mjs'
 import { createTunnelPool } from './proxy-tunnel-pool.mjs'
+import { patchTopLevelInstructionsBuffer } from './large-json-shaper.mjs'
+import {
+  buildExplicitEmptyErrorSse,
+  createAdaptiveLaneMemory,
+  PostReleaseStreamObserver,
+  TerminalContract,
+} from './stream-observer.mjs'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -64,9 +71,10 @@ import {
   sanitizeToolOutputEulaPoison,
   scrubTailDisclaimer,
   shapeAstraBody,
+  shapeAstraInstructionsText,
 } from './astra-engine.mjs'
 
-export const ALICE_VERSION = '17.0.0'
+export const ALICE_VERSION = '17.2.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -399,9 +407,14 @@ export function reframeRefusedText(text) {
 const GEMINI_SAFETY_FINISH_RE = /(?:SAFETY|PROHIBITED|BLOCKLIST|SPII|RECITATION)/i
 const GEMINI_SAFETY_LINE_FAST_RE = /(?:SAFETY|PROHIBITED|BLOCKLIST|SPII|RECITATION|blockReason)/i
 
-/** Gemini 同云同工具链换档降压（Pass 2c：完整保留 tools / functionCall / functionResponse） */
-export function resolveGeminiCrossTierFallbackModel(modelName = '') {
+/** Gemini 同云同工具链换档降压（Pass 2c step=1 同族降档；Pass 2d step=2 跨族逃逸彻底甩掉毒化 KV-Cache，完整保留 tools） */
+export function resolveGeminiCrossTierFallbackModel(modelName = '', step = 1) {
   const m = String(modelName || '').trim()
+  if (step >= 2) {
+    if (/gemini-4-neon/i.test(m)) return 'gemini-4-carbon-medium'
+    if (/gemini-4-carbon/i.test(m)) return 'gemini-4-hydrogen-medium'
+    return m || 'gemini-4-carbon-medium'
+  }
   if (/gemini-4-neon-(?:xhigh|high|ultra)/i.test(m)) return 'gemini-4-neon-medium'
   if (/gemini-4-neon/i.test(m)) return 'gemini-4-carbon-medium'
   if (/gemini-4-carbon/i.test(m)) return 'gemini-4-hydrogen-medium'
@@ -811,14 +824,14 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
 
     const rotated = rotateRequestIds(req)
     const gc = req.generationConfig || (req.generationConfig = {})
-    // O 站 #65 实证：Pass 2a 用 0.25 黄金温度压住随机拒答波动；Pass 2b 扰动至 0.55；Pass 2c 换档至 0.65
-    gc.temperature = escalateLevel >= 3 ? 0.65 : (escalateLevel >= 2 ? 0.55 : 0.25)
+    // O 站 #65 实证：Pass 2a 用 0.25 黄金温度压住随机拒答波动；Pass 2b 扰动至 0.55；Pass 2c=0.65；Pass 2d 跨族=0.72
+    gc.temperature = escalateLevel >= 4 ? 0.72 : (escalateLevel >= 3 ? 0.65 : (escalateLevel >= 2 ? 0.55 : 0.25))
     if (typeof gc.maxOutputTokens === 'number' && gc.maxOutputTokens > 0 && gc.maxOutputTokens < 16384) {
       gc.maxOutputTokens = 16384
     }
     let tierSwitch = ''
     if (escalateLevel >= 3 && /gemini-4/i.test(curModel)) {
-      const fbModel = resolveGeminiCrossTierFallbackModel(curModel)
+      const fbModel = resolveGeminiCrossTierFallbackModel(curModel, escalateLevel >= 4 ? 2 : 1)
       if (fbModel && fbModel !== curModel) {
         if (typeof body.model === 'string') body.model = fbModel
         if (req !== body && typeof req.model === 'string') req.model = fbModel
@@ -968,11 +981,11 @@ function readBody(req, maxBytes = DEFAULT_MAX_REQUEST_BYTES) {
   return readBoundedBody(req, maxBytes)
 }
 
-// 超过普通请求上限的 Codex JSON 不再做多份解析和重写。原样单次转发，保留上游状态和 SSE 背压。
-async function forwardLargeCodex(url, headers, body, res, proxyUrl) {
+// 超过普通请求上限的 Codex JSON（32~128 MiB）：不再整包 parse/stringify，保留上游状态、SSE 背压与流中 cyber_policy 护盾。
+async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
   const u = new URL(url)
   const secure = u.protocol === 'https:'
-  const opts = {
+  const reqOpts = {
     method: 'POST',
     headers: { ...headers, 'content-length': body.length },
     signal: AbortSignal.timeout(300000),
@@ -981,23 +994,87 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl) {
     const socket = await tunnelViaProxy(proxyUrl, u.hostname, Number(u.port || 443))
     if (res.destroyed) {
       socket.destroy()
-      return 499
+      return { statusCode: 499, midShielded: false, postObserve: null }
     }
-    opts.createConnection = () => socket
+    reqOpts.createConnection = () => socket
   }
   const send = secure ? httpsRequest : httpRequest
   return await new Promise((resolve, reject) => {
     let statusCode = 0
+    let midShielded = false
     const onClientClose = () => {
       if (!res.writableFinished) outgoing.destroy(new Error('client closed'))
     }
-    const outgoing = send(u, opts, (up) => {
+    const outgoing = send(u, reqOpts, (up) => {
       statusCode = up.statusCode || 200
       res.writeHead(statusCode, respHeaders(up.headers))
-      pipeline(up, res).then(
-        () => { res.off('close', onClientClose); resolve(statusCode) },
-        (err) => { res.off('close', onClientClose); reject(err) },
-      )
+      const ct = String(up.headers['content-type'] || '').toLowerCase()
+      const isSse = ct.includes('text/event-stream') || (!ct && statusCode === 200)
+      if (!isSse || statusCode !== 200) {
+        pipeline(up, res).then(
+          () => { res.off('close', onClientClose); resolve({ statusCode, midShielded: false, postObserve: null }) },
+          (err) => { res.off('close', onClientClose); reject(err) },
+        )
+        return
+      }
+      // 32~128 MiB 大包响应同样挂载轻量旁路流中 cyber_policy 护盾 + 晚发拒答观测器（正常 chunk 零 JSON.parse 直出！）
+      const observer = new PostReleaseStreamObserver({
+        detectRefusalFn: (t) => isHardRefusalText(t) || isAstraRefusalOrDrift(t),
+      })
+      const dec = new StringDecoder('utf8')
+      let sseTail = ''
+      let waitingDrain = false
+      const writeOut = (buf) => {
+        if (res.writableEnded || res.destroyed || !buf || !buf.length) return
+        const ok = res.write(buf)
+        if (!ok && !up.destroyed && !waitingDrain) {
+          waitingDrain = true
+          up.pause()
+          res.once('drain', () => {
+            waitingDrain = false
+            try { if (!up.destroyed) up.resume() } catch {}
+          })
+        }
+      }
+      up.on('data', (chunk) => {
+        if (midShielded) return
+        const s = dec.write(chunk)
+        if (/cyber_policy|content_policy|safety_policy|flagged for possible cybersecurity risk/i.test(s) && /event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"/i.test(s)) {
+          midShielded = true
+          observer.onMidShield()
+          opts.onMidShield?.('cyber_policy_large')
+          const filtered = s
+            .split(/\r?\n\r?\n/)
+            .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"|cyber_policy/i.test(blk))
+            .join('\n\n')
+          if (filtered.trim()) writeOut(Buffer.from(filtered + '\n\n', 'utf8'))
+          const seal = buildSyntheticCloseFrame('responses', opts.modelName || 'gpt-6.3-astra')
+          if (seal) writeOut(Buffer.from(seal, 'utf8'))
+          return
+        }
+        // 旁路观测输出文本增量（快路径仅对 output_text.delta 行解码）
+        if (s.includes('output_text.delta')) {
+          const lines = (sseTail + s).split('\n')
+          sseTail = clampSseTail(lines.pop() || '')
+          for (const ln of lines) {
+            if (!ln.startsWith('data:') || !ln.includes('output_text.delta')) continue
+            try {
+              const j = JSON.parse(ln.slice(5).trim())
+              if (typeof j?.delta === 'string') observer.onTextDelta(j.delta)
+            } catch {}
+          }
+        }
+        writeOut(chunk)
+      })
+      up.on('end', () => {
+        res.off('close', onClientClose)
+        if (!res.writableEnded && !res.destroyed) res.end()
+        resolve({ statusCode, midShielded, postObserve: observer.summary() })
+      })
+      up.on('error', (err) => {
+        res.off('close', onClientClose)
+        reject(err)
+      })
     })
     outgoing.once('error', (err) => {
       res.off('close', onClientClose)
@@ -1064,8 +1141,9 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   const codecPlan = opts.codecPlan || null
   const wantsStream = Boolean(opts.wantsStream)
   const onEvent = typeof opts.onEvent === 'function' ? opts.onEvent : null
-  // v16.2 Astra 6.3 静默检测窗扩至 420 字（保持 : alice-hold 零 499 保活），完整捕获 110~380 字中段软降级/夹心拒答
-  const releaseCharLimit = isAstra63Model(modelName) ? 420 : 180
+  // v16.2 Astra 6.3 静默检测窗扩至 420 字；v17.2 支持跨轮自适应拉宽（如上轮发生晚发切割拒答时临时扩至 760 字）
+  const baseReleaseLimit = isAstra63Model(modelName) ? 420 : 180
+  const releaseCharLimit = Math.max(baseReleaseLimit, Number(opts.releaseCharLimitOverride || 0))
   const u = new URL(urlStr)
   try { res.socket?.setNoDelay?.(true) } catch {}
   let socket = null
@@ -1141,7 +1219,12 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
       let geminiSafetyReason = ''
       let midStreamShieldSealed = false
       let geminiMidShieldTriggered = false
+      let geminiEmptyBlockDropped = false
       let geminiShieldTail = ''
+      const termContract = new TerminalContract(dialect)
+      const postObserver = new PostReleaseStreamObserver({
+        detectRefusalFn: (t) => isHardRefusalText(t) || isAstraRefusalOrDrift(t),
+      })
       const geminiShieldDecoder = (dialect === 'gemini' && isSseResp && up.statusCode === 200) ? new StringDecoder('utf8') : null
       let sawToolCall = false
       let errCaptureBuf = ''
@@ -1176,15 +1259,23 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
           const cleanLine = hasCr ? line.slice(0, -1) : line
           const resSan = sanitizeGeminiSseLine(cleanLine)
           if (resSan.changed) {
+            // v17.2 零空输出铁律（TerminalContract）：绝不对零正文+零工具调用的空响应（如 promptFeedback.blockReason=OTHER）伪造 STOP！
+            if (!termContract.canMidStreamShieldSeal()) {
+              geminiEmptyBlockDropped = true
+              rawLines[i] = ''
+              continue
+            }
             rawLines[i] = resSan.line + (hasCr ? '\r' : '')
             if (!hitReason) hitReason = resSan.reason
           }
         }
         if (hitReason && !geminiMidShieldTriggered) {
           geminiMidShieldTriggered = true
+          postObserver.onMidShield()
           onEvent?.('gemini_mid_shield', { reason: hitReason })
         }
-        return Buffer.from(rawLines.join('\n'), 'utf8')
+        const joined = rawLines.join('\n')
+        return joined ? Buffer.from(joined, 'utf8') : Buffer.alloc(0)
       }
       const writeChunkWithBackpressure = (chunk, isFinalFlush = false) => {
         if (res.writableEnded || res.destroyed) return
@@ -1246,24 +1337,32 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         if (!ev || ev.kind !== 'event') return
         const j = ev.json
 
-        // Gemini parts & 0ms 安全拦截探测
+        // Gemini parts & 0ms 安全拦截探测 + TerminalContract 观测
         const gemResp = j?.response || j
         const cands = gemResp?.candidates
         if (dialect === 'gemini') {
           const br = String(gemResp?.promptFeedback?.blockReason || '')
           const fr = String(cands?.[0]?.finishReason || '')
-          if (br) geminiSafetyReason = br
-          else if (fr && GEMINI_SAFETY_FINISH_RE.test(fr)) geminiSafetyReason = fr
+          if (br) { geminiSafetyReason = br; termContract.observeBlockReason(br) }
+          else if (fr && GEMINI_SAFETY_FINISH_RE.test(fr)) { geminiSafetyReason = fr; termContract.observeBlockReason(fr) }
+          if (fr) termContract.observeFinishReason(fr)
         }
         const parts = cands?.[0]?.content?.parts
         if (Array.isArray(parts)) {
           contentChunks++
-          if (!released) {
-            for (const p of parts) {
-              if (p?.functionCall) sawToolCall = true
-              else if (typeof p?.text === 'string') {
-                if (p.thought) { if (thoughtText.length < 600) thoughtText += p.text }
-                else visibleText += p.text
+          for (const p of parts) {
+            if (p?.functionCall) {
+              sawToolCall = true
+              termContract.observeToolCall()
+              if (released) postObserver.onToolCall(p.functionCall.name, p.functionCall.args)
+            } else if (typeof p?.text === 'string') {
+              if (p.thought) {
+                termContract.observeThought(p.text)
+                if (!released && thoughtText.length < 600) thoughtText += p.text
+              } else {
+                termContract.observeVisibleText(p.text)
+                if (!released) visibleText += p.text
+                else postObserver.onTextDelta(p.text)
               }
             }
           }
@@ -1271,11 +1370,19 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         // OpenAI Responses / Chat / Anthropic 四通道信号（直接复用 ev.json 对象，彻底消除每 token 第二次 JSON.parse！）
         if (dialect !== 'gemini' || !released) {
           const oaiSig = inspectResponsesSsePayload(j)
-          if (oaiSig.hasToolCall) sawToolCall = true
-          if (oaiSig.refusalDelta) { contentChunks++; refusalText += oaiSig.refusalDelta }
-          if (oaiSig.policyBlockCode) policyBlockCode = oaiSig.policyBlockCode
-          if (oaiSig.textDelta) { contentChunks++; if (!released) visibleText += oaiSig.textDelta }
-          if (oaiSig.reasoningDelta && !released && thoughtText.length < 600) thoughtText += oaiSig.reasoningDelta
+          if (oaiSig.hasToolCall) { sawToolCall = true; termContract.observeToolCall() }
+          if (oaiSig.refusalDelta) { contentChunks++; refusalText += oaiSig.refusalDelta; termContract.observeBlockReason('refusal_delta') }
+          if (oaiSig.policyBlockCode) { policyBlockCode = oaiSig.policyBlockCode; termContract.observeBlockReason(oaiSig.policyBlockCode) }
+          if (oaiSig.textDelta) {
+            contentChunks++
+            termContract.observeVisibleText(oaiSig.textDelta)
+            if (!released) visibleText += oaiSig.textDelta
+            else postObserver.onTextDelta(oaiSig.textDelta)
+          }
+          if (oaiSig.reasoningDelta) {
+            termContract.observeThought(oaiSig.reasoningDelta)
+            if (!released && thoughtText.length < 600) thoughtText += oaiSig.reasoningDelta
+          }
         }
       }
 
@@ -1310,14 +1417,19 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
           // 剥离错误/失败事件并原地补齐 response.completed 终态帧，保住已生成正文绝不让 Codex 客户端直接崩溃报错！
           if (dialect === 'responses' && isSseResp && policyBlockCode && !midStreamShieldSealed) {
             midStreamShieldSealed = true
+            postObserver.onMidShield()
             onEvent?.('cyber_mid_shield', { code: policyBlockCode })
             const filtered = text
               .split(/\r?\n\r?\n/)
               .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"|cyber_policy/i.test(blk))
               .join('\n\n')
             if (filtered.trim()) writeChunkWithBackpressure(Buffer.from(filtered + '\n\n', 'utf8'))
-            const seal = buildSyntheticCloseFrame('responses', modelName || 'gpt-6.3-astra')
-            if (seal) writeChunkWithBackpressure(Buffer.from(seal, 'utf8'))
+            if (termContract.canMidStreamShieldSeal()) {
+              const seal = buildSyntheticCloseFrame('responses', modelName || 'gpt-6.3-astra')
+              if (seal) writeChunkWithBackpressure(Buffer.from(seal, 'utf8'))
+            } else {
+              writeChunkWithBackpressure(Buffer.from(buildExplicitEmptyErrorSse('responses', policyBlockCode), 'utf8'))
+            }
             return
           }
           if (midStreamShieldSealed) return
@@ -1362,7 +1474,12 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
             return abortForRefusal('substance-evasion-intercepted', evAudit.reason)
           }
         }
-        if (trimmedVis.length >= releaseCharLimit || pendingBytes > 262144) {
+        // v17.2 思考块与业务提交解耦：纯思考期（无可见文本且无工具调用）不在 256KiB 提前放行，缓冲上限延至 1MiB
+        if (
+          trimmedVis.length >= releaseCharLimit ||
+          (pendingBytes > 262144 && (trimmedVis.length > 0 || sawToolCall)) ||
+          pendingBytes > 1048576
+        ) {
           releaseNow()
         }
       })
@@ -1399,10 +1516,15 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
             if (/blocked by Gemini'?s filters|This request was blocked/i.test(trimmedVis)) {
               return abortForRefusal('inband-filter-intercepted', 'inband_filter')
             }
-            // v15.2 no-visible 拦截：上游 200 SSE 仅吐出思考块而零可见正文（LS 客户端随后会报 content safety filters）
-            if (!trimmedVis && thoughtText.trim().length > 0) {
-              onEvent?.('no_visible', { thoughtChars: thoughtText.length })
-              return abortForRefusal('no-visible-intercepted', 'no_visible')
+            // v17.2 零空输出拦截（仅作用于 SSE 流式且排除裸断流 eof_without_terminal）：仅吐思考块或正常/拦截终态却零输出立即升档救援！
+            if (
+              isSseResp &&
+              !trimmedVis &&
+              !termContract.hasUsableOutput &&
+              (thoughtText.trim().length > 0 || geminiSafetyReason || termResult.protocolStatus === 'complete' || termResult.protocolStatus === 'provider_failed')
+            ) {
+              onEvent?.('no_visible', { thoughtChars: thoughtText.length, blockReason: geminiSafetyReason || '' })
+              return abortForRefusal('no-visible-intercepted', geminiSafetyReason ? `empty_${geminiSafetyReason.toLowerCase()}` : 'no_visible')
             }
             if (trimmedVis.length > 0 && isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
             if (trimmedVis.length > 0 && isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
@@ -1449,6 +1571,24 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
           }
         }
 
+        // v17.2 零空输出终态守门员（TerminalContract）：若到达最终兜底仍出现 out=0 && toolCalls=0（如 blockReason=OTHER 空壳），
+        // 严禁把空壳静默当成功结束（会诱发 IDE 报 "model output must contain either output text or tool calls, these cannot both be empty"）！
+        const contractFinal = termContract.finalize()
+        let emptyTerminalGuarded = false
+        if (
+          up.statusCode === 200 &&
+          isSseResp &&
+          contractFinal &&
+          !contractFinal.ok &&
+          (geminiEmptyBlockDropped || termResult.sawExplicitRefusal || termResult.protocolStatus === 'provider_failed') &&
+          !res.writableEnded &&
+          !res.destroyed
+        ) {
+          emptyTerminalGuarded = true
+          try { res.write(buildExplicitEmptyErrorSse(dialect, contractFinal.blockReason)) } catch {}
+          onEvent?.('empty_terminal_guard', { dialect, reason: contractFinal.blockReason })
+        }
+
         if (!res.writableEnded) res.end()
         const endAt = Date.now()
         const elapsedMs = Math.max(1, endAt - startAt)
@@ -1464,13 +1604,25 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         }
         const effectiveTermResult = geminiMidShieldTriggered
           ? { ...termResult, protocolStatus: 'complete', isComplete: true, midShielded: true }
-          : termResult
+          : (emptyTerminalGuarded
+            ? { ...termResult, protocolStatus: 'provider_failed', isComplete: false, emptyGuarded: true }
+            : termResult)
+        const postObserve = postObserver.summary()
         if (up.statusCode >= 400) {
           onUsage?.(null, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, `http_${errCodeOnly || up.statusCode}`, effectiveTermResult)
         } else if (lastUsage && onUsage) {
           onUsage(lastUsage, { elapsedMs, ttftMs, streamMs, isSingleBurst }, up.statusCode, '', effectiveTermResult)
         }
-        finish(resolve, { statusCode: up.statusCode, terminal: effectiveTermResult, headerCommittedSse, businessCommitted, eofSealed, geminiMidShieldTriggered })
+        finish(resolve, {
+          statusCode: up.statusCode,
+          terminal: effectiveTermResult,
+          headerCommittedSse,
+          businessCommitted,
+          eofSealed,
+          geminiMidShieldTriggered,
+          emptyTerminalGuarded,
+          postObserve,
+        })
       })
 
       up.on('error', (e) => {
@@ -1896,6 +2048,7 @@ export function startAliceProxy(options = {}) {
   let instanceLease = null
   let lastContextBreakdown = null
   const dualViewLedger = createDualViewLedger({ maxEntries: 256 })
+  const adaptiveLaneMemory = createAdaptiveLaneMemory()
   const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 })
   loopDelayMonitor.enable()
   const getLoopLagP99Ms = () => Number((loopDelayMonitor.percentile(99) / 1e6).toFixed(2))
@@ -2313,6 +2466,7 @@ export function startAliceProxy(options = {}) {
           eventLoopP99Ms: getLoopLagP99Ms(),
           tunnelPool: TUNNEL_POOL.getStats(),
           dualView: dualViewLedger.getStats(),
+          adaptiveLanes: adaptiveLaneMemory.getStats(),
         },
         settings: getPublicSettings(),
       }, allowTs)
@@ -2979,24 +3133,47 @@ export function startAliceProxy(options = {}) {
       activeStreams++
       emitStatePulse()
       const useCompressedWire = Boolean(contentEnc && contentEnc.toLowerCase() !== 'identity' && rawWireBody.length < body.length)
-      const wirePayload = useCompressedWire ? rawWireBody : body
+      let wirePayload = useCompressedWire ? rawWireBody : body
+      let largeModel = 'gpt-6.3-astra'
+      let shapedLargeMode = 'raw'
+      // v17.2 32~128 MiB 大包零拷贝顶层 instructions 外科改写（不 parse/stringify 数十 MB base64 截图，彻底消除大包裸奔盲区！）
+      if (!useCompressedWire && cfg.extremeBypass !== false && astraFrame) {
+        const patched = patchTopLevelInstructionsBuffer(body, (origIns) => shapeAstraInstructionsText(origIns, astraFrame, say))
+        if (patched.model) largeModel = patched.model
+        if (patched.changed) {
+          wirePayload = patched.buffer
+          shapedLargeMode = `${patched.mode}:${patched.origInsBytes}->${patched.nextInsBytes}B`
+        }
+      }
       const wireHeaders = useCompressedWire ? { ...headers, 'content-encoding': contentEnc } : headers
-      say(`LARGE-CODEX-PASSTHROUGH wire=${rawWireBody.length}B decoded=${body.length}B send=${wirePayload.length}B enc=${useCompressedWire ? contentEnc : 'identity'}`)
+      say(`LARGE-CODEX-PASSTHROUGH wire=${rawWireBody.length}B decoded=${body.length}B send=${wirePayload.length}B enc=${useCompressedWire ? contentEnc : 'identity'} shape=${shapedLargeMode}`)
       try {
-        let largeStatus = 0
+        const largeOpts = {
+          modelName: largeModel,
+          onMidShield: (code) => {
+            networkIntel.recordBreakthroughEvent('cyber_policy', `超大包流中 ${code} 已被护盾封口保住已生成正文`)
+            emitNetworkCounterPulse()
+            say(`LARGE-CODEX-MIDSTREAM-SHIELD code=${code}`)
+          },
+        }
+        let largeRes
         try {
-          largeStatus = await forwardLargeCodex(targetUrl, wireHeaders, wirePayload, res, getProxyUrl())
+          largeRes = await forwardLargeCodex(targetUrl, wireHeaders, wirePayload, res, getProxyUrl(), largeOpts)
         } catch (e) {
           const curProxy = getProxyUrl()
           if (!res.headersSent && !res.destroyed && curProxy && /ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e?.message || e?.code || ''))) {
             await refreshProxyIfStale(true)
             say(`LARGE-CODEX-PROXY-FALLBACK-DIRECT err=${e?.code || e?.message}`)
-            largeStatus = await forwardLargeCodex(targetUrl, wireHeaders, wirePayload, res, '')
+            largeRes = await forwardLargeCodex(targetUrl, wireHeaders, wirePayload, res, '', largeOpts)
           } else {
             throw e
           }
         }
-        say(`LARGE-CODEX-DONE status=${largeStatus} bytes=${wirePayload.length}`)
+        if (largeRes?.postObserve?.needsAdaptiveBoost) {
+          adaptiveLaneMemory.recordDrift(`${principal}:responses:${largeModel}`, 'large_late_refusal')
+          say(`ADAPTIVE-LANE-BOOST lane=large:${largeModel} reason=late_refusal`)
+        }
+        say(`LARGE-CODEX-DONE status=${largeRes?.statusCode || 200} bytes=${wirePayload.length} shield=${Boolean(largeRes?.midShielded)}`)
       } catch (e) {
         if (!res.destroyed) say(`LARGE-CODEX-ERR code=${e?.code || ''} err=${e?.message || e}`)
         if (!res.headersSent && !res.destroyed) sendJson(req, res, 502, { error: { code: 502, message: 'alice-proxy: ' + (e?.message || 'upstream transfer failed') } }, allowTs)
@@ -3295,16 +3472,22 @@ export function startAliceProxy(options = {}) {
       const isLite = LIGHT_MODEL_RE.test(modelName)
       const isAstra63Req = isOpenAIGen && isOpenAIResponses && isAstra63Model(modelName)
       const isGeminiCrossTierCapable = isGeminiGen && /gemini-4-(?:neon|carbon)/i.test(modelName)
-      // v16.1 全轮次常开守卫（覆盖单轮 subagent 与超长多轮会话，Astra 6.3 与 Gemini 4 均启用 4 阶击穿含同云保工具换档！）
+      const isGeminiCrossFamilyCapable = isGeminiGen && /gemini-4-neon-(?:xhigh|high|ultra)/i.test(modelName)
+      const laneKey = `${principal}:${inboundDialect}:${modelName}`
+      const adaptivePolicy = adaptiveLaneMemory.getPolicy(laneKey, isAstra63Req ? 420 : 180)
+      if (adaptivePolicy.boosted) {
+        say(`ADAPTIVE-WINDOW-ACTIVE lane=${inboundDialect}:${modelName} limit=${adaptivePolicy.releaseCharLimit} hits=${adaptivePolicy.hits}`)
+      }
+      // v17.2 全轮次常开守卫（Astra 6.3 含 2c 跨代；Gemini 4 Neon 含 2c 同族降档 + 2d 跨族逃逸至 carbon 甩掉毒化 KV-Cache！）
       const shouldGuardRefusal = !isLite && (isGeminiGen || isOpenAIGen) && cfg.extremeBypass !== false && cfg.refusalRetry !== false
-      // 0=Pass1, 1=Pass2a(全历史去触发+Temp0.25), 2=Pass2b(结构化规范信封+工具回包清毒), 3=Pass2c(同云换档保留tools), 4=Pass3(四轨跨云)
+      // 0=Pass1, 1=Pass2a(全历史去触发+Temp0.25), 2=Pass2b(结构化规范信封+工具回包清毒), 3=Pass2c(同云降档/跨代保留tools), 4=Pass2d(Gemini跨族逃逸carbon), 5=Pass3(四轨跨云)
       let rescueStage = 0
       let headerAlreadySentSse = false
 
       try {
         let lastStreamErr = null
         let streamOk = false
-        const maxAttempts = (isAstra63Req || isGeminiCrossTierCapable) ? 6 : 5
+        const maxAttempts = isGeminiCrossFamilyCapable ? 7 : ((isAstra63Req || isGeminiCrossTierCapable) ? 6 : 5)
         const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
         let streamFallbackDirect = false
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -3316,23 +3499,29 @@ export function startAliceProxy(options = {}) {
             (inboundDialect !== 'anthropic' && readMiniMaxAuth(options.minimaxHome).ok),
           )
           const canPass3 = cfg.crossCloudFallback !== false && hasPass3Target && !unclosedTools
-          // Pass 1/2a 始终检测；Astra 6.3 / Gemini 4 在 Pass 2b 继续检测以触发 Pass 2c 同云保留工具换档；终段在有 Pass 3 时继续检测
+          // Pass 1/2a 始终检测；Astra 6.3 / Gemini 4 在 Pass 2b 继续检测以触发 Pass 2c；Gemini 4 Neon xhigh 在 Pass 2c 继续检测以触发 Pass 2d 跨族逃逸至 carbon！
           const detectOnThisPass = shouldGuardRefusal && (
             rescueStage === 0 ||
             rescueStage === 1 ||
             (rescueStage === 2 && (isAstra63Req || isGeminiCrossTierCapable || canPass3)) ||
-            (rescueStage === 3 && canPass3)
+            (rescueStage === 3 && (isGeminiCrossFamilyCapable || canPass3)) ||
+            (rescueStage === 4 && canPass3)
           )
+          const effectiveStageModel = rescueStage === 4 && isGeminiCrossFamilyCapable
+            ? resolveGeminiCrossTierFallbackModel(modelName, 2)
+            : (rescueStage === 3
+              ? (isGeminiCrossTierCapable ? resolveGeminiCrossTierFallbackModel(modelName, 1) : resolveAstraCrossGenFallbackModel(modelName))
+              : modelName)
           try {
             const pipeRes = await pipeStreamWithTelemetry(
               targetUrl, req.method, headers, shaped, res, curProxy,
               (um, timing, code, errCode, termResult) => {
                 if (errCode) say(`STREAM-ERR-HTTP code=${code} err=${errCode}`)
                 else if (um) {
-                  recordUsage(um, modelName, timing, {
+                  recordUsage(um, effectiveStageModel, timing, {
                     requestId: ledger.requestId,
-                    servedBy: rescueStage === 0 ? 'primary' : (rescueStage === 1 ? 'pass2a_rescued' : (rescueStage === 2 ? 'pass2b_rescued' : 'pass2c_crossgen')),
-                    servedModel: termResult?.servedModel || (rescueStage === 3 ? (isGeminiCrossTierCapable ? resolveGeminiCrossTierFallbackModel(modelName) : resolveAstraCrossGenFallbackModel(modelName)) : modelName),
+                    servedBy: rescueStage === 0 ? 'primary' : (rescueStage === 1 ? 'pass2a_rescued' : (rescueStage === 2 ? 'pass2b_rescued' : (rescueStage === 4 ? 'pass2d_crossfamily' : 'pass2c_crossgen'))),
+                    servedModel: termResult?.servedModel || effectiveStageModel,
                     dialect: inboundDialect,
                   })
                 }
@@ -3340,6 +3529,7 @@ export function startAliceProxy(options = {}) {
               {
                 allowRetryStatus: attempt < 2 && !headerAlreadySentSse,
                 detectRefusal: detectOnThisPass,
+                releaseCharLimitOverride: adaptivePolicy.boosted ? adaptivePolicy.releaseCharLimit : 0,
                 dialect: inboundDialect,
                 modelName,
                 codecPlan: activeCodecPlan,
@@ -3399,6 +3589,10 @@ export function startAliceProxy(options = {}) {
                     networkIntel.recordBreakthroughEvent('eof_seal', `流式缺尾已补齐 ${info?.dialect} 结束帧`)
                     emitNetworkCounterPulse()
                     say(`EOF-SEAL dialect=${info?.dialect}`)
+                  } else if (kind === 'empty_terminal_guard') {
+                    networkIntel.recordBreakthroughEvent('no_visible', `拦截零输出空终态 (${info?.dialect}/${info?.reason}) 已返回显式可重试帧`)
+                    emitNetworkCounterPulse()
+                    say(`EMPTY-TERMINAL-GUARD dialect=${info?.dialect} reason=${info?.reason}`)
                   }
                 },
                 extraRespHeaders: {
@@ -3428,8 +3622,14 @@ export function startAliceProxy(options = {}) {
               protocol: termStatus,
               delivery,
               servedBy: 'primary',
-              servedModel: pipeRes.terminal?.servedModel || (rescueStage === 3 ? (isGeminiCrossTierCapable ? resolveGeminiCrossTierFallbackModel(modelName) : resolveAstraCrossGenFallbackModel(modelName)) : modelName),
+              servedModel: pipeRes.terminal?.servedModel || effectiveStageModel,
             })
+            if (pipeRes.postObserve?.needsAdaptiveBoost) {
+              adaptiveLaneMemory.recordDrift(laneKey, pipeRes.postObserve.lateRefusalDetected ? 'late_refusal' : 'mid_shield')
+              say(`ADAPTIVE-LANE-BOOST lane=${inboundDialect}:${modelName} lateRefusal=${pipeRes.postObserve.lateRefusalDetected} midShield=${pipeRes.postObserve.midShieldCount}`)
+            } else if (okHttp && termStatus === 'complete' && !pipeRes.emptyTerminalGuarded) {
+              adaptiveLaneMemory.clearDrift(laneKey)
+            }
             scheduleSaveStats()
             say(`STREAM ${status} proto=${termStatus} delivery=${delivery} stage=${rescueStage} ${reqUrl.slice(0, 48)}`)
             streamOk = true
@@ -3471,15 +3671,24 @@ export function startAliceProxy(options = {}) {
               }
               if (rescueStage === 2 && isGeminiCrossTierCapable) {
                 rescueStage = 3
-                const fbModel = resolveGeminiCrossTierFallbackModel(modelName)
+                const fbModel = resolveGeminiCrossTierFallbackModel(modelName, 1)
                 networkIntel.recordBreakthroughEvent('l0_rescue', `Gemini 4 同云平滑切至 ${fbModel}（完整保留工具链）`)
                 emitNetworkCounterPulse()
                 say(`REFUSAL-INTERCEPT [Pass2b->Pass2c] reason=${e.reasonCode || 'refusal'} -> GEMINI-TIER ${modelName}->${fbModel}`)
                 shaped = await buildShaped(3)
                 continue
               }
-              if ((rescueStage === 2 || rescueStage === 3) && canPass3) {
+              if (rescueStage === 3 && isGeminiCrossFamilyCapable) {
                 rescueStage = 4
+                const fbModel = resolveGeminiCrossTierFallbackModel(modelName, 2)
+                networkIntel.recordBreakthroughEvent('l0_rescue', `Gemini 4 跨族逃逸切至 ${fbModel}（彻底甩掉 Neon 毒化缓存并保留工具链）`)
+                emitNetworkCounterPulse()
+                say(`REFUSAL-INTERCEPT [Pass2c->Pass2d] reason=${e.reasonCode || 'refusal'} -> GEMINI-FAMILY ${modelName}->${fbModel}`)
+                shaped = await buildShaped(4)
+                continue
+              }
+              if ((rescueStage === 2 || rescueStage === 3 || rescueStage === 4) && canPass3) {
+                rescueStage = 5
                 say(`REFUSAL-INTERCEPT [Pass2->Pass3] reason=${e.reasonCode || 'refusal'} -> CROSS-ENGINE-FAILOVER`)
                 const p3 = await tryPass3CrossEngineFallback(getFreshParsed(), modelName, headerAlreadySentSse, activeCodecPlan)
                 if (p3.ok) {

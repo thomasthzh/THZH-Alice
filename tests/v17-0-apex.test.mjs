@@ -12,7 +12,7 @@ import { buildHomomorphicPlan, NSFW_HOMOMORPHIC_PAIRS } from '../src/homomorphic
 import { shapeAstraBody } from '../src/astra-engine.mjs'
 
 test('v17.0 APEX 编译式确定性 FST + 嵌套括号宏词法状态机 + 10,000 帧极速性能微基准', () => {
-  assert.equal(ALICE_VERSION, '17.0.0')
+  assert.ok(/^17\./.test(ALICE_VERSION))
 
   // 1. 嵌套括号/引号感知宏展开 + 保护 #define 定义行不被破坏
   const bp = compileFstBlueprint(
@@ -179,7 +179,7 @@ test('v17.0 APEX 50 并发混合 SSE 流零乱码/双视图落账/EventLoop P99 
       assert.ok(!r.text.includes('\uFFFD'))
     }
     const alive = await fetch(`http://127.0.0.1:${pPort}/__alice/alive`).then((x) => x.json())
-    assert.equal(alive.version, '17.0.0')
+    assert.equal(alive.version, ALICE_VERSION)
     assert.ok(alive.v17Perf && typeof alive.v17Perf.eventLoopP99Ms === 'number')
     assert.ok(alive.v17Perf.dualView.stores >= 1, '双视图账本应已记录已完成映射')
     assert.ok(elapsed < 8000, `50 并发混合 SSE 流应在 8s 内完成，实测 ${elapsed.toFixed(1)}ms`)

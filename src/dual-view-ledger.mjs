@@ -63,9 +63,32 @@ export function createDualViewLedger(opts = {}) {
   const map = new Map() // key -> { wireText, canonicalLen, kind, decodePairs, updatedAt, bytes }
   let totalBytes = 0
   let hitsExact = 0
+  let hitsFuzzy = 0
   let hitsReverse = 0
   let stores = 0
   let evictions = 0
+
+  const makeSegmentKeys = (normText) => {
+    const segs = []
+    if (!normText || normText.length < 32) return segs
+    const head = normText.slice(0, 64)
+    const tail = normText.slice(-64)
+    segs.push('h:' + hashKey(head))
+    if (tail !== head) segs.push('t:' + hashKey(tail))
+    return segs
+  }
+  const segIndex = new Map() // segKey -> primaryMapKey
+
+  const indexSegments = (normText, primaryKey) => {
+    for (const sk of makeSegmentKeys(normText)) {
+      segIndex.set(sk, primaryKey)
+    }
+    while (segIndex.size > maxEntries * 4) {
+      const oldest = segIndex.keys().next().value
+      if (!oldest) break
+      segIndex.delete(oldest)
+    }
+  }
 
   const evictIfNeeded = () => {
     const now = Date.now()
@@ -109,6 +132,7 @@ export function createDualViewLedger(opts = {}) {
       updatedAt: Date.now(),
       bytes,
     })
+    indexSegments(normCanon, key)
     totalBytes += bytes
     // 同步登记该轮的 user 原文 -> user 编码态，彻底防止第 2 轮历史 user 携带明文违禁词炸穿云端！
     const normUser = normalizeForKey(userRawText)
@@ -167,11 +191,25 @@ export function createDualViewLedger(opts = {}) {
         return { hit: true, mode: 'reverse', text: reversed, kind: 'reverse', decodePairs: fallbackPairs }
       }
     }
+    // v17.2 段落指纹模糊回溯：客户端截断或微调历史导致整段哈希未命中且未传 fallbackPairs 时，自动找回同会话词典做反向逆编码
+    for (const sk of makeSegmentKeys(norm)) {
+      const pk = segIndex.get(sk)
+      if (!pk) continue
+      const candidate = map.get(pk)
+      if (!candidate || Date.now() - candidate.updatedAt > ttlMs) continue
+      if (Array.isArray(candidate.decodePairs) && candidate.decodePairs.length > 0) {
+        const reversed = reverseEncodeText(canonicalText, candidate.decodePairs)
+        if (reversed !== canonicalText) {
+          hitsFuzzy++
+          return { hit: true, mode: 'fuzzy_reverse', text: reversed, kind: candidate.kind, decodePairs: candidate.decodePairs }
+        }
+      }
+    }
     return { hit: false, mode: 'none', text: canonicalText, kind: '', decodePairs: [] }
   }
 
   /**
-   * 扫描整条会话历史，自动推断会话是否延续了上一轮的同态轨道（支持第 2~20 轮无缝续写追问！）
+   * 扫描整条会话历史，自动推断会话是否延续了上一轮的同态轨道（支持第 2~20 轮无缝续写追问与裁剪历史回溯！）
    */
   const detectSessionCodecContext = (items = []) => {
     for (let i = items.length - 1; i >= 0; i--) {
@@ -190,6 +228,13 @@ export function createDualViewLedger(opts = {}) {
       if (rec && Date.now() - rec.updatedAt <= ttlMs) {
         return { kind: rec.kind, decodePairs: rec.decodePairs, meta: rec.meta || null }
       }
+      for (const sk of makeSegmentKeys(norm)) {
+        const pk = segIndex.get(sk)
+        const cand = pk ? map.get(pk) : null
+        if (cand && Date.now() - cand.updatedAt <= ttlMs) {
+          return { kind: cand.kind, decodePairs: cand.decodePairs, meta: cand.meta || null }
+        }
+      }
     }
     return null
   }
@@ -199,6 +244,7 @@ export function createDualViewLedger(opts = {}) {
     totalBytes,
     stores,
     hitsExact,
+    hitsFuzzy,
     hitsReverse,
     evictions,
   })
