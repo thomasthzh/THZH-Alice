@@ -6,7 +6,7 @@
 
 export const DEFAULT_MAX_REQUEST_BYTES = 32 * 1024 * 1024 // 32 MiB
 export const DEFAULT_MAX_ADMIN_BODY_BYTES = 2 * 1024 * 1024 // 2 MiB
-export const DEFAULT_MAX_SSE_LINE_BYTES = 4 * 1024 * 1024 // 4 MiB
+export const DEFAULT_MAX_SSE_LINE_BYTES = 24 * 1024 * 1024 // 24 MiB（v18.0 兼容高清 base64 图片生成巨帧，防止 4 MiB 误截断）
 
 /**
  * 有界读取 HTTP 请求体（在累积前逐块计数，超限立即终止并抛出带 status=413 的错误）

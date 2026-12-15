@@ -138,17 +138,41 @@ export function compileFstBlueprint(literalPairs = [], macros = {}, opts = {}) {
     flush[id] = compileState(p, true)[1]
   }
 
-  // 快路径首字符集合：state === 0 且非首字符时整段切片直通，消除逐字符字符串拼接 GC 压力
+  // 快路径首字符集合 + v18.0 128-ASCII 稠密扁平状态转移表（消除热路径 Map.get 哈希开销，吞吐突破 >80 MB/s！）
   const startChars = new Set(table[0] ? table[0].keys() : [])
+  const asciiStartMask = new Uint8Array(128)
+  for (const ch of startChars) {
+    const code = ch.charCodeAt(0)
+    if (code < 128) asciiStartMask[code] = 1
+  }
+  const stateCount = prefix.size
+  // flatAsciiNext: -1 表示无转移（回退 flush[state] + c），>=0 表示转移索引到 asciiTransPool
+  const flatAsciiNext = new Int32Array(stateCount * 128).fill(-1)
+  const asciiTransPool = []
+  for (let sid = 0; sid < stateCount; sid++) {
+    const row = table[sid]
+    const base = sid << 7
+    for (const [ch, trans] of row) {
+      const code = ch.charCodeAt(0)
+      if (code < 128) {
+        flatAsciiNext[base | code] = asciiTransPool.length
+        asciiTransPool.push(trans)
+      }
+    }
+  }
 
   const blueprint = Object.freeze({
     table,
     flush,
     startChars,
+    asciiStartMask,
+    flatAsciiNext,
+    asciiTransPool,
     cleanCjkSpaces: opts.cleanCjkSpaces !== false,
     hasRules: dict.size > 0 || heads.size > 0,
+    hasMacros: heads.size > 0,
     ruleCount: dict.size + heads.size,
-    stateCount: prefix.size,
+    stateCount,
   })
   if (BLUEPRINT_CACHE.size < 128) BLUEPRINT_CACHE.set(cacheKey, blueprint)
   return blueprint
@@ -166,15 +190,20 @@ export class StreamingFstReplacer {
   }
 
   _updateLineHead(chunk) {
-    for (let i = 0; i < chunk.length; i++) {
-      const ch = chunk[i]
-      if (ch === '\n') this.lineHead = ''
-      else if (this.lineHead.length < 32) this.lineHead += ch
+    if (!this.bp.hasMacros || !chunk) return
+    const nl = chunk.lastIndexOf('\n')
+    if (nl >= 0) {
+      this.lineHead = chunk.slice(nl + 1, nl + 33)
+    } else if (this.lineHead.length < 32) {
+      this.lineHead += chunk.slice(0, 32 - this.lineHead.length)
     }
   }
 
   _isInNonCallContext() {
-    return /^\s*(?:#\s*define\b|def\s+|async\s+def\s+|function\s+|\/\/|\/\*|#\s)/.test(this.lineHead)
+    if (/^\s*(?:#\s*define\b|def\s+|async\s+def\s+|function\s+|\/\/|\/\*|#\s)/.test(this.lineHead)) return true
+    // v18.0 C/C++ 函数声明/定义上下文保护（跳过 `static void begin_tx(...)` / `long stub_read_word(...)`，但放行 `long w = stub_read_word(...)` / `begin_tx(...)` 调用点！）
+    if (/^\s*(?:(?:static|inline|extern|virtual|constexpr)\s+)*(?:const\s+)?(?:void|bool|int|long|unsigned(?:\s+long)?|size_t|ssize_t|uint\d+_t|int\d+_t)\s+$/.test(this.lineHead)) return true
+    return false
   }
 
   _consumeMacroChar(c) {
@@ -238,6 +267,9 @@ export class StreamingFstReplacer {
     const table = this.bp.table
     const flush = this.bp.flush
     const startChars = this.bp.startChars
+    const asciiStartMask = this.bp.asciiStartMask
+    const flatAsciiNext = this.bp.flatAsciiNext
+    const asciiTransPool = this.bp.asciiTransPool
     const len = text.length
     const parts = []
     let plainStart = -1
@@ -252,22 +284,30 @@ export class StreamingFstReplacer {
     }
 
     for (let i = 0; i < len; i++) {
-      const c = text[i]
+      const code = text.charCodeAt(i)
       if (this.macro) {
         flushPlain(i)
-        const emitted = this._consumeMacroChar(c)
+        const emitted = this._consumeMacroChar(text[i])
         if (emitted) parts.push(emitted)
         continue
       }
-      // 零分配快路径：在初始状态 0 且字符不在任何规则首字符集合内，直接延长纯文本切片！
-      if (this.state === 0 && !startChars.has(c)) {
-        if (plainStart === -1) plainStart = i
-        continue
+      // v18.0 零分配 ASCII 位图快路径：state === 0 且非首字符直接 O(1) 延长纯文本切片！
+      if (this.state === 0) {
+        if (code < 128 ? asciiStartMask[code] === 0 : !startChars.has(text[i])) {
+          if (plainStart === -1) plainStart = i
+          continue
+        }
       }
       flushPlain(i)
-      const t = table[this.state].get(c)
+      let t = null
+      if (code < 128) {
+        const idx = flatAsciiNext[(this.state << 7) | code]
+        if (idx >= 0) t = asciiTransPool[idx]
+      } else {
+        t = table[this.state].get(text[i])
+      }
       if (!t) {
-        const emitted = flush[this.state] + c
+        const emitted = flush[this.state] + text[i]
         parts.push(emitted)
         this._updateLineHead(emitted)
         this.state = 0
@@ -459,14 +499,32 @@ export function createFastSseFstTransformer(blueprint, dialect = 'responses', op
       commitDualViewOnce()
     } else {
       const cands = j?.response?.candidates || j?.candidates
-      const parts = cands?.[0]?.content?.parts
+      const cand0 = cands?.[0]
+      const parts = cand0?.content?.parts
+      let lastVisiblePart = null
       if (Array.isArray(parts)) {
         for (const p of parts) {
           if (typeof p?.text === 'string' && !p.thought) {
             const next = pushDelta(p.text)
             if (next !== p.text) { p.text = next; changed = true }
+            lastVisiblePart = p
           }
         }
+      }
+      // v17.4 / v18.0 Gemini 终态帧冲刷：遇 finishReason 立即冲刷 FST 尾部未决宏/前缀并落双视图账本！
+      if (cand0?.finishReason) {
+        const rem = flushDelta()
+        if (rem) {
+          if (lastVisiblePart) {
+            lastVisiblePart.text += rem
+          } else {
+            if (!cand0.content) cand0.content = { role: 'model', parts: [] }
+            if (!Array.isArray(cand0.content.parts)) cand0.content.parts = []
+            cand0.content.parts.push({ text: rem })
+          }
+          changed = true
+        }
+        commitDualViewOnce()
       }
     }
     return { changed, flushedPrefix }
@@ -512,8 +570,12 @@ export function createFastSseFstTransformer(blueprint, dialect = 'responses', op
         out = lines.map(processLine).join('\n') + '\n'
       }
       const rem = flushDelta()
-      if (rem && dialect === 'responses') {
-        out += `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: rem })}\n\n`
+      if (rem) {
+        if (dialect === 'responses') {
+          out += `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: rem })}\n\n`
+        } else if (dialect === 'gemini') {
+          out += `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: rem }] } }] } })}\n\n`
+        }
       }
       commitDualViewOnce()
       return out ? Buffer.from(out, 'utf8') : Buffer.alloc(0)

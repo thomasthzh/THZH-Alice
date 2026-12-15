@@ -5,14 +5,14 @@ import { performance } from 'node:perf_hooks'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ALICE_VERSION, shapeBody, startAliceProxy } from '../src/proxy.mjs'
+import { ALICE_VERSION, compareSemver, shapeBody, startAliceProxy } from '../src/proxy.mjs'
 import { compileFstBlueprint, createFastSseFstTransformer, StreamingFstReplacer } from '../src/streaming-fst.mjs'
 import { createDualViewLedger, reverseEncodeText } from '../src/dual-view-ledger.mjs'
 import { buildHomomorphicPlan, NSFW_HOMOMORPHIC_PAIRS } from '../src/homomorphic-codec.mjs'
 import { shapeAstraBody } from '../src/astra-engine.mjs'
 
 test('v17.0 APEX 编译式确定性 FST + 嵌套括号宏词法状态机 + 10,000 帧极速性能微基准', () => {
-  assert.ok(/^17\./.test(ALICE_VERSION))
+  assert.ok(compareSemver(ALICE_VERSION, '17.0.0') >= 0)
 
   // 1. 嵌套括号/引号感知宏展开 + 保护 #define 定义行不被破坏
   const bp = compileFstBlueprint(

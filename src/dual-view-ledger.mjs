@@ -25,14 +25,35 @@ function hashKey(normText) {
  * 反向词典逆编码：当客户端裁剪/改写了历史 assistant 消息导致整段哈希未命中时，
  * 按 replacement 长度降序把展示态明文安全逆回编码态令牌，保证多轮语义与格式完全一致。
  */
+// v18.0 高熵令牌逆向安全护栏：严禁将高频普通英文/短常量字面量（如 "none" / 0x05 / 127.0.0.1）做全局子串逆映射，根治跨会话误改正常代码！
+const COMMON_LITERAL_DENY = new Set([
+  'none', '"none"', "'none'", 'null', 'true', 'false', '0x05', '0x00', '0x01',
+  '127.0.0.1', '"127.0.0.1"', "'127.0.0.1'", 'localhost', '0200', '0210',
+  'b"mx01"', "b'mx01'", 'mx01',
+])
+
+export function isSafeReversePair(wireTok = '', canonVal = '') {
+  const w = String(wireTok || '')
+  const c = String(canonVal || '')
+  if (!w || !c || w === c) return false
+  const cLow = c.trim().toLowerCase()
+  if (COMMON_LITERAL_DENY.has(cLow)) return false
+  if (/^\[\[[FMV]\d+\]\]$/.test(w) && c.length >= 4) return true
+  if (/[\u4e00-\u9fa5]/.test(c) && c.length >= 6) return true
+  if (c.length < 10) return false
+  if (/^[a-z]+$/i.test(c.trim())) return false
+  return true
+}
+
 export function reverseEncodeText(canonicalText, decodePairs = []) {
   let out = String(canonicalText || '')
   if (!out || !Array.isArray(decodePairs) || decodePairs.length === 0) return out
-  // 按替换目标长度降序，避免短词抢占长词；去重相同 replacement 保留首个规范 wire token
+  // 按替换目标长度降序，避免短词抢占长词；去重相同 replacement 并经由高熵护栏过滤
   const seenVal = new Set()
   const rev = []
   for (const [wireTok, canonVal] of decodePairs) {
     if (!wireTok || !canonVal || seenVal.has(canonVal)) continue
+    if (!isSafeReversePair(wireTok, canonVal)) continue
     seenVal.add(canonVal)
     rev.push([canonVal, wireTok])
   }

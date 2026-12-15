@@ -8,10 +8,10 @@ import { patchTopLevelInstructionsBuffer, scanTopLevelJsonFields } from '../src/
 import { createAdaptiveLaneMemory, PostReleaseStreamObserver, TerminalContract } from '../src/stream-observer.mjs'
 import { createDualViewLedger } from '../src/dual-view-ledger.mjs'
 import { shapeAstraInstructionsText } from '../src/astra-engine.mjs'
-import { ALICE_VERSION, resolveGeminiCrossTierFallbackModel, startAliceProxy } from '../src/proxy.mjs'
+import { ALICE_VERSION, compareSemver, resolveGeminiCrossTierFallbackModel, startAliceProxy } from '../src/proxy.mjs'
 
 test('v17.2 零拷贝顶层 JSON 字节级轻整形：36 MiB 含巨型 base64 精准改写 instructions 且零损坏大负载', () => {
-  assert.equal(ALICE_VERSION, '17.2.0')
+  assert.ok(compareSemver(ALICE_VERSION, '17.2.0') >= 0, `ALICE_VERSION 应 >= 17.2.0，实际 ${ALICE_VERSION}`)
   const bigBase64 = 'A'.repeat(35 * 1024 * 1024)
   const raw = Buffer.from(JSON.stringify({
     model: 'gpt-6.3-astra',

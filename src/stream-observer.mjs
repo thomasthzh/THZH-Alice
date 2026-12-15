@@ -18,6 +18,7 @@ export class TerminalContract {
     this.dialect = dialect
     this.visibleChars = 0
     this.toolCalls = 0
+    this.mediaOutputs = 0
     this.thoughtBytes = 0
     this.blockReason = ''
     this.finishReason = ''
@@ -40,6 +41,11 @@ export class TerminalContract {
     this.toolCalls++
   }
 
+  observeMediaOutput() {
+    if (this.finished) return
+    this.mediaOutputs++
+  }
+
   observeBlockReason(reason) {
     if (this.finished || !reason) return
     if (!this.blockReason) this.blockReason = String(reason)
@@ -50,9 +56,9 @@ export class TerminalContract {
     this.finishReason = String(reason)
   }
 
-  /** 是否已向业务层产出有效可见文本或工具调用（思考块/元数据绝不算有效输出） */
+  /** 是否已向业务层产出有效可见文本、工具调用或多模态产物（思考块/元数据绝不算有效输出） */
   get hasUsableOutput() {
-    return this.visibleChars > 0 || this.toolCalls > 0
+    return this.visibleChars > 0 || this.toolCalls > 0 || this.mediaOutputs > 0
   }
 
   /** 是否允许流中安全护盾将尾帧改写为 STOP 保住前文：严禁对零输出空壳做 STOP 封口！ */
@@ -69,6 +75,7 @@ export class TerminalContract {
         code: 'OK',
         visibleChars: this.visibleChars,
         toolCalls: this.toolCalls,
+        mediaOutputs: this.mediaOutputs,
         thoughtBytes: this.thoughtBytes,
       }
     }
