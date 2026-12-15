@@ -99,7 +99,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '22.0.0'
+export const ALICE_VERSION = '22.1.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {

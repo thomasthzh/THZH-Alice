@@ -13,21 +13,21 @@ import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
 
 const TAB_META = {
-  tasks: ['T3 会话与 Agent 工作台', 'T3 Code 三栏线程工作台 · 四引擎实时对话阅读、Git Diff 审查、Codex app-server 续跑审批与 Vibe 看板联动'],
-  ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
-  network: ['网络一体化与节点分流', 'Clash Verge / Mihomo 单 Agent 独立节点路由 · 免 TUN 拓扑与叠车诊断 · 账号地区锁剥离 (GEO-STRIP)'],
-  tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
-  armory: ['AL-1S 武装舱与插件生态', 'Cordis 零依赖微内核 · 光之剑·穿甲弹 · GUI 皆插件热插拔 · 外部扩展与熔断隔离'],
-  settings: ['引擎矩阵与生态控制', 'Canonical 4-Agent + L5 二进制自检 · Heretic 离线权重槽 · 逆向 MCP 生态与五层常开全穿甲'],
+  tasks: ['会话工作台', '实时管理本地 Agent 对话、代码 Diff 与任务进度'],
+  ops: ['Vibe 端口与服务栈', '本机监听端口、进程分组与快速预览'],
+  network: ['网络与分流', 'Clash / Mihomo 单 Agent 节点分流与链路诊断'],
+  tokens: ['用量与遥测', '上下文构成、缓存节省与跨引擎费用统计'],
+  armory: ['武装舱与插件', '热插拔扩展插件与核心内核运行状态'],
+  settings: ['引擎与设置', '本地 Agent 接入、模型配置与远程配对'],
 }
 
 const NAV_ITEMS = [
-  { id: 'tasks', no: '01', label: '会话与看板', shortLabel: '看板', icon: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/>' },
+  { id: 'tasks', no: '01', label: '会话工作台', shortLabel: '会话', icon: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
   { id: 'ops', no: '02', label: '端口与服务', shortLabel: '端口', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
-  { id: 'network', no: '03', label: '网络与绕过', shortLabel: '网络', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
-  { id: 'tokens', no: '04', label: 'Token 遥测', shortLabel: '遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
-  { id: 'armory', no: '05', label: '武装舱·插件', shortLabel: '武装', icon: '<path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/>' },
-  { id: 'settings', no: '06', label: '引擎与控制', shortLabel: '引擎', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
+  { id: 'network', no: '03', label: '网络与分流', shortLabel: '网络', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
+  { id: 'tokens', no: '04', label: '用量统计', shortLabel: '用量', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
+  { id: 'armory', no: '05', label: '插件中心', shortLabel: '插件', icon: '<path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/>' },
+  { id: 'settings', no: '06', label: '引擎设置', shortLabel: '设置', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ]
 
 const VIEW_FACTORIES = {
@@ -39,7 +39,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '22.0.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '22.1.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -84,7 +84,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const shell = document.createElement('div')
   shell.className = 'al-shell' + (store.state.ui.open ? ' is-open' : '')
 
-  // 2A. 独立控制台侧边栏
+  // 2A. Google Material 3 独立控制台导航抽屉
   const sidebar = document.createElement('aside')
   sidebar.className = 'al-sidebar'
   sidebar.innerHTML = `
@@ -92,19 +92,20 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       <img src="${apiBase}/__alice/assets/icon.svg" alt="THZH Alice" />
       <div class="al-brand-text">
         <strong>THZH · 爱丽丝</strong>
-        <small>CORE v${version} · :${port}</small>
+        <small>v${version} · :${port}</small>
       </div>
     </div>
     <button type="button" class="al-cmd-trigger" data-act="open-palette">
-      <span>检索 / 命令</span>
+      <span class="al-cmd-inner">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        <span>搜索或命令...</span>
+      </span>
       <kbd class="al-kbd">Ctrl+K</kbd>
     </button>
     <nav class="al-nav" aria-label="控制台导航">
-      <div class="al-nav-sec">Workspace</div>
       ${NAV_ITEMS.map((n) => `
         <button type="button" class="al-nav-btn" data-nav="${n.id}" title="${n.label}" aria-controls="al-panel-${n.id}">
-          <span class="al-nav-no">${n.no}</span>
-          <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${n.icon}</svg>
+          <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${n.icon}</svg>
           <span class="al-nav-label">${n.label}</span>
           ${n.id !== 'settings' ? `<span class="al-nav-pill" data-pill="${n.id}">--</span>` : ''}
         </button>
@@ -112,13 +113,13 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     </nav>
     <div class="al-side-ft">
       <div class="al-theme-seg" role="group" aria-label="界面主题">
-        <button type="button" data-theme-btn="light">纸</button>
-        <button type="button" data-theme-btn="dark">墨</button>
+        <button type="button" data-theme-btn="light">浅色</button>
+        <button type="button" data-theme-btn="dark">深色</button>
         <button type="button" data-theme-btn="auto">自动</button>
       </div>
       <div class="al-sys-box">
         <div class="al-sys-line">
-          <span style="display:inline-flex;align-items:center;gap:6px"><span class="al-hud-dot" data-side-dot></span><b data-side-state>代理在线</b></span>
+          <span style="display:inline-flex;align-items:center;gap:6px"><span class="al-hud-dot" data-side-dot></span><b data-side-state>在线</b></span>
           <span class="al-mono" data-side-pid>PID --</span>
         </div>
         <div class="al-sys-line" style="color:var(--ink-3)">
@@ -126,8 +127,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
           <span class="al-mono" data-side-reqs>0 req</span>
         </div>
         <div class="al-sys-acts">
-          <button type="button" class="al-btn al-btn-sm" data-act="copy-codex">复制 Codex</button>
-          <button type="button" class="al-btn al-btn-sm" data-act="reload">热重载</button>
+          <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="copy-codex">复制 Codex</button>
+          <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="reload">重载</button>
         </div>
       </div>
     </div>
@@ -169,31 +170,39 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const body = document.createElement('div')
   body.className = 'al-body'
 
-  // v20.0 cc-switch × DSH「光之剑 · 全机 Agent 指挥甲板」（常驻全机运行态感知 + 一键接管 Anti/Codex/DSH + 光之剑充能光带）
+  // v22.1 Google Material 3 极简折叠状态栏（默认单行 40px 释放主视野，按需展开本机 Agent 快速接入）
   const readyStrip = document.createElement('div')
   readyStrip.className = 'al-ready-strip al-agent-deck'
+  let deckExpanded = false
   readyStrip.innerHTML = `
     <div class="al-deck-top">
-      <div class="al-ready-lamps" role="group" aria-label="光之剑与工作环境状态">
-        <span class="al-sword-pill" data-sword-pill><i class="al-sword-dot"></i><b data-sword-txt>光之剑就绪 · 爱丽丝人设</b></span>
-        <button type="button" class="al-lamp" data-lamp="core" title="查看核心与引擎状态"><i class="al-lamp-dot"></i><span>核心</span><b data-lamp-v="core">在线</b></button>
-        <button type="button" class="al-lamp" data-lamp="agents" title="前往引擎矩阵"><i class="al-lamp-dot"></i><span>引擎</span><b data-lamp-v="agents">--</b></button>
-        <button type="button" class="al-lamp" data-lamp="net" title="前往网络与地域绕过"><i class="al-lamp-dot"></i><span>网络</span><b data-lamp-v="net">--</b></button>
-        <button type="button" class="al-lamp" data-lamp="ops" title="前往端口与服务操作台"><i class="al-lamp-dot"></i><span>端口</span><b data-lamp-v="ops">--</b></button>
+      <div class="al-ready-lamps" role="group" aria-label="环境状态">
+        <span class="al-sword-pill" data-sword-pill><i class="al-sword-dot"></i><b data-sword-txt>就绪</b></span>
+        <button type="button" class="al-lamp" data-lamp="agents" title="前往引擎设置"><i class="al-lamp-dot"></i><span>引擎</span><b data-lamp-v="agents">--</b></button>
+        <button type="button" class="al-lamp" data-lamp="net" title="前往网络与分流"><i class="al-lamp-dot"></i><span>网络</span><b data-lamp-v="net">--</b></button>
+        <button type="button" class="al-lamp" data-lamp="ops" title="前往端口与服务"><i class="al-lamp-dot"></i><span>端口</span><b data-lamp-v="ops">--</b></button>
       </div>
       <div class="al-ready-acts">
-        <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="wire-all-agents" title="一键打通 Antigravity / Codex / DSH / Claude">⚡ 全员接管</button>
-        <button type="button" class="al-btn al-btn-sm" data-act="one-click-verify">自检</button>
-        <button type="button" class="al-btn al-btn-sm" data-act="open-report">战报 ↗</button>
+        <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-deck" aria-expanded="false">Agent 状态 ▾</button>
+        <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="wire-all-agents" title="一键打通 Antigravity / Codex / DSH / Claude">全员接管</button>
+        <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="one-click-verify">自检</button>
       </div>
     </div>
-    <div class="al-deck-agents" data-deck-agents aria-label="本机运行中 Agent 快速接管栏"></div>
+    <div class="al-deck-agents" data-deck-agents style="display:none" aria-label="本机运行中 Agent 快速接管栏"></div>
     <div class="al-charge-rail" data-charge-rail aria-hidden="true"><span class="al-charge-beam"></span></div>
   `
   const deckAgentsEl = readyStrip.querySelector('[data-deck-agents]')
+  const deckToggleBtn = readyStrip.querySelector('[data-act="toggle-deck"]')
   let lastDeckSig = ''
 
   readyStrip.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-act="toggle-deck"]')) {
+      deckExpanded = !deckExpanded
+      deckAgentsEl.style.display = deckExpanded ? '' : 'none'
+      deckToggleBtn.setAttribute('aria-expanded', deckExpanded ? 'true' : 'false')
+      deckToggleBtn.textContent = deckExpanded ? '收起 Agent ▴' : 'Agent 状态 ▾'
+      return
+    }
     const wireBtn = e.target.closest('[data-deck-wire]')
     if (wireBtn) {
       const id = wireBtn.dataset.deckWire
@@ -452,7 +461,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       root.classList.toggle('thzh-light', u.resolvedTheme === 'light')
       if (layout === 'console') {
         document.documentElement.setAttribute('data-theme', u.resolvedTheme)
-        document.documentElement.style.backgroundColor = u.resolvedTheme === 'light' ? '#f4f2ec' : '#0c0d11'
+        document.documentElement.style.backgroundColor = u.resolvedTheme === 'light' ? '#ffffff' : '#131314'
       }
     }
     root.querySelectorAll('[data-theme-btn]').forEach((b) => {
@@ -518,8 +527,9 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     const sc = s.swordCharge || al.swordCharge || { phase: 'idle' }
     const isCharging = sc.phase === 'charging'
     const isFired = sc.phase === 'fired'
-    // v20.0 顶部 cc-switch 风格「全机 Agent 指挥甲板」+ 光之剑充能光带实时更新
+    // v22.1 极简状态条仅在首页工作台与端口页显示，其他分析/设置页彻底释放顶部空间
     if (layout === 'console') {
+      readyStrip.style.display = (u.tab === 'tasks' || u.tab === 'ops') ? '' : 'none'
       const setLamp = (id, stateCls, text) => {
         const el = readyStrip.querySelector(`[data-lamp="${id}"]`)
         if (!el) return
@@ -548,10 +558,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
         swordPill.classList.toggle('is-charging', isCharging)
         swordPill.classList.toggle('is-fired', isFired)
         setText(swordTxt, isCharging
-          ? `⚡ 光之剑正在充能...${sc.kind ? ' (' + sc.kind + ')' : ''}`
+          ? `充能中${sc.kind ? ' · ' + sc.kind : ''}`
           : isFired
-            ? '⚡ 光之剑已击穿'
-            : '光之剑就绪 · 爱丽丝人设')
+            ? '已就绪'
+            : (s.connected ? '内核在线' : '未连接'))
       }
       if (chargeRail) {
         chargeRail.classList.toggle('is-charging', isCharging || isStreaming)
