@@ -73,11 +73,10 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
   let revision = 0
   let inflight = null
   let lastSig = ''
-  let lastTouchAt = 0
+  let lastOpsViewAt = 0
   let timer = null
 
   const runSample = async (force = false) => {
-    lastTouchAt = Date.now()
     if (!force && sampledAt > 0 && Date.now() - sampledAt < 15000) {
       return rawAll
     }
@@ -100,11 +99,12 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
     return inflight
   }
 
-  // 仅在近期实际访问过 Ops 视图（且有订阅者或 30s 内被读取）时才后台采样，避免空闲常驻 SSE 持续冷启动 PowerShell/WMI
+  // 仅当用户真正在近 25s 内主动访问过 Ops 视图 (getSnapshot) 且有活跃 SSE 订阅者时才后台增量刷新；
+  // 严禁在 runSample 内重置 lastOpsViewAt，彻底杜绝无人查看时每 20s 死循环拉起子进程！
   timer = setInterval(() => {
-    const recentlyTouched = lastTouchAt > 0 && (Date.now() - lastTouchAt < 30000)
+    const opsRecentlyViewed = lastOpsViewAt > 0 && (Date.now() - lastOpsViewAt < 25000)
     const activeSub = typeof hasSubscribers === 'function' ? hasSubscribers() : false
-    if (recentlyTouched && (activeSub || (Date.now() - lastTouchAt < 30000))) {
+    if (opsRecentlyViewed && activeSub) {
       runSample(false)
     }
   }, 20000)
@@ -112,6 +112,7 @@ export function createOpsSampler({ alicePort = 50100, onDelta, hasSubscribers })
 
   return {
     async getSnapshot({ force = false, includeInternal = false } = {}) {
+      lastOpsViewAt = Date.now()
       await runSample(force)
       return { ok: true, revision, sampledAt, ...projectOpsView(rawAll, includeInternal) }
     },

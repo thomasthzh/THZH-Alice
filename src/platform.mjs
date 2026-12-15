@@ -218,25 +218,38 @@ export async function scanListeningServices(selfPort = 50100, { includeInternal 
   const rawItems = []
 
   if (IS_WIN) {
-    const psScript = [
-      '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;',
-      '$c=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue|Where-Object{$_.LocalPort -ge 1024});',
-      '$pids=@($c.OwningProcess|Sort-Object -Unique);',
-      '$p=@{};',
-      'if($pids.Count -gt 0){',
-      '  $flt=($pids|ForEach-Object{"ProcessId=$_"}) -join " OR ";',
-      '  Get-CimInstance Win32_Process -Filter $flt -ErrorAction SilentlyContinue|ForEach-Object{',
-      '    $cpuSec=[math]::Round(([double]$_.KernelModeTime+[double]$_.UserModeTime)/1e7,1);',
-      '    $st=if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString("o")}else{""};',
-      '    $p[$_.ProcessId]=@{n=$_.Name;cmd=$_.CommandLine;mem=[math]::Round($_.WorkingSetSize/1MB);cpu=$cpuSec;st=$st}',
-      '  }',
-      '}',
-      '$out=$c|ForEach-Object{$info=$p[$_.OwningProcess];[PSCustomObject]@{port=$_.LocalPort;addr=$_.LocalAddress;pid=$_.OwningProcess;name=if($info){$info.n}else{"unknown"};cmd=if($info){$info.cmd}else{""};mem=if($info){$info.mem}else{0};cpu=if($info){$info.cpu}else{0};startTime=if($info){$info.st}else{""}}};',
-      'if($null -eq $out){"[]"}else{$out|ConvertTo-Json -Compress}',
-    ].join(' ')
-    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 5000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 })
-    const parsed = JSON.parse((stdout || '[]').trim() || '[]')
-    rawItems.push(...(Array.isArray(parsed) ? parsed : [parsed]))
+    // v21.0.2 改用轻量原生 netstat.exe + tasklist.exe（~35ms，零 CLR 冷启动、零弹窗抢焦点！）
+    const [netRes, taskRes] = await Promise.all([
+      execFileAsync('netstat.exe', ['-ano', '-p', 'tcp'], { timeout: 3000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }).catch(() => ({ stdout: '' })),
+      execFileAsync('tasklist.exe', ['/FO', 'CSV', '/NH'], { timeout: 3000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }).catch(() => ({ stdout: '' })),
+    ])
+    const procMap = new Map()
+    for (const line of String(taskRes.stdout || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^"([^"]+)","(\d+)","[^"]*","[^"]*","([^"]*)"/)
+      if (!m) continue
+      const pid = Number(m[2]) || 0
+      const memKb = Number(String(m[3] || '').replace(/[^\d]/g, '')) || 0
+      if (pid > 0) procMap.set(pid, { name: m[1], mem: Math.round(memKb / 1024) })
+    }
+    for (const line of String(netRes.stdout || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i)
+      if (!m) continue
+      const port = Number(m[2]) || 0
+      const pid = Number(m[3]) || 0
+      if (port < 1024 || pid <= 0) continue
+      const addr = m[1].replace(/^\[|\]$/g, '')
+      const info = procMap.get(pid)
+      rawItems.push({
+        port,
+        addr,
+        pid,
+        name: info?.name || 'unknown',
+        cmd: pid === process.pid ? 'thzh-alice proxy.mjs' : '',
+        mem: info?.mem || 0,
+        cpu: 0,
+        startTime: '',
+      })
+    }
   } else {
     const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN', '-F', 'pcn'], { timeout: 4000, maxBuffer: 2 * 1024 * 1024 })
     let curPid = 0

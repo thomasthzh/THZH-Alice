@@ -9,12 +9,11 @@
  *  4. 追踪实时网络事件账本：地区锁剥离次数 (geoStripped)、400 地区拒绝次数 (location400)、
  *     本地坏代理自动直连回退次数 (directFallbacks)，并支持一键向 Clash Controller 切至推荐支持地区节点！
  */
-import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import tls from 'node:tls'
-import { homedir } from 'node:os'
+import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { evaluateEgressSnapshot } from './egress-guard.mjs'
 
@@ -175,29 +174,19 @@ function maskIpForDisplay(ip) {
 }
 
 function detectTunAdapterAsync() {
-  return new Promise((resolve) => {
-    if (process.platform === 'win32') {
-      execFile('powershell.exe', [
-        '-NoProfile', '-Command',
-        "Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -match 'Mihomo|Clash|Meta|Wintun|Sing' -or $_.InterfaceDescription -match 'Wintun|Clash|Mihomo') } | Select-Object -First 1 -ExpandProperty Name",
-      ], { encoding: 'utf8', timeout: 3000, windowsHide: true }, (err, stdout) => {
-        const name = String(stdout || '').trim()
-        resolve({ hasTun: Boolean(!err && name), adapterName: name })
-      })
-      return
+  // v21.0.2 零子进程纯内存探测（os.networkInterfaces），0ms 且绝不拉起外部终端进程抢焦点！
+  try {
+    const nics = networkInterfaces() || {}
+    for (const [name, addrs] of Object.entries(nics)) {
+      if (!Array.isArray(addrs) || !addrs.length) continue
+      const hasNonInternal = addrs.some((a) => a && !a.internal)
+      if (!hasNonInternal) continue
+      if (/^(?:utun\d+|tun\d+|Mihomo|Clash|Meta|Wintun|Sing)/i.test(name) || /mihomo|clash|wintun|sing-?box/i.test(name)) {
+        return Promise.resolve({ hasTun: true, adapterName: name })
+      }
     }
-    if (process.platform === 'darwin') {
-      execFile('scutil', ['--nwi'], { encoding: 'utf8', timeout: 2500 }, (err, stdout) => {
-        const m = !err && String(stdout || '').match(/\b(utun\d+)\b/i)
-        resolve({ hasTun: Boolean(m), adapterName: m ? m[1] : '' })
-      })
-      return
-    }
-    execFile('ip', ['-o', 'link', 'show', 'up'], { encoding: 'utf8', timeout: 2500 }, (err, stdout) => {
-      const m = !err && String(stdout || '').match(/\b((?:tun|mihomo|sing|meta|utun)[A-Za-z0-9_-]*)\b/i)
-      resolve({ hasTun: Boolean(m), adapterName: m ? m[1] : '' })
-    })
-  })
+  } catch {}
+  return Promise.resolve({ hasTun: false, adapterName: '' })
 }
 
 /** 自动发现本机 Clash Verge / Mihomo External Controller（绝不泄露 secret 至前端或日志） */

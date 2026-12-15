@@ -96,7 +96,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '21.0.1'
+export const ALICE_VERSION = '21.0.2'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -2406,7 +2406,7 @@ export function startAliceProxy(options = {}) {
 
   const refreshProxyIfStale = async (force = false) => {
     if (options.proxyUrl !== undefined) return getProxyUrl()
-    if (!force && Date.now() - proxyCheckedAt < 30000) return getProxyUrl()
+    if (!force && Date.now() - proxyCheckedAt < 300000) return getProxyUrl()
     proxyCheckedAt = Date.now()
     const next = await resolveSystemProxyAsync(cfg.proxy)
     if (next !== proxyUrl) {

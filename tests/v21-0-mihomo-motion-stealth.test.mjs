@@ -297,8 +297,21 @@ test('v21.0 UI Bundle Integrity: el() helper + motion.mjs + Mihomo view compile 
   assert.doesNotThrow(() => new Function(bundle.js))
 
   // Verify standalone console HTML shell stays <4KB and embeds anti-black-screen boot guard
-  const html = buildStandaloneConsoleHtml({ version: '21.0.1', port: 50100, ipcToken: 'tok', cssHash: bundle.cssHash, jsHash: bundle.jsHash })
+  const html = buildStandaloneConsoleHtml({ version: '21.0.2', port: 50100, ipcToken: 'tok', cssHash: bundle.cssHash, jsHash: bundle.jsHash })
   assert.ok(Buffer.byteLength(html, 'utf8') < 4096, `Console HTML must stay <4KB, got ${Buffer.byteLength(html, 'utf8')}B`)
   assert.ok(html.includes('__ALICE_BOOT_FAIL__'), 'Console HTML must include anti-black-screen boot guard')
   assert.ok(html.includes('onerror="window.__ALICE_BOOT_FAIL__'), 'Script tag must trap asset load failures')
+})
+
+test('v21.0.2 Anti-Focus-Steal: zero periodic powershell.exe in ops/network & ops sampler never self-resets idle timer', async () => {
+  const samplerSrc = readFileSync(join(process.cwd(), 'src', 'ops', 'sampler.mjs'), 'utf8')
+  const netSrc = readFileSync(join(process.cwd(), 'src', 'net', 'network-intel.mjs'), 'utf8')
+  const platSrc = readFileSync(join(process.cwd(), 'src', 'platform.mjs'), 'utf8')
+
+  assert.doesNotMatch(netSrc, /powershell\.exe/i, 'network-intel.mjs must use zero-subprocess os.networkInterfaces(), never powershell.exe')
+  assert.match(samplerSrc, /lastOpsViewAt/, 'ops/sampler.mjs must separate external Ops view touch from internal runSample()')
+  const runSampleBody = samplerSrc.slice(samplerSrc.indexOf('const runSample'), samplerSrc.indexOf('timer = setInterval'))
+  assert.doesNotMatch(runSampleBody, /lastOpsViewAt\s*=/, 'runSample() must NEVER reset lastOpsViewAt (prevents infinite 20s polling loop)')
+  const scanBody = platSrc.slice(platSrc.indexOf('export async function scanListeningServices'), platSrc.indexOf('export async function readProcessStartIdentity'))
+  assert.doesNotMatch(scanBody, /powershell\.exe/i, 'scanListeningServices() must NEVER spawn powershell.exe')
 })

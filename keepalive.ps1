@@ -13,4 +13,11 @@ if ($listen) { exit 0 }
 
 New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
 "$(Get-Date -Format s) 50100 无人监听 → 拉起 Alice" | Add-Content $Log -Encoding utf8
-Start-Process -FilePath 'C:\Program Files\nodejs\node.exe' -ArgumentList (Join-Path $Root 'src\proxy.mjs') -WorkingDirectory $Root -WindowStyle Hidden
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = 'C:\Program Files\nodejs\node.exe'
+$psi.Arguments = '"' + (Join-Path $Root 'src\proxy.mjs') + '"'
+$psi.WorkingDirectory = $Root
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+[System.Diagnostics.Process]::Start($psi) | Out-Null
