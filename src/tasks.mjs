@@ -7,8 +7,10 @@ export {
   createRadarController,
   detectSessionState,
   detectWorkspaceCollisions,
+  listThreadSources,
   loadPins,
   normalizeWorkspacePath,
+  resolveThreadSource,
   savePins,
   scanTasks,
 } from './radar/index.mjs'

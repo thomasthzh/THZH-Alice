@@ -193,6 +193,11 @@ export function scanDshSessions({ dshSessionsDir, nowMs, pins, aliases }) {
       isSubagent: false,
       isRecentDone: state === 'done' && item.mtime >= recentCutoff,
       pinned: Boolean(pins[item.id]),
+      _source: {
+        logPath: item.file,
+        brainDir: '',
+        rawId: item.id.replace(/^dsh:/, ''),
+      },
     })
   }
   return out

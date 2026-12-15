@@ -95,16 +95,23 @@ async function main() {
   mkdirSync(dshSessionsDir, { recursive: true })
 
   writeFileSync(join(brainDir, agId1, '.system_generated', 'logs', 'transcript.jsonl'), [
-    JSON.stringify({ type: 'USER_INPUT', content: `重构 ${wsReal}\\src\\ui Shadow DOM 前端与双主题 Token` }),
-    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'RUNNING', tool_calls: [{ name: 'ask_question', arguments: { questions: [{ question: '是否直接启用 Archive Paper 暖纸主题并发布 v14.0.0？' }] } }] }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: '2026-12-16T04:10:00Z', content: `重构 \`${wsReal}\` T3 Code 三栏会话工作台` }),
+    JSON.stringify({ type: 'VIEW_FILE', source: 'MODEL', status: 'DONE', created_at: '2026-12-16T04:10:15Z', tool_calls: [{ name: 'read_file' }] }),
+    JSON.stringify({ type: 'EDIT_FILE', source: 'MODEL', status: 'DONE', created_at: '2026-12-16T04:10:40Z', tool_calls: [{ name: 'edit_file' }] }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: '2026-12-16T04:11:05Z', content: '已完成 **T3 Code × AliceIsWatching** 三栏会话工作台重构：\n- 左栏支持按项目分组、标题过滤与跨会话全文检索\n- 中栏支持实时对话阅读、折叠工具活动组与 `/` `@` Composer\n- 右栏可一键展开 Git Diff 审查与任务成果抽屉\n\n```js\nconst res = await transport.loadThread(taskId)\n```' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'RUNNING', tool_calls: [{ name: 'ask_question', arguments: { questions: [{ question: '是否直接启用 Archive Paper 暖纸主题并发布 v22.0.0？' }] } }] }),
   ].join('\n'))
+  writeFileSync(join(brainDir, agId1, 'task.md'), '# 任务清单\n- [x] 完成四引擎反向游标阅读器\n- [x] 完成零 PowerShell Git Diff 服务\n- [/] 验证 T3 Code 三栏工作台视觉门禁\n- [ ] 构建 v22.0.0 桌面安装包\n', 'utf8')
   writeFileSync(join(brainDir, agId2, '.system_generated', 'logs', 'transcript.jsonl'), [
-    JSON.stringify({ type: 'USER_INPUT', content: `审计 ${wsReal}\\src\\proxy.mjs 零 499 SSE 保活通道` }),
-    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', content: '已完成零 499 保活测试并通过 24 项用例。' }),
+    JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: `审计 ${wsReal}\\src\\proxy.mjs 零 499 SSE 保活通道` }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: '已完成零 499 保活测试并通过 24 项用例。' }),
   ].join('\n'))
   writeFileSync(join(codexSessionsDir, 'rollout-2026-12-07-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl'), [
-    JSON.stringify({ type: 'session_meta', payload: { cwd: wsReal, model: 'gpt-6.2-astra' } }),
-    JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: '压力测试 Responses 与 Chat Completions 四方言转译矩阵' } }),
+    JSON.stringify({ type: 'session_meta', payload: { cwd: wsReal, model: 'gpt-6.3-astra' } }),
+    JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'xhigh' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-16T04:12:00Z', payload: { type: 'user_message', message: '压力测试 Responses 与 Chat Completions 四方言转译矩阵' } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-16T04:12:15Z', payload: { type: 'exec_command_end', exit_code: 0 } }),
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-12-16T04:12:30Z', payload: { type: 'agent_message', message: '已通过全部四方言流式压测，零 499 中断，KV-Cache 命中率 78%。' } }),
     JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }),
     JSON.stringify({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command' } }),
   ].join('\n'))
@@ -242,10 +249,18 @@ async function main() {
     trackingAlive = false
     assert.equal(aliveCallsAfterReady, 0, `Expected 0 periodic /__alice/alive calls while SSE healthy, got ${aliveCallsAfterReady}`)
 
-    // 截图 1: 独立控制台 Dark - 01 会话流 + Vibe 项目看板截图
+    // 截图 1: 独立控制台 Dark - 01 T3 Code 三栏会话工作台 + Diff/任务抽屉 + Vibe 项目看板截图
     const radarIcons = await page.locator('.al-task-row .al-agent-ico').count()
     assert.ok(radarIcons >= 4, `Expected >=4 per-agent SVG icons in Radar rows, got ${radarIcons}`)
+    await page.waitForSelector('.al-t3-chat .al-t3-msg', { timeout: 6000 })
+    await page.waitForSelector('.al-t3-composer .al-t3-textarea', { timeout: 6000 })
+    // 展开右侧 Diff/任务成果抽屉验证三栏无溢出并截全貌
+    await page.click('[data-t3-act="toggle-drawer"]')
+    await page.waitForSelector('.al-t3-drawer', { timeout: 6000 })
+    await page.waitForTimeout(350)
     await page.screenshot({ path: join(SHOT_DIR, '01-console-dark-radar.png') })
+    await page.click('[data-t3-act="toggle-drawer"]')
+    await page.waitForTimeout(150)
 
     await page.click('[data-act="toggle-vibe-board"]')
     await page.waitForSelector('.al-vibe-card', { timeout: 6000 })

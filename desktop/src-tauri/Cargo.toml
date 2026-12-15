@@ -1,6 +1,6 @@
 [package]
 name = "thzh-alice-desktop"
-version = "21.0.2"
+version = "22.0.0"
 description = "THZH：上吧爱丽丝！v21.0 旗舰原生桌面指挥软件 · AL-1S Cordis 微内核 · Mihomo 单 Agent 分流 · 光之剑隐身穿甲"
 authors = ["THZH"]
 edition = "2021"

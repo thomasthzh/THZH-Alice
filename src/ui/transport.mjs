@@ -69,10 +69,227 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const d = await fetchJson('/__alice/tasks?' + qs.toString(), { cancelKey: 'tasks' })
     if (d?.aborted || !Array.isArray(d?.tasks)) return d
     store.state.tasksSnap = d
-    if (!u.selectedTaskId && d.tasks.length > 0) {
+    const prevSel = u.selectedTaskId
+    if (!prevSel && d.tasks.length > 0) {
       store.state.ui.selectedTaskId = d.tasks[0].id
     }
     store.notify('tasks')
+    const curSel = store.state.ui.selectedTaskId
+    if (curSel && store.state.ui.taskViewMode !== 'vibe') {
+      if (store.state.threadData.taskId !== curSel) {
+        loadThread(curSel)
+        loadThreadChanges(curSel)
+      }
+    }
+    return d
+  }
+
+  let threadReqSeq = 0
+  let changesReqSeq = 0
+  let diffReqSeq = 0
+  let artifactReqSeq = 0
+  let threadSearchSeq = 0
+
+  const loadThread = async (taskId, { appendOlder = false, silent = false } = {}) => {
+    if (!taskId) return null
+    const mySeq = ++threadReqSeq
+    const cur = store.state.threadData
+    const isSame = cur.taskId === taskId
+    const before = appendOlder && isSame ? Number(cur.before || 0) : -1
+    if (!silent) {
+      store.state.threadData = isSame
+        ? { ...cur, loading: !appendOlder, loadingMore: appendOlder, error: '' }
+        : {
+            taskId,
+            loading: true,
+            loadingMore: false,
+            rev: '',
+            before: 0,
+            more: false,
+            model: '',
+            effort: '',
+            turnStatus: 'unknown',
+            messages: [],
+            artifacts: [],
+            harness: null,
+            hint: '',
+            error: '',
+            work: store.state.threadWorks[taskId] || null,
+          }
+      store.notify('thread')
+    }
+    const qs = new URLSearchParams({ limit: '36' })
+    if (appendOlder && before > 0) qs.set('before', String(before))
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/messages?` + qs.toString(), {
+      cancelKey: appendOlder ? 'thread-more' : 'thread-msg',
+    })
+    if (d?.aborted || mySeq !== threadReqSeq) return d
+    if (!d?.ok) {
+      store.state.threadData = {
+        ...store.state.threadData,
+        taskId,
+        loading: false,
+        loadingMore: false,
+        error: String(d?.error || '读取会话记录失败'),
+      }
+      store.notify('thread')
+      return d
+    }
+    let nextMsgs = Array.isArray(d.messages) ? d.messages : []
+    if (appendOlder && isSame && Array.isArray(cur.messages) && cur.messages.length > 0) {
+      const seen = new Set(cur.messages.map((m) => String(m.id)))
+      const older = nextMsgs.filter((m) => !seen.has(String(m.id)))
+      nextMsgs = [...older, ...cur.messages]
+    }
+    if (d.work) {
+      store.state.threadWorks[taskId] = d.work
+    }
+    store.state.threadData = {
+      taskId,
+      loading: false,
+      loadingMore: false,
+      rev: String(d.rev || ''),
+      before: Number(d.before || 0),
+      more: Boolean(d.more),
+      model: String(d.model || ''),
+      effort: String(d.effort || ''),
+      turnStatus: String(d.turnStatus || 'unknown'),
+      messages: nextMsgs,
+      artifacts: Array.isArray(d.artifacts) ? d.artifacts : [],
+      harness: d.harness || null,
+      hint: String(d.hint || ''),
+      error: '',
+      work: d.work || store.state.threadWorks[taskId] || null,
+    }
+    store.notify('thread')
+    return d
+  }
+
+  const loadThreadChanges = async (taskId, { silent = false } = {}) => {
+    if (!taskId) return null
+    const mySeq = ++changesReqSeq
+    if (!silent) {
+      store.state.threadChanges = {
+        ...store.state.threadChanges,
+        taskId,
+        loading: true,
+      }
+      store.notify('thread')
+    }
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/changes`, { cancelKey: 'thread-changes' })
+    if (d?.aborted || mySeq !== changesReqSeq) return d
+    store.state.threadChanges = {
+      taskId,
+      loading: false,
+      ok: Boolean(d?.ok),
+      error: String(d?.error || ''),
+      branch: String(d?.branch || ''),
+      unstaged: d?.unstaged || { plus: 0, minus: 0, count: 0, files: [] },
+      staged: d?.staged || { plus: 0, minus: 0, count: 0, files: [] },
+    }
+    store.notify('thread')
+    return d
+  }
+
+  const loadThreadDiff = async (taskId, file = '') => {
+    if (!taskId) return null
+    const mySeq = ++diffReqSeq
+    store.state.threadDiff = { taskId, file, loading: true, diff: '', error: '' }
+    store.notify('thread')
+    const qs = file ? ('?file=' + encodeURIComponent(file)) : ''
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/diff${qs}`, { cancelKey: 'thread-diff' })
+    if (d?.aborted || mySeq !== diffReqSeq) return d
+    store.state.threadDiff = {
+      taskId,
+      file: d?.file || file || '(全部变更)',
+      loading: false,
+      diff: String(d?.diff || ''),
+      error: d?.ok ? '' : String(d?.error || '无法读取 Diff'),
+    }
+    store.notify('thread')
+    return d
+  }
+
+  const loadThreadArtifact = async (taskId, name = '') => {
+    if (!taskId || !name) return null
+    const mySeq = ++artifactReqSeq
+    store.state.threadArtifact = { taskId, name, title: name, loading: true, content: '', checklist: null, error: '' }
+    store.notify('thread')
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/artifact?name=${encodeURIComponent(name)}`, { cancelKey: 'thread-art' })
+    if (d?.aborted || mySeq !== artifactReqSeq) return d
+    store.state.threadArtifact = {
+      taskId,
+      name,
+      title: String(d?.title || name),
+      loading: false,
+      content: String(d?.content || ''),
+      checklist: d?.checklist || null,
+      error: d?.ok ? '' : String(d?.error || '读取文档失败'),
+    }
+    store.notify('thread')
+    return d
+  }
+
+  const fetchThreadFiles = async (taskId, q = '') => {
+    if (!taskId) return { ok: true, files: [] }
+    const qs = q ? ('?q=' + encodeURIComponent(q)) : ''
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/files${qs}`, { cancelKey: 'thread-files' })
+    if (d?.aborted) return { ok: true, files: [] }
+    return d?.ok ? d : { ok: false, files: [] }
+  }
+
+  const searchThreadContent = async (query = '', engine = 'all') => {
+    const q = String(query || '').trim()
+    const mySeq = ++threadSearchSeq
+    if (q.length < 2) {
+      store.state.threadSearch = { query: q, loading: false, hits: [] }
+      store.notify('thread')
+      return { ok: true, hits: [] }
+    }
+    store.state.threadSearch = { query: q, loading: true, hits: store.state.threadSearch.hits }
+    store.notify('thread')
+    const qs = new URLSearchParams({ q, engine: engine || 'all', limit: '24' })
+    const d = await fetchJson('/__alice/threads/search?' + qs.toString(), { cancelKey: 'thread-search' })
+    if (d?.aborted || mySeq !== threadSearchSeq) return d
+    store.state.threadSearch = {
+      query: q,
+      loading: false,
+      hits: Array.isArray(d?.hits) ? d.hits : [],
+    }
+    store.notify('thread')
+    return d
+  }
+
+  const sendThreadMessage = async (taskId, payload = {}) => {
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/send`, { method: 'POST', body: payload })
+    if (d?.work) {
+      store.state.threadWorks[taskId] = d.work
+      if (store.state.threadData.taskId === taskId) {
+        store.state.threadData = { ...store.state.threadData, work: d.work }
+      }
+      store.notify('thread')
+    }
+    return d
+  }
+
+  const actThreadWork = async (taskId, action = '') => {
+    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/action`, { method: 'POST', body: { action } })
+    if (d?.work) {
+      store.state.threadWorks[taskId] = d.work
+      if (store.state.threadData.taskId === taskId) {
+        store.state.threadData = { ...store.state.threadData, work: d.work }
+      }
+      store.notify('thread')
+    }
+    return d
+  }
+
+  const createNewCodexThread = async (payload = {}) => {
+    const d = await fetchJson('/__alice/threads/new', { method: 'POST', body: payload })
+    if (d?.ok && d.tempTaskId && d.work) {
+      store.state.threadWorks[d.tempTaskId] = d.work
+      store.notify('thread')
+    }
     return d
   }
 
@@ -362,6 +579,22 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           refreshAgents()
           refreshLiveAgents(true)
           if (store.state.ui.tab === 'settings') refreshMcpHub()
+        } else if (d.kind === 'thread_work' && d.taskId) {
+          store.state.threadWorks[d.taskId] = d.work
+          if (store.state.threadData.taskId === d.taskId) {
+            store.state.threadData = { ...store.state.threadData, work: d.work }
+            if (d.work?.state === 'done' || d.work?.state === 'stopped') {
+              loadThread(d.taskId, { silent: true })
+              loadThreadChanges(d.taskId, { silent: true })
+            }
+          }
+          store.notify('thread')
+        } else if (d.kind === 'thread_created' && d.taskId) {
+          refreshTasks().then(() => {
+            store.setUi({ selectedTaskId: d.taskId, t3NewThreadOpen: false }, 'tasks')
+            loadThread(d.taskId)
+            loadThreadChanges(d.taskId)
+          })
         }
       } catch {}
     })
@@ -410,7 +643,12 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         }
         if (store.state.ui.tab === 'tasks' && store.state.ui.open) {
           refreshTasks()
-          if (store.state.ui.taskViewMode === 'vibe') refreshVibeProjects()
+          if (store.state.ui.taskViewMode === 'vibe') {
+            refreshVibeProjects()
+          } else if (store.state.ui.selectedTaskId) {
+            loadThread(store.state.ui.selectedTaskId, { silent: true })
+            loadThreadChanges(store.state.ui.selectedTaskId, { silent: true })
+          }
         }
       } catch {}
     })
@@ -520,6 +758,15 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshAlive,
     refreshTasks,
     refreshVibeProjects,
+    loadThread,
+    loadThreadChanges,
+    loadThreadDiff,
+    loadThreadArtifact,
+    fetchThreadFiles,
+    searchThreadContent,
+    sendThreadMessage,
+    actThreadWork,
+    createNewCodexThread,
     refreshOps,
     refreshNetwork,
     refreshMihomo,

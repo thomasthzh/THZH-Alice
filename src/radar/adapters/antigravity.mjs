@@ -304,6 +304,11 @@ export function scanAntigravitySessions({ brainDir, convDir, nowMs, pins, aliase
       isSubagent: Boolean(cached.isSubagent),
       isRecentDone: cached.state === 'done' && mtime >= recentCutoff,
       pinned: Boolean(pins[id]),
+      _source: {
+        logPath: transcript,
+        brainDir: join(brainDir, id),
+        rawId: id,
+      },
     })
   }
   return { rows, activeSubagentCount, subagentRunning }

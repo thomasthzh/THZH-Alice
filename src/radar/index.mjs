@@ -22,6 +22,16 @@ export { normalizeWorkspacePath, detectSessionState }
 
 const DEFAULT_FOCUS_WINDOW_MS = 24 * 3600 * 1000
 let globalRevision = 1
+// 服务端私有会话源映射（绝不暴露给公开 /__alice/tasks JSON，严守 Gate 5 隐私契约）
+const threadSources = new Map()
+
+export function resolveThreadSource(id) {
+  return threadSources.get(String(id || '')) || null
+}
+
+export function listThreadSources() {
+  return [...threadSources.values()].sort((a, b) => (b.mtime || 0) - (a.mtime || 0))
+}
 
 export function clearTaskCache() {
   clearAntigravityCache()
@@ -29,6 +39,7 @@ export function clearTaskCache() {
   clearMiniMaxCache()
   clearDshCache()
   clearGitQueueCache()
+  threadSources.clear()
 }
 
 export function loadPins(stateDir) {
@@ -136,6 +147,26 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
   if (codexDir) rows.push(...scanCodexSessions({ codexSessionsDir: codexDir, nowMs, pins, aliases }))
   if (minimaxDir) rows.push(...scanMiniMaxSessions({ minimaxSessionsDir: minimaxDir, nowMs, pins, aliases }))
   if (dshDir) rows.push(...scanDshSessions({ dshSessionsDir: dshDir, nowMs, pins, aliases }))
+
+  // 记录服务端私有 logPath / brainDir 索引，并从公开行对象彻底剥离 _source 字段
+  for (const r of rows) {
+    const src = r._source
+    if (src) {
+      threadSources.set(r.id, {
+        id: r.id,
+        engine: r.engine || r.agent || 'antigravity',
+        title: r.title || r.id,
+        workspace: r.workspace || '',
+        workspacePath: r.workspacePath || '',
+        model: r.model || '',
+        mtime: r.mtime || 0,
+        logPath: src.logPath || '',
+        brainDir: src.brainDir || '',
+        rawId: src.rawId || r.id,
+      })
+      delete r._source
+    }
+  }
 
   const focusCutoff = nowMs - DEFAULT_FOCUS_WINDOW_MS
   let archivedCount = 0
@@ -320,6 +351,18 @@ export function createRadarController({ stateDir, onDelta, codexSessionsDir, min
         activeProjects: [...new Set(snap.tasks.filter((t) => t.state === 'running').map((t) => t.workspace))].slice(0, 3),
         askingProjects: [...new Set(snap.tasks.filter((t) => t.state === 'asking').map((t) => t.workspace))].slice(0, 3),
       }
+    },
+    resolveThreadSource(id) {
+      let src = resolveThreadSource(id)
+      if (!src) {
+        refreshAndNotify(false)
+        src = resolveThreadSource(id)
+      }
+      return src
+    },
+    listThreadSources() {
+      if (threadSources.size === 0) refreshAndNotify(false)
+      return listThreadSources()
     },
     close() {
       if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null }

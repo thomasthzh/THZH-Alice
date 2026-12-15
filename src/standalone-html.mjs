@@ -7,11 +7,11 @@
  *  2. 通过带内容哈希的外部预压缩资产 /__alice/assets/alice-ui.<hash>.{css,js} 强缓存加载，HTML 壳体 < 2KB。
  *  3. 侧边栏、52px 顶栏、五视图画布与 Command Palette 全部运行在单一 mountAliceApp(layout: 'console') 中。
  */
-export function buildStandaloneConsoleHtml({ version = '21.0.1', port = 50100, ipcToken = '', cssHash = '', jsHash = '' }) {
+export function buildStandaloneConsoleHtml({ version = '22.0.0', port = 50100, ipcToken = '', cssHash = '', jsHash = '' }) {
   const cssUrl = cssHash ? `/__alice/assets/alice-ui.${cssHash}.css` : '/__alice/assets/alice-ui.css'
   const jsUrl = jsHash ? `/__alice/assets/alice-ui.${jsHash}.js` : '/__alice/assets/alice-ui.js'
   const safeTok = JSON.stringify(String(ipcToken || ''))
-  const safeVer = JSON.stringify(String(version || '21.0.1'))
+  const safeVer = JSON.stringify(String(version || '22.0.0'))
   const p = Number(port || 50100)
 
   return `<!doctype html>

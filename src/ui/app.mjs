@@ -13,7 +13,7 @@ import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
 
 const TAB_META = {
-  tasks: ['会话与工作看板', '四引擎增量雷达 · Vibe 项目看板（会话 + Git + 同项目端口联动）与跨引擎交接'],
+  tasks: ['T3 会话与 Agent 工作台', 'T3 Code 三栏线程工作台 · 四引擎实时对话阅读、Git Diff 审查、Codex app-server 续跑审批与 Vibe 看板联动'],
   ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
   network: ['网络一体化与节点分流', 'Clash Verge / Mihomo 单 Agent 独立节点路由 · 免 TUN 拓扑与叠车诊断 · 账号地区锁剥离 (GEO-STRIP)'],
   tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
@@ -39,7 +39,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '21.0.2', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '22.0.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 

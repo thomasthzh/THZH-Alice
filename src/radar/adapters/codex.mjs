@@ -190,6 +190,11 @@ export function scanCodexSessions({ codexSessionsDir, nowMs, pins, aliases }) {
       isSubagent: false,
       isRecentDone: state === 'done' && f.mtime >= recentCutoff,
       pinned: Boolean(pins[id]),
+      _source: {
+        logPath: f.full,
+        brainDir: '',
+        rawId: idMatch ? idMatch[1] : id.replace(/^codex:/, ''),
+      },
     })
   }
   return out

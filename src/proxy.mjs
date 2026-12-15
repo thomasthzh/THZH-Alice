@@ -18,6 +18,9 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { buildHandoffCapsule, createRadarController, loadPins, savePins, scanTasks } from './tasks.mjs'
+import { readAntigravityArtifact, readThreadMessages, searchThreadTranscripts } from './radar/thread-reader.mjs'
+import { getWorkspaceChanges, getWorkspaceFileDiff, listWorkspaceFiles } from './radar/thread-git.mjs'
+import { createThreadActionBridge } from './radar/codex-bridge.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from './state-store.mjs'
 import {
   killLocalProcess,
@@ -96,7 +99,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '21.0.2'
+export const ALICE_VERSION = '22.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -2463,6 +2466,17 @@ export function startAliceProxy(options = {}) {
       })
     },
   })
+  const threadBridge = createThreadActionBridge({
+    stateDir,
+    codexBin: options.codexBin || '',
+    spawnImpl: options.codexSpawnImpl,
+    onWorkChanged: (taskId, work) => {
+      broadcastSse('pulse', { kind: 'thread_work', taskId, work })
+    },
+    onThreadCreated: ({ taskId, threadId, workspacePath }) => {
+      broadcastSse('pulse', { kind: 'thread_created', taskId, threadId, workspacePath })
+    },
+  })
   const opsSampler = createOpsSampler({
     alicePort: cfg.port || 50100,
     hasSubscribers: () => sseClients.size > 0,
@@ -3809,6 +3823,88 @@ export function startAliceProxy(options = {}) {
       }), allowTs)
     }
 
+    // v22.0 T3 Code × AliceIsWatching 实时会话工作台控制面（读正文 / 查成果 / Git Diff / @文件 / Codex app-server 续跑审批）
+    if (reqPathOnly === '/__alice/threads/search' && req.method === 'GET') {
+      const u = new URL(reqUrl, 'http://127.0.0.1')
+      const q = u.searchParams.get('q') || ''
+      const engine = u.searchParams.get('engine') || 'all'
+      const limit = Number(u.searchParams.get('limit') || 20)
+      return sendJson(req, res, 200, searchThreadTranscripts(radarController.listThreadSources(), q, { engine, limit }), allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/threads/new' && req.method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
+        const result = threadBridge.createNewThread(body || {})
+        return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
+      } catch (e) {
+        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    const threadMatch = reqPathOnly.match(/^\/__alice\/threads\/([^/]+)\/(messages|artifact|changes|diff|files|work|send|action)$/)
+    if (threadMatch) {
+      let threadId = threadMatch[1]
+      try { threadId = decodeURIComponent(threadId) } catch {}
+      const sub = threadMatch[2]
+      const u = new URL(reqUrl, 'http://127.0.0.1')
+
+      if (sub === 'work' && req.method === 'GET') {
+        return sendJson(req, res, 200, threadBridge.getWork(threadId), allowTs)
+      }
+      if (sub === 'action' && req.method === 'POST') {
+        try {
+          const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
+          const result = threadBridge.act(threadId, body?.action || '')
+          return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
+        } catch (e) {
+          return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+        }
+      }
+
+      const source = radarController.resolveThreadSource(threadId)
+      if (!source) {
+        return sendJson(req, res, 404, { ok: false, error: 'thread-not-found', id: threadId }, allowTs)
+      }
+
+      if (sub === 'messages' && req.method === 'GET') {
+        const beforeRaw = u.searchParams.get('before')
+        const before = (beforeRaw !== null && beforeRaw !== '' && Number.isFinite(Number(beforeRaw))) ? Number(beforeRaw) : -1
+        const limit = Number(u.searchParams.get('limit') || 36)
+        const payload = readThreadMessages(source, { before, limit })
+        payload.work = threadBridge.getWork(threadId).work
+        return sendJson(req, res, payload.ok ? 200 : 500, payload, allowTs)
+      }
+      if (sub === 'artifact' && req.method === 'GET') {
+        const name = u.searchParams.get('name') || ''
+        const payload = readAntigravityArtifact(source.brainDir, name)
+        return sendJson(req, res, payload.ok ? 200 : 400, payload, allowTs)
+      }
+      if (sub === 'changes' && req.method === 'GET') {
+        const payload = await getWorkspaceChanges(source.workspacePath)
+        return sendJson(req, res, 200, payload, allowTs)
+      }
+      if (sub === 'diff' && req.method === 'GET') {
+        const file = u.searchParams.get('file') || ''
+        const payload = await getWorkspaceFileDiff(source.workspacePath, file)
+        return sendJson(req, res, 200, payload, allowTs)
+      }
+      if (sub === 'files' && req.method === 'GET') {
+        const q = u.searchParams.get('q') || ''
+        const payload = await listWorkspaceFiles(source.workspacePath, q)
+        return sendJson(req, res, 200, payload, allowTs)
+      }
+      if (sub === 'send' && req.method === 'POST') {
+        try {
+          const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
+          const result = threadBridge.sendTurn(source, body || {})
+          return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
+        } catch (e) {
+          return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+        }
+      }
+    }
+
     if (reqUrl === '/__alice/handoff' && req.method === 'POST') {
       try {
         const { taskId, targetAgent } = JSON.parse((await readBody(req)).toString('utf8'))
@@ -4711,6 +4807,7 @@ export function startAliceProxy(options = {}) {
     try { pipeline.dispose() } catch {}
     try { kernel.dispose() } catch {}
     try { radarController.close() } catch {}
+    try { threadBridge.dispose() } catch {}
     try { opsSampler.close() } catch {}
     try { workerPool.close() } catch {}
     try { instanceLease?.close() } catch {} ; instanceLease = null

@@ -227,6 +227,11 @@ export function scanMiniMaxSessions({ minimaxSessionsDir, nowMs, pins, aliases }
       isSubagent: false,
       isRecentDone: state === 'done' && d.mtime >= recentCutoff,
       pinned: Boolean(pins[id]),
+      _source: {
+        logPath: d.msgFile,
+        brainDir: d.full,
+        rawId: rawSessionId,
+      },
     })
   }
   return out
