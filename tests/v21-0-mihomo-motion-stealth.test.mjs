@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { isAstraRefusalOrDrift, shapeAstraBody } from '../src/astra-engine.mjs'
 import { shapeBody, startAliceProxy } from '../src/proxy.mjs'
+import { buildStandaloneConsoleHtml } from '../src/standalone-html.mjs'
 import { getUiBundleAssets } from '../src/ui/bundle.mjs'
 import {
   ALICE_AGENT_LISTENERS,
@@ -294,4 +295,10 @@ test('v21.0 UI Bundle Integrity: el() helper + motion.mjs + Mihomo view compile 
   assert.doesNotMatch(bundle.css, /!important/i, 'CSS must contain ZERO !important declarations')
   // Verify entire concatenated JS bundle parses with zero SyntaxError
   assert.doesNotThrow(() => new Function(bundle.js))
+
+  // Verify standalone console HTML shell stays <4KB and embeds anti-black-screen boot guard
+  const html = buildStandaloneConsoleHtml({ version: '21.0.1', port: 50100, ipcToken: 'tok', cssHash: bundle.cssHash, jsHash: bundle.jsHash })
+  assert.ok(Buffer.byteLength(html, 'utf8') < 4096, `Console HTML must stay <4KB, got ${Buffer.byteLength(html, 'utf8')}B`)
+  assert.ok(html.includes('__ALICE_BOOT_FAIL__'), 'Console HTML must include anti-black-screen boot guard')
+  assert.ok(html.includes('onerror="window.__ALICE_BOOT_FAIL__'), 'Script tag must trap asset load failures')
 })

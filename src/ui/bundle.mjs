@@ -7,7 +7,7 @@
  *  3. 计算 SHA-256 内容哈希供独立控制台强缓存与 IDE Shadow DOM 热挂载复用。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -61,7 +61,18 @@ let cachedBundle = null
 
 export function getUiBundleAssets() {
   const uiDir = getUiDir()
-  const allFiles = [...CSS_FILES, ...JS_FILES].map((f) => join(uiDir, f))
+  // 自动发现 src/ui/ 下新增的辅助模块（排除 bundle.mjs 与已在 JS_FILES 中排序的模块），杜绝跨版本热更缺模块黑屏！
+  const jsList = [...JS_FILES]
+  try {
+    const extras = readdirSync(uiDir)
+      .filter((f) => f.endsWith('.mjs') && f !== 'bundle.mjs' && !jsList.includes(f))
+      .sort()
+    if (extras.length) {
+      const appIdx = jsList.indexOf('app.mjs')
+      jsList.splice(appIdx >= 0 ? appIdx : jsList.length, 0, ...extras)
+    }
+  } catch {}
+  const allFiles = [...CSS_FILES, ...jsList].map((f) => join(uiDir, f))
   let mtimeSig = ''
   for (const fp of allFiles) {
     try { mtimeSig += statSync(fp).mtimeMs + '|' } catch {}
@@ -72,7 +83,7 @@ export function getUiBundleAssets() {
 
   const rawCss = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
   const css = minifyCssSafe(rawCss)
-  const jsBody = JS_FILES.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
+  const jsBody = jsList.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
 
   const js = `/* THZH-Alice v15.2 Modular UI Runtime (zero-dep) */
 (function(global){

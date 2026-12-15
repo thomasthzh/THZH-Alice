@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "THZH Alice",
-  "version": "21.0.0",
+  "version": "21.0.1",
   "identifier": "com.thzh.alice",
   "build": {
     "frontendDist": "../ui"

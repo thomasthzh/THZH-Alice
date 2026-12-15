@@ -315,24 +315,36 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   shell.append(sidebar, workspace)
 
   const palette = createCommandPalette({ store, transport })
-  const sonner = createSonnerToaster()
+  const sonner = typeof createSonnerToaster === 'function'
+    ? createSonnerToaster()
+    : (() => {
+      const fb = document.createElement('div')
+      fb.className = 'al-toast'
+      fb.setAttribute('role', 'status')
+      return {
+        el: fb,
+        push(msg) { fb.textContent = String(msg || ''); fb.classList.toggle('is-show', Boolean(msg)) },
+        dispose() { try { fb.remove() } catch {} },
+      }
+    })()
   let lastToastSeq = 0
 
   if (hud) root.append(hud, shell, palette.el, sonner.el)
   else root.append(shell, palette.el, sonner.el)
   mountTarget.appendChild(root)
 
-  // v21.0 原生弹簧物理交互层：FLIP 共享液态指示器 + Hover 聚光高光
-  const sideMorph = attachMorphPill(sidebar.querySelector('.al-nav'), { itemSelector: '.al-nav-btn' })
-  const tabMorph = attachMorphPill(compactBar.querySelector('.al-tabs'), { itemSelector: '.al-tab-btn' })
-  const disposeSpotlight = attachPointerSpotlight(root)
+  // v21.0 原生弹簧物理交互层（带零崩溃兜底，杜绝跨版本热更黑屏）
+  const noopMorph = { sync() {}, dispose() {} }
+  const sideMorph = typeof attachMorphPill === 'function' ? attachMorphPill(sidebar.querySelector('.al-nav'), { itemSelector: '.al-nav-btn' }) : noopMorph
+  const tabMorph = typeof attachMorphPill === 'function' ? attachMorphPill(compactBar.querySelector('.al-tabs'), { itemSelector: '.al-tab-btn' }) : noopMorph
+  const disposeSpotlight = typeof attachPointerSpotlight === 'function' ? attachPointerSpotlight(root) : (() => {})
 
   // 统一导航点击绑定（懒创建视图 + 弹簧入场 + 按需拉取数据）
   const activateTab = (tab) => {
     const prevTab = store.state.ui.tab
     const v = ensureView(tab)
     store.setTab(tab)
-    if (v && tab !== prevTab) animateViewEnter(v.el)
+    if (v && tab !== prevTab && typeof animateViewEnter === 'function') animateViewEnter(v.el)
     transport.refreshActiveTab(false)
   }
   root.querySelectorAll('[data-nav]').forEach((btn) => {
