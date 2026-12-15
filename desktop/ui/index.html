@@ -133,6 +133,7 @@
     <div class="status" id="st">⚡ 正在唤醒 AL-1S 光之剑微内核 :50100 ...</div>
     <div class="actions" id="acts">
       <button type="button" id="retryBtn">重试连接</button>
+      <button type="button" id="directBtn">直接进入 :50100</button>
       <button type="button" id="copyDiagBtn">复制诊断信息</button>
     </div>
   </div>
@@ -146,6 +147,7 @@
       const acts = document.getElementById('acts');
       let tries = 0;
       let legacyWaits = 0;
+      let lastErr = '';
 
       function semverLt(a, b) {
         const pa = String(a || '0.0.0').split('.').map((x) => parseInt(x, 10) || 0);
@@ -181,11 +183,14 @@
             window.location.replace(TARGET);
             return;
           }
-        } catch (_) {}
+          lastErr = 'HTTP ' + res.status;
+        } catch (err) {
+          lastErr = String(err && err.message ? err.message : err || 'network-error');
+        }
 
         if (tries >= 28) {
           st.className = 'status is-warn';
-          st.textContent = '等待 :50100 内核超时（如为 Lite 轻量版请确认已安装 Node.js >=18），可点击重试或查看托盘日志';
+          st.textContent = '等待 :50100 内核超时（' + (lastErr || '未响应') + '），可点「直接进入 :50100」或重试';
           acts.classList.add('show');
           return;
         }
@@ -196,12 +201,16 @@
       document.getElementById('retryBtn').addEventListener('click', () => {
         tries = 0;
         legacyWaits = 0;
+        lastErr = '';
         acts.classList.remove('show');
         st.className = 'status';
         check();
       });
+      document.getElementById('directBtn')?.addEventListener('click', () => {
+        window.location.replace(TARGET);
+      });
       document.getElementById('copyDiagBtn')?.addEventListener('click', () => {
-        const info = 'THZH-Alice v' + EXPECTED_VER + ' | probe=' + PROBE + ' | status=' + st.textContent + ' | ua=' + navigator.userAgent;
+        const info = 'THZH-Alice v' + EXPECTED_VER + ' | origin=' + location.origin + ' | probe=' + PROBE + ' | lastErr=' + lastErr + ' | status=' + st.textContent;
         navigator.clipboard?.writeText(info).then(() => {
           st.textContent = '已复制诊断信息，可粘贴排查';
         }).catch(() => {});

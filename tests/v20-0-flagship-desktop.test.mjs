@@ -189,8 +189,11 @@ test('v20.0 端到端：全机运行中 Agent 自动发现 + DSH 桥接 API + �
   })
 
   try {
-    // 1. 8 个官方插件（含 8 号插件 dsh-bridge）全部 active
-    const p0 = JSON.parse((await reqApi('GET', '/__alice/plugins')).text)
+    // 1. 8 个官方插件（含 8 号插件 dsh-bridge）全部 active + Tauri 2 WebView2 源 CORS 放行
+    const tauriAlive = await reqApi('GET', '/__alice/alive', undefined, { origin: 'http://tauri.localhost' })
+    assert.equal(tauriAlive.status, 200)
+    assert.equal(tauriAlive.headers['access-control-allow-origin'], 'http://tauri.localhost', 'Tauri 2 Windows WebView2 必须返回合法 CORS 头防启动页卡超时')
+    const p0 = JSON.parse((await reqApi('GET', '/__alice/plugins', undefined, { origin: 'http://tauri.localhost', 'sec-fetch-site': 'cross-site' })).text)
     assert.equal(p0.ok, true)
     assert.ok(p0.plugins.some((p) => p.id === 'dsh-bridge' && p.runtimeState === 'active'))
 

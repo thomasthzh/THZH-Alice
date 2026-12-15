@@ -2017,9 +2017,14 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
 
 const ADMIN_PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip']
 
+function isTauriWebviewOrigin(origin = '') {
+  return /^(?:tauri:\/\/localhost|https?:\/\/tauri\.localhost(?::\d+)?)$/i.test(String(origin || '').trim())
+}
+
 function isAllowedOrigin(origin, allowTailscale = false) {
   if (!origin) return true
   if (origin === 'null') return false
+  if (isTauriWebviewOrigin(origin)) return true
   if (/^(?:file:\/\/|vscode-file:\/\/|app:\/\/|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i.test(origin)) return true
   if (allowTailscale && /^https?:\/\/(?:[a-z0-9.-]+\.ts\.net|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(?::\d+)?$/i.test(origin)) return true
   return false
@@ -2053,7 +2058,7 @@ function guardAdminRequest(req, { allowTailscale = false } = {}) {
     return { ok: false, status: 403, error: 'forbidden-host' }
   }
   const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase()
-  if (secFetchSite === 'cross-site') {
+  if (secFetchSite === 'cross-site' && !isTauriWebviewOrigin(origin)) {
     return { ok: false, status: 403, error: 'cross-site-blocked' }
   }
   if (!allowTailscale) {
