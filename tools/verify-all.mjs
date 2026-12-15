@@ -172,7 +172,7 @@ if (!process.argv.includes('--skip-visual')) {
 if (!process.argv.includes('--skip-release')) {
   try {
     execFileSync(process.execPath, [join(ROOT, 'tools', 'build-release.mjs')], { cwd: ROOT, stdio: 'inherit' })
-    const requiredSubdirs = ['src/ui', 'src/radar', 'src/protocol', 'src/telemetry', 'src/ops', 'src/transport', 'src/runtime']
+    const requiredSubdirs = ['src/ui', 'src/radar', 'src/protocol', 'src/telemetry', 'src/ops', 'src/transport', 'src/runtime', 'src/kernel', 'src/plugins']
     for (const sub of requiredSubdirs) {
       if (readdirSync(join(ROOT, sub)).length === 0) {
         logGate(6, '发行包目录完整性', false, `${sub} 为空`)

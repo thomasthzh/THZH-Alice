@@ -35,6 +35,7 @@ const JS_FILES = [
   'views/ops.mjs',
   'views/network.mjs',
   'views/telemetry.mjs',
+  'views/armory.mjs',
   'views/matrix.mjs',
   'views/palette.mjs',
   'app.mjs',

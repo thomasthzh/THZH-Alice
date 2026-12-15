@@ -130,6 +130,34 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  // v19.0 单飞 + dirty 尾追 + 单调 revision 守卫（绝不旧响应覆盖新插件状态，绝不触发 /alive 轮询！）
+  let pluginsInFlight = false
+  let pluginsDirty = false
+  const refreshPlugins = async (force = false) => {
+    if (pluginsInFlight) {
+      pluginsDirty = true
+      return { deferred: true }
+    }
+    pluginsInFlight = true
+    pluginsDirty = false
+    try {
+      const d = await fetchJson('/__alice/plugins', { cancelKey: force ? 'plugins-force' : '' })
+      if (d?.aborted || !d?.ok) return d
+      const rev = Number(d.revision || 0)
+      if (!force && rev < store.state.pluginsRevision) return d
+      store.state.pluginsRevision = rev
+      store.state.pluginsSnap = d
+      store.notify('plugins')
+      return d
+    } finally {
+      pluginsInFlight = false
+      if (pluginsDirty && !disposed) {
+        pluginsDirty = false
+        queueMicrotask(() => refreshPlugins(false))
+      }
+    }
+  }
+
   const refreshLocalModels = async () => {
     store.state.localModelsLoading = true
     store.notify('localModels')
@@ -192,6 +220,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       await refreshNetwork(force)
     } else if (tab === 'tokens') {
       await Promise.all([refreshStats(), refreshTokscale('', force)])
+    } else if (tab === 'armory') {
+      await refreshPlugins(force)
     } else if (tab === 'settings') {
       const jobs = [refreshAgents(), refreshLogs()]
       if (!store.state.mcpHubSnap || force) jobs.push(refreshMcpHub())
@@ -352,6 +382,22 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       } catch {}
     })
 
+    es.addEventListener('plugins_changed', (ev) => {
+      if (disposed) return
+      try {
+        const d = JSON.parse(ev.data)
+        if (!acceptSeq(d)) return
+        // 若 IDE compact 模式检测到 pet GUI 插件被热停用，立即优雅卸载自身悬浮层！
+        if (d.petEnabled === false && store.state.ui.layout === 'compact') {
+          try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose() } catch {}
+          return
+        }
+        if (store.state.ui.open && (store.state.ui.tab === 'armory' || store.state.pluginsSnap)) {
+          refreshPlugins(false)
+        }
+      } catch {}
+    })
+
     es.addEventListener('log', (ev) => {
       if (disposed) return
       try {
@@ -423,6 +469,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshStats,
     refreshTokscale,
     refreshAgents,
+    refreshPlugins,
     refreshLocalModels,
     refreshMcpHub,
     refreshLogs,

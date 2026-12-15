@@ -672,6 +672,71 @@
   .al-fl-form { grid-template-columns: 1fr; }
 }
 
+/* ==================== v19.0 AL-1S 武装舱 (Armory) 插件控制面 ==================== */
+.al-armory-view { display: flex; flex-direction: column; gap: var(--sp-3); }
+.al-armory-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.al-armory-hero-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.al-armory-hero-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.al-armory-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+.al-armory-kpi {
+  padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-surface);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px;
+}
+.al-armory-kpi-lbl { font-size: var(--fs-xs); color: var(--ink-3); }
+.al-armory-kpi-val { font-size: var(--fs-md); color: var(--ink-1); }
+.al-armory-kpi-val.is-ok { color: var(--ok); }
+.al-armory-kpi-val.is-accent { color: var(--accent); }
+.al-armory-kpi-val.is-danger { color: var(--danger); }
+.al-armory-sections { display: flex; flex-direction: column; gap: var(--sp-3); }
+.al-armory-group { display: flex; flex-direction: column; gap: 10px; }
+.al-armory-group-hd { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.al-armory-empty {
+  padding: 10px 12px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px dashed var(--border); color: var(--ink-3); font-size: var(--fs-sm);
+}
+.al-armory-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; }
+.al-armory-item {
+  padding: 12px; border-radius: var(--r-md); background: var(--bg-elevated);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px;
+}
+.al-armory-item.is-active { border-color: color-mix(in srgb, var(--ok) 32%, var(--border)); }
+.al-armory-item.is-quarantined, .al-armory-item.is-error { border-color: color-mix(in srgb, var(--danger) 48%, var(--border)); }
+.al-armory-item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.al-armory-item-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.al-armory-id { font-size: var(--fs-xs); color: var(--ink-3); }
+.al-armory-desc { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.45; }
+.al-armory-badge {
+  font-size: var(--fs-xs); font-weight: 600; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--ink-2); white-space: nowrap; flex-shrink: 0;
+}
+.al-armory-badge.is-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.al-armory-badge.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.al-armory-badge.is-danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-soft); }
+.al-armory-badge.is-accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.al-armory-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.al-armory-tag {
+  font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--r-sm);
+  background: var(--bg-surface); border: 1px solid var(--border); color: var(--ink-3);
+}
+.al-armory-tag.is-prov { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
+.al-armory-tag.is-miss { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.al-armory-err {
+  font-size: var(--fs-xs); padding: 6px 8px; border-radius: var(--r-sm);
+  background: var(--danger-soft); color: var(--danger); word-break: break-word;
+}
+.al-armory-item-acts { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 2px; }
+.al-armory-tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; margin-top: 8px; }
+.al-armory-track-pill {
+  padding: 6px 9px; border-radius: var(--r-sm); background: var(--bg-elevated);
+  border: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--ink-2);
+}
+.al-armory-track-pill.is-ext { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.al-armory-track-pill code { color: var(--accent); font-size: var(--fs-xs); }
+.al-armory-ext-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+.al-armory-decl-card { display: flex; flex-direction: column; gap: 8px; }
+.al-armory-fields { display: flex; flex-direction: column; gap: 4px; }
+.al-armory-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); }
+
 @media (prefers-reduced-motion: reduce) {
   [data-alice-root] *, [data-alice-root] *::before, [data-alice-root] *::after {
     animation-duration: 0.01ms;

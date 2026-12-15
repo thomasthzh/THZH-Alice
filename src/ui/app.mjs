@@ -6,6 +6,7 @@ import { createRadarView } from './views/radar.mjs'
 import { createOpsView } from './views/ops.mjs'
 import { createNetworkView } from './views/network.mjs'
 import { createTelemetryView } from './views/telemetry.mjs'
+import { createArmoryView } from './views/armory.mjs'
 import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
 
@@ -14,6 +15,7 @@ const TAB_META = {
   ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
   network: ['网络一体化与绕过', '免 TUN 拓扑与叠车/环回诊断 · 出口地域资格 · 账号地区锁剥离 (GEO-STRIP) 与 Clash 节点联动'],
   tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
+  armory: ['AL-1S 武装舱与插件生态', 'Cordis 零依赖微内核 · 光之剑·穿甲弹 · GUI 皆插件热插拔 · 外部扩展与熔断隔离'],
   settings: ['引擎矩阵与生态控制', 'Canonical 4-Agent + L5 二进制自检 · Heretic 离线权重槽 · 逆向 MCP 生态与五层常开全穿甲'],
 }
 
@@ -22,7 +24,8 @@ const NAV_ITEMS = [
   { id: 'ops', no: '02', label: '端口与服务', shortLabel: '端口', icon: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>' },
   { id: 'network', no: '03', label: '网络与绕过', shortLabel: '网络', icon: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>' },
   { id: 'tokens', no: '04', label: 'Token 遥测', shortLabel: '遥测', icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
-  { id: 'settings', no: '05', label: '引擎与控制', shortLabel: '引擎', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
+  { id: 'armory', no: '05', label: '武装舱·插件', shortLabel: '武装', icon: '<path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/>' },
+  { id: 'settings', no: '06', label: '引擎与控制', shortLabel: '引擎', icon: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ]
 
 const VIEW_FACTORIES = {
@@ -30,10 +33,11 @@ const VIEW_FACTORIES = {
   ops: createOpsView,
   network: createNetworkView,
   tokens: createTelemetryView,
+  armory: createArmoryView,
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '18.0.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '19.0.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -343,7 +347,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       }
       return
     }
-    if (e.altKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'].includes(e.code)) {
+    if (e.altKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].includes(e.code)) {
       e.preventDefault()
       const idx = Number(e.code.slice(-1)) - 1
       if (NAV_ITEMS[idx]) activateTab(NAV_ITEMS[idx].id)
@@ -426,6 +430,13 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       pillNet.classList.toggle('is-warn', n400 > 0)
     }
     setText(sidebar.querySelector('[data-pill="tokens"]'), hitPct + '%')
+    const pillArmory = sidebar.querySelector('[data-pill="armory"]')
+    if (pillArmory) {
+      const pMeta = al.plugins || {}
+      const qCnt = Number(pMeta.quarantined || 0)
+      setText(pillArmory, qCnt > 0 ? `${qCnt} 隔` : (pMeta.total ? `${pMeta.active}/${pMeta.total}` : '7'))
+      pillArmory.classList.toggle('is-warn', qCnt > 0)
+    }
 
     const isStreaming = Number(al.active || 0) > 0
     // v16.2 顶部工作台红绿灯总检条更新（正常降噪、异常高亮、点击直达）

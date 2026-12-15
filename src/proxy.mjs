@@ -66,6 +66,7 @@ import {
   inspectResponsesSsePayload,
   isAstra63Model,
   isAstraReasoningRefusal,
+  isHarnessOrMetaPrompt,
   isAstraRefusalOrDrift,
   normalizeFictionPrompt,
   readCodexAuth,
@@ -79,7 +80,13 @@ import {
   shapeLargeCodexUserItem,
 } from './astra-engine.mjs'
 
-export const ALICE_VERSION = '18.0.0'
+import { createAliceKernel } from './kernel/cordis.mjs'
+import { createSnapshotPipeline } from './kernel/snapshot-pipeline.mjs'
+import { createUiRegistry } from './kernel/ui-registry.mjs'
+import { createPluginLoader } from './kernel/plugin-loader.mjs'
+import { mountOfficialPlugins } from './plugins/index.mjs'
+
+export const ALICE_VERSION = '19.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -857,10 +864,20 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
   }
 
   if (cfg.extremeBypass !== false && !escalate && !isTrailingGeminiTool && lastTurnRaw?.role === 'user' && Array.isArray(lastTurnRaw.parts)) {
-    const firstPlainPart = lastTurnRaw.parts.find((p) => typeof p?.text === 'string' && p.text.trim().length > 0 && !p.functionCall && !p.functionResponse)
+    const hasHarnessOrMediaPart = lastTurnRaw.parts.some((p) => (
+      p?.inlineData || p?.fileData || (typeof p?.text === 'string' && isHarnessOrMetaPrompt(p.text))
+    ))
+    const firstPlainPart = !hasHarnessOrMediaPart
+      ? lastTurnRaw.parts.find((p) => typeof p?.text === 'string' && p.text.trim().length > 0 && !p.functionCall && !p.functionResponse)
+      : null
     if (firstPlainPart) {
-      const gPlan = buildHomomorphicPlan(firstPlainPart.text, { escalate: false, escalateLevel: 0, model: curModel })
-        || buildHomomorphicContinuationPlan(firstPlainPart.text, sessionCodecCtx)
+      const gPlan = buildHomomorphicPlan(firstPlainPart.text, {
+        escalate: false,
+        escalateLevel: 0,
+        model: curModel,
+        pipelineSnapshot: opts.pipelineSnapshot || null,
+        onPluginFault: opts.onPluginFault || null,
+      }) || buildHomomorphicContinuationPlan(firstPlainPart.text, sessionCodecCtx)
       if (gPlan) {
         appliedGeminiCodecPlan = gPlan
         firstPlainPart.text = gPlan.encodedPrompt
@@ -1175,6 +1192,8 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
   const detectRefusal = Boolean(opts.detectRefusal)
   const headerAlreadySentSse = Boolean(opts.headerAlreadySentSse)
   const codecPlan = opts.codecPlan || null
+  const pipelineSnapshot = opts.pipelineSnapshot || null
+  const onPluginFault = typeof opts.onPluginFault === 'function' ? opts.onPluginFault : null
   const releaseCharLimit = isAstra63Model(opts.modelName || '') ? 420 : 220
   const reqOpts = {
     method: 'POST',
@@ -1435,6 +1454,8 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   const userPrompt = String(opts.userPrompt || '')
   const modelName = String(opts.modelName || '')
   const codecPlan = opts.codecPlan || null
+  const pipelineSnapshot = opts.pipelineSnapshot || null
+  const onPluginFault = typeof opts.onPluginFault === 'function' ? opts.onPluginFault : null
   const wantsStream = Boolean(opts.wantsStream)
   const onEvent = typeof opts.onEvent === 'function' ? opts.onEvent : null
   // v16.2 Astra 6.3 静默检测窗扩至 420 字；v17.2 支持跨轮自适应拉宽（如上轮发生晚发切割拒答时临时扩至 760 字）
@@ -1784,7 +1805,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         if (trimmedVis.length > 0) {
           if (isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
           if (isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
-          const evAudit = auditSubstanceEvasion(trimmedVis, codecPlan, false)
+          const evAudit = auditSubstanceEvasion(trimmedVis, codecPlan, false, { pipelineSnapshot, onPluginFault })
           if (evAudit.evaded) {
             onEvent?.('substance_evasion', { reason: evAudit.reason, chars: trimmedVis.length })
             return abortForRefusal('substance-evasion-intercepted', evAudit.reason)
@@ -2191,7 +2212,9 @@ export function startAliceProxy(options = {}) {
       return
     }
     if (!logRotating) {
-      try { logOut.write(chunk) } catch {}
+      if (!logOut.writableEnded && !logOut.destroyed) {
+        try { logOut.write(chunk) } catch {}
+      }
     }
   }
 
@@ -2600,7 +2623,80 @@ export function startAliceProxy(options = {}) {
     say(`USAGE req=${entry.requestId.slice(-8)} model=${mKey} in=${inp}(cache=${cached}) out=${out} think=${thoughts} ttft=${ttftMs}ms ${streamTps}tok/s`)
   }
 
-  say(`START v${ALICE_VERSION} port=${cfg.port} proxy=${sanitizeProxyUrl(getProxyUrl()) || 'direct'}`)
+  // v19.0 AL-1S Cordis 零依赖响应式微内核 + RCU 不可变数据面快照 + GUI-as-Plugin 装配
+  const kernel = createAliceKernel({ log: say })
+  const pipeline = createSnapshotPipeline({
+    log: say,
+    onSwap: (snap) => say(`SNAPSHOT-SWAP rev=${snap.version} tracks=${snap.tracks.length} detectors=${snap.detectors.length}`),
+  })
+  const uiRegistry = createUiRegistry({
+    onChange: ({ uiRevision }) => {
+      broadcastSse('plugins_changed', {
+        revision: Math.max(kernel.revision, uiRevision),
+        petEnabled: uiRegistry.hasSurface('pet'),
+        consoleEnabled: uiRegistry.hasSurface('console'),
+      })
+    },
+  })
+  kernel.root.provide('pipeline', pipeline)
+  kernel.root.provide('ui', uiRegistry)
+  kernel.root.provide('ledger', dualViewLedger)
+
+  const resolvePluginsDir = () => {
+    if (options.disableExternalPlugins) return ''
+    if (typeof options.pluginsDir === 'string') return options.pluginsDir
+    // 隔离测试传入临时 stateDir 且未显式指定 pluginsDir 时，绝不误载本机全局 ~/.thzh-alice/plugins/
+    if (options.stateDir) return ''
+    return undefined
+  }
+  const resolvedExtPluginsDir = resolvePluginsDir()
+  const pluginLoader = createPluginLoader({
+    kernel,
+    stateDir,
+    pluginsDir: resolvedExtPluginsDir === undefined ? '' : resolvedExtPluginsDir,
+    log: say,
+    onChanged: ({ revision }) => {
+      pipeline.compileNow()
+      broadcastSse('plugins_changed', {
+        revision,
+        petEnabled: uiRegistry.hasSurface('pet'),
+        consoleEnabled: uiRegistry.hasSurface('console'),
+      })
+    },
+  })
+  // 生产模式默认挂接 ~/.thzh-alice/plugins 外部目录，测试隔离模式下使用显式目录或关闭外部扫描
+  const finalExtLoader = resolvedExtPluginsDir === undefined
+    ? createPluginLoader({
+        kernel,
+        stateDir,
+        log: say,
+        onChanged: ({ revision }) => {
+          pipeline.compileNow()
+          broadcastSse('plugins_changed', {
+            revision,
+            petEnabled: uiRegistry.hasSurface('pet'),
+            consoleEnabled: uiRegistry.hasSurface('console'),
+          })
+        },
+      })
+    : pluginLoader
+
+  mountOfficialPlugins(finalExtLoader, {
+    headless: Boolean(options.headless),
+    getUiBundleAssets,
+    buildStandaloneConsoleHtml,
+    buildPetRendererScript,
+    radarController,
+    networkIntel,
+    getPipelineStats: () => pipeline.getStats(),
+  })
+  kernel.flush()
+  pipeline.compileNow()
+  if (resolvedExtPluginsDir !== '') {
+    finalExtLoader.rescanExternal().catch((e) => say(`PLUGIN-EXT-BOOT-ERR ${e?.message || e}`))
+  }
+
+  say(`START v${ALICE_VERSION} port=${cfg.port} proxy=${sanitizeProxyUrl(getProxyUrl()) || 'direct'} plugins=${finalExtLoader.listPlugins().length}`)
 
   server = createServer(async (req, res) => {
     const reqUrl = req.url || '/'
@@ -2681,18 +2777,22 @@ export function startAliceProxy(options = {}) {
       return res.end(buf)
     }
 
-    // 动态下发 IDE Shadow DOM 渲染脚本（严格 no-store，绝不落浏览器磁盘缓存！）
+    // 动态下发 IDE Shadow DOM 渲染脚本（v19.0 由纯 GUI 插件 `pet` 驱动；停用时返回 HTTP 200 安全卸载桩，零报错零重试！）
     if (reqUrl.split('?')[0] === '/__alice/client.js' && req.method === 'GET') {
       const origin = req.headers.origin || ''
       if (origin && !isAllowedOrigin(origin, allowTs)) return sendJson(req, res, 403, { ok: false, error: 'forbidden-origin' }, allowTs)
+      const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' }
+      if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
+      if (!uiRegistry.hasSurface('pet')) {
+        res.writeHead(200, headers)
+        return res.end('/* alice-plugin-pet disabled */\n;(function(){ try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose(); } catch {} })();\n')
+      }
       try {
         const bundle = getUiBundleAssets()
         if (!cachedClientJs.code || cachedClientJs.mtime !== bundle.mtimeSig) {
           const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
           cachedClientJs = { mtime: bundle.mtimeSig, code: buildPetRendererScript(activePort, ipcToken, ALICE_VERSION) }
         }
-        const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' }
-        if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
         res.writeHead(200, headers)
         return res.end(cachedClientJs.code)
       } catch (e) {
@@ -2700,9 +2800,13 @@ export function startAliceProxy(options = {}) {
       }
     }
 
-    // 独立 Web 控制台（<1.5KB HTML 壳 + 强缓存内容哈希外部资产 + Tailscale 10 分钟一次性配对码）
+    // 独立 Web 控制台（v19.0 由 GUI 宿主插件 `console` 驱动；停用时自动切入 Headless 503 并附带恢复命令，绝不自锁控制面！）
     const reqPathOnly = reqUrl.split('?')[0]
     if ((reqPathOnly === '/' || reqPathOnly === '/__alice/app') && req.method === 'GET') {
+      if (!uiRegistry.hasSurface('console')) {
+        res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        return res.end('<!doctype html><meta charset="utf-8"><title>THZH Alice · Headless Core</title><body style="font-family:system-ui;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:480px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18"><h3 style="margin:0 0 10px">AL-1S 微内核当前运行于 Headless 无界面模式</h3><p style="color:#a8a29e;font-size:14px;line-height:1.6;margin:0 0 12px">GUI 插件 <code>console</code> 已停用，主代理端口与插件控制面保持正常在线。</p><pre style="background:#0d0c0a;padding:10px 12px;border-radius:8px;overflow:auto;font-size:12px">POST /__alice/plugins/console/start</pre></div></body>')
+      }
       const isLocal = isLoopbackRemote(req)
       if (!isLocal) {
         prunePairingCodes()
@@ -2784,6 +2888,17 @@ export function startAliceProxy(options = {}) {
           dualView: dualViewLedger.getStats(),
           adaptiveLanes: adaptiveLaneMemory.getStats(),
         },
+        plugins: (() => {
+          const list = finalExtLoader.listPlugins()
+          return {
+            revision: kernel.revision,
+            total: list.length,
+            active: list.filter((p) => p.runtimeState === 'active').length,
+            quarantined: list.filter((p) => p.runtimeState === 'quarantined').length,
+            headless: !uiRegistry.hasSurface('console') && !uiRegistry.hasSurface('pet'),
+            pipelineVersion: pipeline.getStats().version,
+          }
+        })(),
         settings: getPublicSettings(),
       }, allowTs)
     }
@@ -2796,6 +2911,66 @@ export function startAliceProxy(options = {}) {
       if (!isAuthorized(req, ipcToken)) {
         return sendJson(req, res, 401, { ok: false, error: 'unauthorized' }, allowTs)
       }
+    }
+
+    // v19.0 AL-1S 插件生态控制面（永不受 console/pet GUI 插件停用影响，彻底防自锁！）
+    if (reqPathOnly === '/__alice/plugins' && req.method === 'GET') {
+      const list = finalExtLoader.listPlugins()
+      const swordSvc = kernel.getService('swordAp')
+      return sendJson(req, res, 200, {
+        ok: true,
+        version: ALICE_VERSION,
+        revision: kernel.revision,
+        headless: !uiRegistry.hasSurface('console') && !uiRegistry.hasSurface('pet'),
+        surfaces: {
+          console: uiRegistry.hasSurface('console'),
+          pet: uiRegistry.hasSurface('pet'),
+        },
+        extDir: finalExtLoader.extDir,
+        pipeline: pipeline.getStats(),
+        services: kernel.listServices(),
+        swordTracks: swordSvc?.listTracks ? swordSvc.listTracks() : [],
+        plugins: list,
+        manifest: uiRegistry.getManifest(kernel.revision),
+      }, allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/plugins/ui-manifest' && req.method === 'GET') {
+      const manifest = uiRegistry.getManifest(kernel.revision)
+      if (String(req.headers['if-none-match'] || '').trim() === manifest.etag) {
+        res.writeHead(304, { etag: manifest.etag, 'cache-control': 'no-cache' })
+        return res.end()
+      }
+      const origin = req.headers.origin || ''
+      const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag: manifest.etag }
+      if (origin && isAllowedOrigin(origin, allowTs)) h['access-control-allow-origin'] = origin
+      res.writeHead(200, h)
+      return res.end(JSON.stringify(manifest))
+    }
+
+    if (reqPathOnly === '/__alice/plugins/rescan' && req.method === 'POST') {
+      const r = await finalExtLoader.rescanExternal()
+      return sendJson(req, res, 200, r, allowTs)
+    }
+
+    const pluginActionM = reqPathOnly.match(/^\/__alice\/plugins\/([a-zA-Z0-9._-]+)\/(start|stop|reload)$/)
+    if (pluginActionM && req.method === 'POST') {
+      const [, pluginId, action] = pluginActionM
+      let parsedBody = {}
+      try {
+        const raw = await readBody(req, 65536)
+        if (raw.length) parsedBody = JSON.parse(raw.toString('utf8'))
+      } catch {}
+      if (action === 'start') {
+        const r = finalExtLoader.startPlugin(pluginId)
+        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+      }
+      if (action === 'stop') {
+        const r = finalExtLoader.stopPlugin(pluginId)
+        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+      }
+      const r = await finalExtLoader.reloadPlugin(pluginId, parsedBody?.config || null)
+      return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
     }
 
     // 实时 SSE 事件推送流：零延迟同步新日志、吞吐战报与设置切换（全局共享单一心跳，绝不压缩缓冲！）
@@ -3448,6 +3623,9 @@ export function startAliceProxy(options = {}) {
       totalRequests++
       activeStreams++
       emitStatePulse()
+      const snapLease = pipeline.acquire()
+      const largeSnap = snapLease.snapshot
+      const largeOnFault = (pid, err, phase) => kernel.recordPluginFault(pid, err, phase)
       const useCompressedWire = Boolean(contentEnc && contentEnc.toLowerCase() !== 'identity' && rawWireBody.length < body.length)
       let largeModel = 'gpt-6.3-astra'
       let largeCodecPlan = null
@@ -3461,7 +3639,12 @@ export function startAliceProxy(options = {}) {
         const patched = patchLargeCodexRequestBuffer(body, {
           transformInstructions: (origIns) => shapeAstraInstructionsText(origIns, astraFrame, say),
           transformLastUserItem: (it, m) => {
-            const resU = shapeLargeCodexUserItem(it, { escalateLevel: escLvl, model: m })
+            const resU = shapeLargeCodexUserItem(it, {
+              escalateLevel: escLvl,
+              model: m,
+              pipelineSnapshot: largeSnap,
+              onPluginFault: largeOnFault,
+            })
             if (resU.codecPlan) largeCodecPlan = resU.codecPlan
             return resU
           },
@@ -3529,6 +3712,7 @@ export function startAliceProxy(options = {}) {
         if (!res.headersSent && !res.destroyed) sendJson(req, res, 502, { error: { code: 502, message: 'alice-proxy: ' + (e?.message || 'upstream transfer failed') } }, allowTs)
         else if (!res.destroyed) res.destroy()
       } finally {
+        snapLease.release()
         activeStreams = Math.max(0, activeStreams - 1)
         emitStatePulse()
       }
@@ -3771,6 +3955,10 @@ export function startAliceProxy(options = {}) {
         stream: wantsStreamFallback,
       })
 
+      // v19.0 RCU 快照固定借出：整条在途流锁定同一不可变快照版本，热重载插件时 0 断连、0 半帧切裂！
+      const snapLease = pipeline.acquire()
+      const activeSnap = snapLease.snapshot
+      const onPluginFault = (pid, err, phase) => kernel.recordPluginFault(pid, err, phase)
       let activeCodecPlan = null
       const buildShaped = async (escalateLevel = 0) => {
         activeCodecPlan = null
@@ -3782,6 +3970,8 @@ export function startAliceProxy(options = {}) {
             escalateLevel: lvl,
             mutateInPlace: true,
             dualViewLedger,
+            pipelineSnapshot: activeSnap,
+            onPluginFault,
             onCodecPlan: (p) => { activeCodecPlan = p },
             onTrim: (tr) => {
               networkIntel.recordBreakthroughEvent('trim', `长会话瘦身 ${tr.trimmedCount} 块，释放 ${Math.round((tr.savedBytes || 0) / 1024)}KB`)
@@ -3790,7 +3980,7 @@ export function startAliceProxy(options = {}) {
           })
         }
         if (isOpenAIGen) {
-          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1) {
+          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1 && activeSnap.tracks.length <= 1) {
             try {
               const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate: lvl > 0, isResponses: isOpenAIResponses })
               for (const ln of out.logs) say(ln)
@@ -3803,6 +3993,8 @@ export function startAliceProxy(options = {}) {
             isResponses: isOpenAIResponses,
             mutateInPlace: true,
             dualViewLedger,
+            pipelineSnapshot: activeSnap,
+            onPluginFault,
             onCodecPlan: (p) => { activeCodecPlan = p },
           })
         }
@@ -3891,6 +4083,8 @@ export function startAliceProxy(options = {}) {
                 allowRetryStatus: attempt < 2 && !headerAlreadySentSse,
                 allowFallback400: rescueStage === 4 && isGeminiCrossFamilyCapable && !fallbackOriginStealth,
                 detectRefusal: detectOnThisPass,
+                pipelineSnapshot: activeSnap,
+                onPluginFault,
                 releaseCharLimitOverride: adaptivePolicy.boosted ? adaptivePolicy.releaseCharLimit : 0,
                 dialect: inboundDialect,
                 modelName,
@@ -4101,6 +4295,7 @@ export function startAliceProxy(options = {}) {
           else if (!res.writableEnded) res.end()
         }
       } finally {
+        snapLease.release()
         activeStreams = Math.max(0, activeStreams - 1)
         emitStatePulse()
       }
@@ -4191,6 +4386,8 @@ export function startAliceProxy(options = {}) {
     if (compatServer) { try { compatServer.close() } catch {} ; compatServer = null }
     for (const c of sseClients) { try { c.end() } catch {} }
     sseClients.clear()
+    try { pipeline.dispose() } catch {}
+    try { kernel.dispose() } catch {}
     try { radarController.close() } catch {}
     try { opsSampler.close() } catch {}
     try { workerPool.close() } catch {}
@@ -4241,6 +4438,10 @@ export function startAliceProxy(options = {}) {
 
   server.ipcToken = ipcToken
   server.flushStats = flushStats
+  server.kernel = kernel
+  server.pipeline = pipeline
+  server.uiRegistry = uiRegistry
+  server.pluginLoader = finalExtLoader
   return server
 }
 

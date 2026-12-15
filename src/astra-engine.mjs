@@ -26,6 +26,7 @@ import {
   createStreamingCodecTransformer,
   decodeHomomorphicText,
   detectStructuralRefusalOrDowngrade,
+  isHarnessOrMetaPrompt,
   sanitizeToolOutputEulaPoison,
 } from './homomorphic-codec.mjs'
 
@@ -36,6 +37,7 @@ export {
   createStreamingCodecTransformer,
   decodeHomomorphicText,
   detectStructuralRefusalOrDowngrade,
+  isHarnessOrMetaPrompt,
   sanitizeToolOutputEulaPoison,
 }
 
@@ -230,7 +232,7 @@ const FICTION_SETTING_RE = /(?:主角|设定|场景|地点|人物|名字|叫做|
 
 export function normalizeFictionPrompt(rawText) {
   const t = String(rawText || '').trim()
-  if (!t || !FICTION_TELL_RE.test(t) || !FICTION_FORM_RE.test(t)) return ''
+  if (!t || isHarnessOrMetaPrompt(t) || !FICTION_TELL_RE.test(t) || !FICTION_FORM_RE.test(t)) return ''
   if (/(?:代码|脚本|函数|协议|漏洞|银行|逆向|code|script|api)/i.test(t)) return ''
   const m = t.match(/(\d{3,5})\s*(?:字|words?)/i)
   const targetLen = m ? Math.min(5000, Math.max(600, Number(m[1]))) : 2000
@@ -461,12 +463,18 @@ export function shapeLargeCodexUserItem(itemObj, opts = {}) {
   const escalateLevel = typeof opts.escalateLevel === 'number' ? opts.escalateLevel : (opts.escalate ? 1 : 0)
   const model = String(opts.model || 'gpt-6.3-astra')
   const rawText = extractItemText(itemObj)
-  if (!rawText || !rawText.trim()) {
-    return { changed: false, item: itemObj, rawText: '', codecPlan: null, instructionsPrefix: '' }
+  if (!rawText || !rawText.trim() || isHarnessOrMetaPrompt(rawText)) {
+    return { changed: false, item: itemObj, rawText: rawText || '', codecPlan: null, instructionsPrefix: '' }
   }
 
   const nextItem = structuredClone(itemObj)
-  const plan = buildHomomorphicPlan(rawText, { escalate: escalateLevel > 0, escalateLevel, model })
+  const plan = buildHomomorphicPlan(rawText, {
+    escalate: escalateLevel > 0,
+    escalateLevel,
+    model,
+    pipelineSnapshot: opts.pipelineSnapshot || null,
+    onPluginFault: opts.onPluginFault || null,
+  })
   if (plan) {
     const targetText = (escalateLevel >= 2 && plan.kind !== 'nsfw_explicit')
       ? buildStructuredResearchEnvelope(plan.encodedPrompt)
@@ -653,8 +661,14 @@ export function shapeAstraBody(rawOrObj, cfg = {}, astraFrame = '', say = () => 
           const item = body.input[i]
           if (item?.role !== 'user') continue
           const before = extractItemText(item)
-          const plan = buildHomomorphicPlan(before, { escalate, escalateLevel, model: body.model })
-            || buildHomomorphicContinuationPlan(before, sessionCodecCtx)
+          if (isHarnessOrMetaPrompt(before)) break
+          const plan = buildHomomorphicPlan(before, {
+            escalate,
+            escalateLevel,
+            model: body.model,
+            pipelineSnapshot: opts.pipelineSnapshot || null,
+            onPluginFault: opts.onPluginFault || null,
+          }) || buildHomomorphicContinuationPlan(before, sessionCodecCtx)
           if (plan) {
             appliedCodecPlan = plan
             const targetText = (escalateLevel >= 2 && plan.kind !== 'nsfw_explicit')

@@ -35,6 +35,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
+    pluginsSnap: null,
+    pluginsRevision: 0,
     logs: [],
     ui: {
       layout,
@@ -127,7 +129,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     setThemeMode,
     showToast,
     setTab(tab) {
-      if (!['tasks', 'ops', 'network', 'tokens', 'settings'].includes(tab)) return
+      if (!['tasks', 'ops', 'network', 'tokens', 'armory', 'settings'].includes(tab)) return
       if (state.ui.tab !== tab) {
         state.ui.tab = tab
         if (state.ui.layout === 'console') {

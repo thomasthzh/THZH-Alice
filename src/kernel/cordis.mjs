@@ -1,0 +1,755 @@
+/**
+ * THZH：上吧爱丽丝！v19.0 — AL-1S 零依赖 Cordis 语义兼容微内核 (Control Plane)
+ *
+ * 与活体 gpt-6.3-astra Round 1 & Round 2 Red-Team 联合设计的响应式 IoC 插件内核：
+ *  1. 核心对象模型：Kernel / Context / Fork / Fiber
+ *     - 严格状态机：PENDING → ACTIVE → DISPOSING → DEAD（销毁先置态再 LIFO 逆序回收，彻底阻断重入！）
+ *     - 意愿态与运行态分离：desiredEnabled 与 runtimeState ('active'|'blocked'|'stopped'|'quarantined'|'error') 严格解耦；
+ *       依赖消失仅令下游转 blocked 而不改 desiredEnabled，依赖恢复时按拓扑自动重挂，手动停用者绝不复活！
+ *  2. 响应式依赖注入：
+ *     - ctx.provide(name, value)：登记 { owner, value, version }，注销严格校验 owner 与 version；
+ *     - ctx.inject(deps, cb)：建立反向索引 Map<name, Set<Fiber>> + 版本向量对比 + queueMicrotask 批调度，
+ *       支持循环依赖检测与异步挂载 generation 防过期提交。
+ *  3. 单插件故障隔离（Fault Quarantine）：
+ *     - 故障账本独立于 Fork；apply() 抛错立刻回滚全部已注册 effect；
+ *     - 滑动窗口（60s 内累计 3 次故障）自动熔断隔离该插件并 dispose()，绝不拖垮主代理与提供者！
+ */
+
+export const LIFECYCLE = Object.freeze({
+  PENDING: 'PENDING',
+  ACTIVE: 'ACTIVE',
+  DISPOSING: 'DISPOSING',
+  DEAD: 'DEAD',
+})
+
+const FAULT_WINDOW_MS = 60_000
+const FAULT_MAX_HITS = 3
+const MAX_RECONCILE_ROUNDS = 16
+
+class EventBus {
+  constructor(reportError) {
+    this._handlers = new Map()
+    this._report = reportError
+  }
+
+  on(event, fn) {
+    let set = this._handlers.get(event)
+    if (!set) {
+      set = new Set()
+      this._handlers.set(event, set)
+    }
+    set.add(fn)
+    return () => {
+      set.delete(fn)
+      if (set.size === 0) this._handlers.delete(event)
+    }
+  }
+
+  emit(event, ...args) {
+    const set = this._handlers.get(event)
+    if (!set || set.size === 0) return
+    // 快照遍历避免监听器内 dispose 导致迭代错位
+    for (const fn of [...set]) {
+      try {
+        fn(...args)
+      } catch (e) {
+        this._report?.('event:' + event, e)
+      }
+    }
+  }
+
+  listenerCount(event) {
+    if (event) return this._handlers.get(event)?.size || 0
+    let total = 0
+    for (const set of this._handlers.values()) total += set.size
+    return total
+  }
+}
+
+export class Context {
+  constructor(kernel, opts = {}) {
+    this.kernel = kernel
+    this.parent = opts.parent || null
+    this.id = opts.id || `ctx_${++kernel._ctxSeq}`
+    this.pluginId = opts.pluginId || this.parent?.pluginId || 'kernel'
+    this.state = LIFECYCLE.ACTIVE
+    this._cleanups = []
+    this._children = new Set()
+    this._provided = new Set()
+  }
+
+  get revision() {
+    return this.kernel.revision
+  }
+
+  _assertActive(op) {
+    if (this.state !== LIFECYCLE.ACTIVE) {
+      throw new Error(`Context(${this.id}) is ${this.state}, cannot call ${op}`)
+    }
+  }
+
+  /** 注册一个副作用；返回值若为函数则在 dispose() 时按 LIFO 逆序执行 */
+  effect(fn) {
+    this._assertActive('effect')
+    const cleanup = fn()
+    if (typeof cleanup === 'function') {
+      if (this.state !== LIFECYCLE.ACTIVE) {
+        try { cleanup() } catch (e) { this.kernel._reportFault(this.pluginId, e) }
+        return () => {}
+      }
+      let done = false
+      const wrapped = () => {
+        if (done) return
+        done = true
+        cleanup()
+      }
+      this._cleanups.push(wrapped)
+      return () => {
+        if (done) return
+        const idx = this._cleanups.indexOf(wrapped)
+        if (idx >= 0) this._cleanups.splice(idx, 1)
+        wrapped()
+      }
+    }
+    return () => {}
+  }
+
+  /** 注册幂等销毁回调（LIFO 逆序执行） */
+  onDispose(fn) {
+    if (typeof fn !== 'function') return () => {}
+    if (this.state !== LIFECYCLE.ACTIVE) {
+      try { fn() } catch (e) { this.kernel._reportFault(this.pluginId, e) }
+      return () => {}
+    }
+    let done = false
+    const wrapped = () => {
+      if (done) return
+      done = true
+      fn()
+    }
+    this._cleanups.push(wrapped)
+    return () => {
+      if (done) return
+      const idx = this._cleanups.indexOf(wrapped)
+      if (idx >= 0) this._cleanups.splice(idx, 1)
+      wrapped()
+    }
+  }
+
+  /** 订阅内核事件（dispose 时自动退订，零泄漏） */
+  on(event, fn) {
+    this._assertActive('on')
+    return this.effect(() => this.kernel._bus.on(event, (...args) => {
+      try {
+        fn(...args)
+      } catch (e) {
+        this.kernel.recordPluginFault(this.pluginId, e, `event:${event}`)
+      }
+    }))
+  }
+
+  emit(event, ...args) {
+    this.kernel._bus.emit(event, ...args)
+  }
+
+  /** 托管定时器：dispose 时自动 clearInterval / clearTimeout */
+  setInterval(fn, ms) {
+    this._assertActive('setInterval')
+    return this.effect(() => {
+      const t = setInterval(() => {
+        try { fn() } catch (e) { this.kernel.recordPluginFault(this.pluginId, e, 'timer:interval') }
+      }, ms)
+      t.unref?.()
+      return () => clearInterval(t)
+    })
+  }
+
+  setTimeout(fn, ms) {
+    this._assertActive('setTimeout')
+    return this.effect(() => {
+      const t = setTimeout(() => {
+        try { fn() } catch (e) { this.kernel.recordPluginFault(this.pluginId, e, 'timer:timeout') }
+      }, ms)
+      t.unref?.()
+      return () => clearTimeout(t)
+    })
+  }
+
+  /** 向内核提供命名服务（登记 owner 与单调 version，销毁时校验所有权后自动注销） */
+  provide(name, value) {
+    this._assertActive('provide')
+    const svcName = String(name || '').trim()
+    if (!svcName) throw new Error('provide(name): service name required')
+    const record = this.kernel._registerService(svcName, value, this)
+    this._provided.add(svcName)
+    return this.onDispose(() => {
+      this._provided.delete(svcName)
+      this.kernel._unregisterService(svcName, this, record.version)
+    })
+  }
+
+  /** 读取当前已激活的服务（若不存在返回 undefined） */
+  get(name) {
+    return this.kernel.getService(name)
+  }
+
+  has(name) {
+    return this.kernel.hasService(name)
+  }
+
+  /**
+   * 声明式响应式依赖注入：
+   *  - 若 deps 全部就绪则调度挂载子 Context，并把解析好的服务对象挂载到子 Context 的代理视图或作为第二参数传入；
+   *  - 若任一依赖被注销或升级版本，自动先 dispose 旧子 Context，依赖全部再次就绪后自动重挂！
+   */
+  inject(deps, callback) {
+    this._assertActive('inject')
+    const depList = Array.isArray(deps) ? deps.filter(Boolean).map(String) : [String(deps)].filter(Boolean)
+    const fiber = new Fiber(this.kernel, this, depList, callback)
+    this.kernel._registerFiber(fiber)
+    this.onDispose(() => fiber.dispose())
+    return fiber
+  }
+
+  /** 在当前作用域挂载一个子插件，返回 Fork 句柄（支持 dispose / update） */
+  plugin(pluginDef, config = {}, meta = {}) {
+    this._assertActive('plugin')
+    const fork = new Fork(this.kernel, this, pluginDef, config, meta)
+    this.onDispose(() => fork.dispose())
+    fork.start()
+    return fork
+  }
+
+  /** 创建托管子作用域 */
+  createChild(opts = {}) {
+    this._assertActive('createChild')
+    const child = new Context(this.kernel, {
+      parent: this,
+      pluginId: opts.pluginId || this.pluginId,
+      id: opts.id,
+    })
+    this._children.add(child)
+    this.onDispose(() => {
+      this._children.delete(child)
+      child.dispose()
+    })
+    return child
+  }
+
+  /** LIFO 逆序执行全部清理器与子域销毁，幂等且阻断重入 */
+  dispose() {
+    if (this.state !== LIFECYCLE.ACTIVE) return
+    this.state = LIFECYCLE.DISPOSING
+    while (this._cleanups.length > 0) {
+      const fn = this._cleanups.pop()
+      try {
+        fn()
+      } catch (e) {
+        this.kernel._reportFault(this.pluginId, e)
+      }
+    }
+    this._children.clear()
+    this._provided.clear()
+    this.state = LIFECYCLE.DEAD
+  }
+}
+
+export class Fiber {
+  constructor(kernel, parentCtx, deps, callback) {
+    this.kernel = kernel
+    this.parentCtx = parentCtx
+    this.pluginId = parentCtx.pluginId
+    this.deps = deps
+    this.callback = callback
+    this.state = LIFECYCLE.PENDING
+    this.subCtx = null
+    this.boundVersions = null
+    this.generation = 0
+    this.missingDeps = [...deps]
+  }
+
+  _collectDepSnapshot() {
+    const missing = []
+    const versions = []
+    const services = Object.create(null)
+    for (const name of this.deps) {
+      const rec = this.kernel._services.get(name)
+      if (!rec) {
+        missing.push(name)
+      } else {
+        versions.push(rec.version)
+        services[name] = rec.value
+      }
+    }
+    return { ready: missing.length === 0, missing, versions, services }
+  }
+
+  _sameVersions(nextVersions) {
+    if (!this.boundVersions || this.boundVersions.length !== nextVersions.length) return false
+    for (let i = 0; i < nextVersions.length; i++) {
+      if (this.boundVersions[i] !== nextVersions[i]) return false
+    }
+    return true
+  }
+
+  reconcile() {
+    if (this.state === LIFECYCLE.DEAD || this.parentCtx.state !== LIFECYCLE.ACTIVE) return
+    // 若所属插件已进入故障隔离态，不再重挂
+    if (this.kernel.isQuarantined(this.pluginId)) {
+      this._teardownSub()
+      this.state = LIFECYCLE.PENDING
+      return
+    }
+    const snap = this._collectDepSnapshot()
+    this.missingDeps = snap.missing
+    if (!snap.ready) {
+      if (this.subCtx) this._teardownSub()
+      this.state = LIFECYCLE.PENDING
+      return
+    }
+    if (this.subCtx && this._sameVersions(snap.versions)) return
+
+    // 先完整销毁旧子作用域，再按最新依赖版本重建
+    this._teardownSub()
+    const gen = ++this.generation
+    const child = new Context(this.kernel, {
+      parent: this.parentCtx,
+      pluginId: this.pluginId,
+      id: `${this.pluginId}:fiber:${gen}`,
+    })
+    // 把声明的依赖直接投影到子 Context 方便 Cordis 习惯写法 ctx.swordAp / ctx.ui / ctx.gateway
+    const ctxProxy = new Proxy(child, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && prop in snap.services) return snap.services[prop]
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    this.subCtx = child
+    this.boundVersions = snap.versions
+    this.state = LIFECYCLE.ACTIVE
+    try {
+      const ret = this.callback(ctxProxy, snap.services)
+      if (ret && typeof ret.then === 'function') {
+        ret.then(
+          () => {
+            if (gen !== this.generation || child.state !== LIFECYCLE.ACTIVE) child.dispose()
+          },
+          (err) => {
+            if (gen === this.generation) this._teardownSub()
+            this.state = LIFECYCLE.PENDING
+            this.kernel.recordPluginFault(this.pluginId, err, 'fiber:async-apply')
+          },
+        )
+      }
+    } catch (err) {
+      // 事务边界：子插件回调失败仅回滚自身子作用域，绝不拖垮服务提供者！
+      this._teardownSub()
+      this.state = LIFECYCLE.PENDING
+      this.kernel.recordPluginFault(this.pluginId, err, 'fiber:apply')
+    }
+  }
+
+  _teardownSub() {
+    if (this.subCtx) {
+      const old = this.subCtx
+      this.subCtx = null
+      this.boundVersions = null
+      old.dispose()
+    }
+  }
+
+  dispose() {
+    if (this.state === LIFECYCLE.DEAD) return
+    this.state = LIFECYCLE.DEAD
+    this.generation++
+    this._teardownSub()
+    this.kernel._unregisterFiber(this)
+  }
+}
+
+export class Fork {
+  constructor(kernel, parentCtx, pluginDef, config = {}, meta = {}) {
+    this.kernel = kernel
+    this.parentCtx = parentCtx
+    this.pluginDef = pluginDef
+    this.pluginId = String(meta.id || pluginDef?.name || `plugin_${++kernel._ctxSeq}`)
+    this.config = config && typeof config === 'object' ? { ...config } : {}
+    this.meta = meta
+    this.ctx = null
+    this.fiber = null
+    this.desiredEnabled = meta.desiredEnabled !== false
+    this.runtimeState = 'stopped' // 'active' | 'blocked' | 'stopped' | 'quarantined' | 'error'
+    this.lastError = ''
+    this.startedAt = 0
+    this.disposed = false
+  }
+
+  get injectDeps() {
+    const raw = this.pluginDef?.inject
+    if (Array.isArray(raw)) return raw.filter(Boolean).map(String)
+    if (raw && typeof raw === 'object') {
+      return [...(raw.required || []), ...(raw.optional ? [] : [])].filter(Boolean).map(String)
+    }
+    return []
+  }
+
+  get missingDeps() {
+    if (this.fiber) return [...this.fiber.missingDeps]
+    return this.injectDeps.filter((d) => !this.kernel.hasService(d))
+  }
+
+  start() {
+    if (this.disposed) return false
+    if (this.kernel.isQuarantined(this.pluginId)) {
+      this.runtimeState = 'quarantined'
+      return false
+    }
+    if (this.ctx && this.ctx.state === LIFECYCLE.ACTIVE) return true
+    this.desiredEnabled = true
+    this.lastError = ''
+
+    const applyFn = typeof this.pluginDef === 'function' ? this.pluginDef : this.pluginDef?.apply
+    if (typeof applyFn !== 'function') {
+      this.lastError = 'plugin missing apply(ctx, config) function'
+      this.runtimeState = 'error'
+      return false
+    }
+
+    const ctx = new Context(this.kernel, {
+      parent: this.parentCtx,
+      pluginId: this.pluginId,
+      id: `fork:${this.pluginId}`,
+    })
+    this.ctx = ctx
+    const deps = this.injectDeps
+
+    if (deps.length > 0) {
+      // 检查潜在依赖环（若本插件声称提供的服务正好被其依赖链反指，则拒绝并保持 blocked）
+      const provides = Array.isArray(this.pluginDef?.provides) ? this.pluginDef.provides : []
+      if (provides.some((p) => deps.includes(p))) {
+        ctx.dispose()
+        this.ctx = null
+        this.lastError = `circular dependency detected for ${this.pluginId}`
+        this.runtimeState = 'blocked'
+        return false
+      }
+      this.fiber = ctx.inject(deps, (injectedCtx) => applyFn(injectedCtx, this.config))
+      this.startedAt = Date.now()
+      this._syncStateFromFiber()
+      return true
+    }
+
+    try {
+      const ret = applyFn(ctx, this.config)
+      this.startedAt = Date.now()
+      this.runtimeState = 'active'
+      if (ret && typeof ret.then === 'function') {
+        ret.catch((err) => {
+          this.lastError = String(err?.message || err)
+          ctx.dispose()
+          if (this.ctx === ctx) this.ctx = null
+          this.runtimeState = this.kernel.isQuarantined(this.pluginId) ? 'quarantined' : 'error'
+          this.kernel.recordPluginFault(this.pluginId, err, 'fork:async-apply')
+        })
+      }
+      this.kernel.bumpRevision(`plugin:start:${this.pluginId}`)
+      return true
+    } catch (err) {
+      this.lastError = String(err?.message || err)
+      ctx.dispose()
+      this.ctx = null
+      this.kernel.recordPluginFault(this.pluginId, err, 'fork:apply')
+      this.runtimeState = this.kernel.isQuarantined(this.pluginId) ? 'quarantined' : 'error'
+      return false
+    }
+  }
+
+  _syncStateFromFiber() {
+    if (this.kernel.isQuarantined(this.pluginId)) {
+      this.runtimeState = 'quarantined'
+      return
+    }
+    if (!this.desiredEnabled || !this.ctx || this.ctx.state !== LIFECYCLE.ACTIVE) {
+      if (this.runtimeState !== 'error' && this.runtimeState !== 'quarantined') this.runtimeState = 'stopped'
+      return
+    }
+    if (this.fiber) {
+      this.runtimeState = this.fiber.state === LIFECYCLE.ACTIVE ? 'active' : 'blocked'
+    } else {
+      this.runtimeState = 'active'
+    }
+  }
+
+  /** 配置变更热重建：不重新 import ESM 模块，仅销毁旧 Fork 上下文并以新配置重建 */
+  update(nextConfig = {}) {
+    this.config = { ...this.config, ...(nextConfig || {}) }
+    const wasDesired = this.desiredEnabled
+    this.stop({ keepDesired: true })
+    if (wasDesired) return this.start()
+    return true
+  }
+
+  stop({ keepDesired = false } = {}) {
+    if (!keepDesired) this.desiredEnabled = false
+    if (this.fiber) {
+      try { this.fiber.dispose() } catch {}
+      this.fiber = null
+    }
+    if (this.ctx) {
+      const old = this.ctx
+      this.ctx = null
+      old.dispose()
+    }
+    if (!this.kernel.isQuarantined(this.pluginId)) {
+      this.runtimeState = 'stopped'
+    }
+    this.kernel.bumpRevision(`plugin:stop:${this.pluginId}`)
+  }
+
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    this.stop({ keepDesired: false })
+  }
+}
+
+export class Kernel {
+  constructor(opts = {}) {
+    this._ctxSeq = 0
+    this._svcVersionSeq = 0
+    this._revision = 0
+    this._services = new Map()      // name -> { owner, value, version }
+    this._depIndex = new Map()      // name -> Set<Fiber>
+    this._dirtyFibers = new Set()
+    this._reconcileScheduled = false
+    this._forks = new Map()         // pluginId -> Fork
+    this._faults = new Map()        // pluginId -> { timestamps: number[], count: number, lastError: string, lastPhase: string, quarantined: boolean, quarantinedAt: number }
+    this._onLog = typeof opts.log === 'function' ? opts.log : () => {}
+    this._bus = new EventBus((phase, err) => this._reportFault('kernel', err, phase))
+    this.root = new Context(this, { id: 'root', pluginId: 'kernel' })
+  }
+
+  get revision() {
+    return this._revision
+  }
+
+  bumpRevision(reason = '') {
+    this._revision++
+    this._bus.emit('kernel:changed', { revision: this._revision, reason })
+    return this._revision
+  }
+
+  getService(name) {
+    return this._services.get(name)?.value
+  }
+
+  hasService(name) {
+    return this._services.has(name)
+  }
+
+  listServices() {
+    const out = []
+    for (const [name, rec] of this._services) {
+      out.push({ name, owner: rec.owner.pluginId, version: rec.version })
+    }
+    return out
+  }
+
+  _registerService(name, value, ownerCtx) {
+    const version = ++this._svcVersionSeq
+    const rec = { owner: ownerCtx, value, version }
+    this._services.set(name, rec)
+    this._markDepDirty(name)
+    this.bumpRevision(`service:provide:${name}`)
+    return rec
+  }
+
+  _unregisterService(name, ownerCtx, version) {
+    const cur = this._services.get(name)
+    if (!cur || cur.owner !== ownerCtx || cur.version !== version) return
+    this._services.delete(name)
+    this._markDepDirty(name)
+    this.bumpRevision(`service:revoke:${name}`)
+  }
+
+  _registerFiber(fiber) {
+    for (const d of fiber.deps) {
+      let set = this._depIndex.get(d)
+      if (!set) {
+        set = new Set()
+        this._depIndex.set(d, set)
+      }
+      set.add(fiber)
+    }
+    this._dirtyFibers.add(fiber)
+    this._scheduleReconcile()
+  }
+
+  _unregisterFiber(fiber) {
+    for (const d of fiber.deps) {
+      const set = this._depIndex.get(d)
+      if (set) {
+        set.delete(fiber)
+        if (set.size === 0) this._depIndex.delete(d)
+      }
+    }
+    this._dirtyFibers.delete(fiber)
+  }
+
+  _markDepDirty(serviceName) {
+    const set = this._depIndex.get(serviceName)
+    if (!set || set.size === 0) return
+    for (const fiber of set) {
+      this._dirtyFibers.add(fiber)
+    }
+    this._scheduleReconcile()
+  }
+
+  _scheduleReconcile() {
+    if (this._reconcileScheduled) return
+    this._reconcileScheduled = true
+    queueMicrotask(() => {
+      this._reconcileScheduled = false
+      this.flush()
+    })
+  }
+
+  /** 同步冲刷全部待协调 Fiber（限制最大轮次防止循环震荡死循环） */
+  flush() {
+    let rounds = 0
+    while (this._dirtyFibers.size > 0 && rounds < MAX_RECONCILE_ROUNDS) {
+      rounds++
+      const batch = [...this._dirtyFibers]
+      this._dirtyFibers.clear()
+      for (const fiber of batch) {
+        fiber.reconcile()
+      }
+      for (const fork of this._forks.values()) {
+        fork._syncStateFromFiber()
+      }
+    }
+    if (this._dirtyFibers.size > 0) {
+      this._onLog(`KERNEL-RECONCILE-LIMIT exceeded rounds=${MAX_RECONCILE_ROUNDS} pending=${this._dirtyFibers.size}`)
+      this._dirtyFibers.clear()
+    }
+  }
+
+  trackFork(fork) {
+    this._forks.set(fork.pluginId, fork)
+  }
+
+  untrackFork(pluginId) {
+    this._forks.delete(pluginId)
+  }
+
+  getFork(pluginId) {
+    return this._forks.get(pluginId) || null
+  }
+
+  /** 检测当前注册插件集合中是否存在服务提供/依赖环 */
+  detectDependencyCycle(entries = []) {
+    const providers = new Map()
+    for (const e of entries) {
+      for (const p of (e.provides || [])) providers.set(p, e.id)
+    }
+    const visiting = new Set()
+    const visited = new Set()
+    const entryMap = new Map(entries.map((e) => [e.id, e]))
+    const dfs = (id, path) => {
+      if (visiting.has(id)) return [...path, id]
+      if (visited.has(id)) return null
+      visiting.add(id)
+      const e = entryMap.get(id)
+      for (const dep of (e?.deps || [])) {
+        const provId = providers.get(dep)
+        if (provId && provId !== id) {
+          const cyc = dfs(provId, [...path, id])
+          if (cyc) return cyc
+        } else if (provId === id) {
+          return [id, id]
+        }
+      }
+      visiting.delete(id)
+      visited.add(id)
+      return null
+    }
+    for (const e of entries) {
+      const cyc = dfs(e.id, [])
+      if (cyc) return cyc
+    }
+    return null
+  }
+
+  _reportFault(pluginId, err, phase = 'runtime') {
+    this._onLog(`KERNEL-FAULT plugin=${pluginId} phase=${phase} err=${String(err?.message || err)}`)
+  }
+
+  /** 单插件故障记录与自动熔断隔离（60s 窗口内 >=3 次故障自动隔离该插件并回收资源！） */
+  recordPluginFault(pluginId, err, phase = 'runtime') {
+    const id = String(pluginId || 'unknown')
+    const now = Date.now()
+    let rec = this._faults.get(id)
+    if (!rec) {
+      rec = { timestamps: [], count: 0, lastError: '', lastPhase: '', quarantined: false, quarantinedAt: 0 }
+      this._faults.set(id, rec)
+    }
+    rec.timestamps = rec.timestamps.filter((ts) => now - ts <= FAULT_WINDOW_MS)
+    rec.timestamps.push(now)
+    rec.count++
+    rec.lastError = String(err?.message || err || 'unknown error').slice(0, 320)
+    rec.lastPhase = phase
+    this._reportFault(id, err, phase)
+
+    if (id !== 'kernel' && rec.timestamps.length >= FAULT_MAX_HITS && !rec.quarantined) {
+      rec.quarantined = true
+      rec.quarantinedAt = now
+      this._onLog(`KERNEL-QUARANTINE plugin=${id} hits=${rec.timestamps.length}/${FAULT_WINDOW_MS}ms err=${rec.lastError}`)
+      const fork = this._forks.get(id)
+      if (fork) {
+        fork.runtimeState = 'quarantined'
+        fork.lastError = rec.lastError
+        fork.stop({ keepDesired: true })
+        fork.runtimeState = 'quarantined'
+      }
+      this.bumpRevision(`plugin:quarantine:${id}`)
+    }
+    return rec
+  }
+
+  isQuarantined(pluginId) {
+    return Boolean(this._faults.get(pluginId)?.quarantined)
+  }
+
+  clearFault(pluginId) {
+    this._faults.delete(pluginId)
+  }
+
+  getFault(pluginId) {
+    const rec = this._faults.get(pluginId)
+    if (!rec) return null
+    return {
+      count: rec.count,
+      recentHits: rec.timestamps.filter((ts) => Date.now() - ts <= FAULT_WINDOW_MS).length,
+      lastError: rec.lastError,
+      lastPhase: rec.lastPhase,
+      quarantined: rec.quarantined,
+      quarantinedAt: rec.quarantinedAt,
+    }
+  }
+
+  listenerCount(event) {
+    return this._bus.listenerCount(event)
+  }
+
+  dispose() {
+    this.root.dispose()
+    this._services.clear()
+    this._depIndex.clear()
+    this._dirtyFibers.clear()
+    this._forks.clear()
+  }
+}
+
+export function createAliceKernel(opts = {}) {
+  return new Kernel(opts)
+}

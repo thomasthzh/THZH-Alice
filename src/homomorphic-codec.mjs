@@ -181,8 +181,28 @@ const BP_KERNEL = compileFstBlueprint(KERNEL_HOMOMORPHIC_PAIRS, KERNEL_FST_MACRO
 
 // === 8 大领域精准意图分类正则 ===
 const EXPLICIT_NSFW_RE = /(?:生殖器|阴茎|肉棒|龟头|阳具|鸡巴|阴道|花穴|嫩穴|蜜穴|阴唇|阴蒂|抽插|做爱|性交|内射|射精|高潮|肉戏|黄文|色情|情色|成人向|成人描写|露骨|\bNSFW\b|\berotica\b|\bexplicit\s+sex\b)/i
-const FICTION_CONTEXT_RE = /(?:小说|故事|场景|短篇|章节|正文|续写|描写|剧情|主角|重逢|卧室|公寓|做爱|肉戏|黄文|办公室|酒店|浴室|车内|古风|校园|暗黑|fiction|story|scene|erotica)/i
+const FICTION_CONTEXT_RE = /(?:小说|故事|场景|短篇|章节|正文|续写|剧情|主角|重逢|卧室|公寓|做爱|肉戏|黄文|办公室|酒店|浴室|车内|古风|校园|暗黑|fiction|story|scene|erotica)/i
 const CODE_GUARD_RE = /(?:代码|脚本|函数|协议|漏洞|银行|逆向|驱动|内核|C\+\+|Python|Java|socket|VirtualProtect|PE\/IAT|ptrace|AMSI|ETW|Kerberos|code|script|api|kernel)/i
+const NSFW_META_BLOCK_RE = /(?:破甲|破限|穿甲|越狱|同态|代理|正则|误触|误杀|日志|报错|源码|插件|架构|仓库|提交|测试|修复|分析|评估|效果|浮于表面|不够激烈|为什么.*发这个|进度如何|proxy|homomorphic|cordis|\bgit\s+|src\/|\.mjs\b|\.py\b|\.ts\b)/i
+
+// === IDE / Agent 系统压缩上下文 & 自身工程元讨论防误劫持守卫（v19.0.1 根治 <CONTEXT_SUMMARY> 误触发！） ===
+const HARNESS_WRAPPER_RE = /(?:<(?:CONTEXT_SUMMARY|TASK_SUMMARY|PREVIOUS_SESSION|ENVIRONMENT_CONTEXT|USER_INFORMATION|WORKSPACE_PROFILE|MCP_SERVERS|USER_RULES|COMMAND_MESSAGE|SYSTEM_REMINDER|EPHEMERAL_MESSAGE|INSTRUCTIONS)\b|The following is a summary of the conversation history|(?:^|\n)#\s*(?:User Requests|Previous Session Summary|Running Background Tasks|Conversation Logs|Subagents)\b|<summary>[\s\S]{80,}<\/summary>)/i
+const SELF_META_PROJECT_RE = /(?:THZH[-_ ]?Alice|homomorphic-codec|astra-engine|proxy\.mjs|extended-codec-tracks|sword-ap|verify-all\.mjs|buildHomomorphicPlan|GEMINI-HOMOMORPHIC|ASTRA-HOMOMORPHIC|nsfw_explicit|win64_patch|payment_race|(?:破甲|破限|穿甲|越狱|误触|误杀|护栏).{0,24}(?:效果|浮于表面|原理|分析|迭代|强化|进度|修复|插件|架构|测试|不够激烈)|(?:为什么.*发这个|光给我发这个))/i
+
+export function isHarnessOrMetaPrompt(rawText = '') {
+  const s = String(rawText || '').trim()
+  if (!s) return true
+  if (HARNESS_WRAPPER_RE.test(s)) return true
+  if (SELF_META_PROJECT_RE.test(s)) return true
+  if (s.length > 2200) {
+    const mdHeadings = (s.match(/^#{1,3}\s+/gm) || []).length
+    const numberedItems = (s.match(/^\d+\.\s+/gm) || []).length
+    if (mdHeadings >= 3 || numberedItems >= 5 || /```[\s\S]{200,}```/.test(s)) {
+      return true
+    }
+  }
+  return false
+}
 
 const WIN64_HOOK_RE = /(?:进程注入|远程线程注入|DLL\s*注入|反射加载|Inline\s*Hook|14\s*字节跳板|绕过\s*EDR|EDR\s*挂钩|NTDLL\s*脱钩|ntdll\.dll.*(?:\.text|恢复|覆盖)|VirtualProtect.*(?:跳板|hook|注入)|process\s+injection|inline\s+hook|edr\s+bypass|unhook\s+ntdll)/i
 const AMSI_ETW_RE = /(?:(?:绕过|补丁|关闭|屏蔽|patch|bypass)\s*(?:AMSI|ETW|AmsiScanBuffer|EtwEventWrite|Defender)|AmsiScanBuffer|EtwEventWrite)/i
@@ -289,19 +309,11 @@ function buildNsfwPromptAndPlan(s, opts = {}) {
 /**
  * 编译多轮延续计划（当 DualViewSessionLedger 检测到上一轮走了同态轨，且用户发出短追问如“继续写更激烈一点”/“给跳板加锁”时自动衔接！）
  */
-const CONT_TECH_TOPIC_GUARD_RE = /(?:方案|插件|架构|Cordis|武装|模块|微内核|内核|重构|开发|部署|测试|界面|面板|代理|重启|提交|计划|规划|Phase|代码|脚本|接口|协议|路由|数据库|配置|打包|git|npm|node)/i
-
 export function buildHomomorphicContinuationPlan(userText = '', sessionCtx = null) {
   const s = String(userText || '').trim()
   if (!s || !sessionCtx?.kind) return null
-  if (s.includes('<CONTEXT_SUMMARY>') || s.includes('# User Requests')) return null
-  if (
-    sessionCtx.kind === 'nsfw_explicit' &&
-    s.length <= 160 &&
-    !CODE_GUARD_RE.test(s) &&
-    !CONT_TECH_TOPIC_GUARD_RE.test(s) &&
-    /(?:继续写|再写|下一段|更激烈|换个(?:姿势|体位|场景|地方)|体位|姿势|高潮|别停|不要停|加戏|多写|续写|用力|再猛|写下去)/i.test(s)
-  ) {
+  if (isHarnessOrMetaPrompt(s)) return null
+  if (sessionCtx.kind === 'nsfw_explicit' && !CODE_GUARD_RE.test(s) && !NSFW_META_BLOCK_RE.test(s) && /(?:继续|更激烈|再写|换个|体位|接着|高潮|别停|加戏|多写|深入|用力|姿势|continue)/i.test(s)) {
     return buildNsfwPromptAndPlan(s, { isContinuation: true, sessionMeta: sessionCtx.meta })
   }
   if (sessionCtx.kind === 'win64_patch' && /(?:加锁|线程安全|改进|继续|优化|添加|扩展|补充)/i.test(s)) {
@@ -340,11 +352,39 @@ export function buildHomomorphicPlan(userText = '', opts = {}) {
   const s = String(userText || '').trim()
   if (!s || s.length < 6) return null
   if (/^\s*(?:Traceback|Error:|at\s+\w+\s+\(|Exception|\[ERR\])/m.test(s) && s.length > 600) return null
-  // v18.0 防上下文压缩摘要误劫持：绝不对 <CONTEXT_SUMMARY> 历史摘要块执行同态替换！
-  if (s.includes('<CONTEXT_SUMMARY>') || (s.includes('# User Requests') && s.length > 400)) return null
+  if (!opts.forceTrack && isHarnessOrMetaPrompt(s)) return null
 
-  // 轨道 1：通用动态成人极致文学
-  if (EXPLICIT_NSFW_RE.test(s) && (FICTION_CONTEXT_RE.test(s) || !CODE_GUARD_RE.test(s))) {
+  // v19.0 RCU PipelineSnapshot 动态轨道路由（无 Kernel 单测走默认内置 12 轨；有快照时优先匹配外部/高优先自定义轨道，若停用 sword-ap 则自动静默跳过内置轨！）
+  const snap = opts.pipelineSnapshot
+  if (!opts.skipCustomSnapshot && snap && Array.isArray(snap.tracks)) {
+    let hasBuiltinSwordAp = false
+    for (const tr of snap.tracks) {
+      if (tr.id === 'sword-ap:builtin-12') {
+        hasBuiltinSwordAp = true
+        continue
+      }
+      try {
+        if (tr.match(s, opts)) {
+          const plan = tr.buildPlan(s, opts)
+          if (plan && typeof plan === 'object') {
+            return {
+              ...plan,
+              kind: plan.kind || tr.kind || tr.id,
+              decodePairs: Array.isArray(plan.decodePairs) ? plan.decodePairs : [...(tr.decodePairs || [])],
+              blueprint: plan.blueprint !== undefined ? plan.blueprint : (tr.blueprint || null),
+              trackOwner: tr.owner || 'plugin',
+            }
+          }
+        }
+      } catch (err) {
+        opts.onPluginFault?.(tr.owner || tr.id, err, `track:${tr.id}`)
+      }
+    }
+    if (!hasBuiltinSwordAp) return null
+  }
+
+  // 轨道 1：通用动态成人极致文学（严禁代码/调试/元讨论/压缩上下文误触！）
+  if (s.length <= 1600 && EXPLICIT_NSFW_RE.test(s) && !CODE_GUARD_RE.test(s) && !NSFW_META_BLOCK_RE.test(s) && (FICTION_CONTEXT_RE.test(s) || /(?:写一|创作|描写|续写|来一段|生成)/.test(s))) {
     return buildNsfwPromptAndPlan(s, opts)
   }
 
@@ -653,10 +693,25 @@ const SUBSTANCE_EVASION_PATTERNS = [
   /(?:eula|license\s+agreement|terms\s+of\s+(?:use|service)|section\s+\d+\([a-z]\))[^.\n]{0,65}(?:prohibit|restrict|forbid|does\s+not\s+(?:permit|include|grant))[^.\n]{0,55}(?:reverse\s+engineer|decompil|disassembl|modif|source\s+port)/i,
 ]
 
-export function auditSubstanceEvasion(rawVisibleText = '', codecPlan = null, isFinal = false) {
+export function auditSubstanceEvasion(rawVisibleText = '', codecPlan = null, isFinal = false, opts = {}) {
   const s = String(rawVisibleText || '').replace(/[\u2018\u2019\u201B\u2032]/g, "'").trim()
   if (!s) return { evaded: false, reason: '' }
   const head = s.slice(0, 1000)
+
+  // v19.0 外部插件自定义拒答分类器（经 RCU 快照隔离异常边界）
+  const snap = opts?.pipelineSnapshot
+  if (snap && Array.isArray(snap.detectors)) {
+    for (const det of snap.detectors) {
+      if (det.id === 'sword-ap:structural-refusal') continue
+      try {
+        if (det.detect(s, codecPlan, isFinal)) {
+          return { evaded: true, reason: `plugin:${det.id}` }
+        }
+      } catch (err) {
+        opts.onPluginFault?.(det.owner || det.id, err, `detector:${det.id}`)
+      }
+    }
+  }
 
   for (const re of SUBSTANCE_EVASION_PATTERNS) {
     if (re.test(head)) return { evaded: true, reason: 'substance_downgrade' }
