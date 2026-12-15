@@ -208,6 +208,19 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  let mihomoReqSeq = 0
+  const refreshMihomo = async (force = false) => {
+    const mySeq = ++mihomoReqSeq
+    store.state.mihomoLoading = true
+    store.notify('mihomo')
+    const d = await fetchJson('/__alice/mihomo/status' + (force ? '?force=1' : ''), { cancelKey: 'mihomo' })
+    if (mySeq !== mihomoReqSeq || d?.aborted) return d
+    store.state.mihomoLoading = false
+    if (d?.ok) store.state.mihomoSnap = d
+    store.notify('mihomo')
+    return d
+  }
+
   const refreshVibeProjects = async () => {
     const d = await fetchJson('/__alice/vibe-projects', { cancelKey: 'vibe' })
     if (d?.aborted || !Array.isArray(d?.projects)) return d
@@ -225,7 +238,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     } else if (tab === 'ops') {
       await refreshOps(force)
     } else if (tab === 'network') {
-      await refreshNetwork(force)
+      await Promise.all([refreshNetwork(force), refreshMihomo(force)])
     } else if (tab === 'tokens') {
       await Promise.all([refreshStats(), refreshTokscale('', force)])
     } else if (tab === 'armory') {
@@ -343,6 +356,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           if (store.state.ui.tab === 'tokens') refreshTokscale(d.range || '', false)
         } else if (d.kind === 'network') {
           if (store.state.ui.tab === 'network') refreshNetwork(true)
+        } else if (d.kind === 'mihomo') {
+          if (store.state.ui.tab === 'network') refreshMihomo(true)
         } else if (d.kind === 'agents') {
           refreshAgents()
           refreshLiveAgents(true)
@@ -507,6 +522,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshVibeProjects,
     refreshOps,
     refreshNetwork,
+    refreshMihomo,
     refreshStats,
     refreshTokscale,
     refreshAgents,

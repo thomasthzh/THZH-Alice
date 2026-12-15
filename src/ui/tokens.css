@@ -22,6 +22,16 @@
   --r-lg: 12px;
   --r-pill: 999px;
 
+  /* v21.0 Emil Kowalski / Linear 弹簧物理动效曲线与分层时长 Token */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: linear(0, 0.087 6%, 0.323 13%, 0.628 21%, 0.878 30%, 1.018 40%, 1.047 49%, 1.029 60%, 1.006 73%, 0.998 86%, 1);
+  --t-press: 110ms;
+  --t-hover: 150ms;
+  --t-panel: 220ms;
+  --t-drawer: 320ms;
+  --t-spring: 380ms;
+
   /* Obsidian Dark v20（三阶深空层次 + AL-1S 光之剑青紫充能高光，WCAG AA 全覆盖） */
   --bg-canvas: #0b0d12;
   --bg-sidebar: #10131b;

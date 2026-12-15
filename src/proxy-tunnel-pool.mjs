@@ -55,7 +55,7 @@ export function createTunnelPool(opts = {}) {
       const cred = Buffer.from(`${decodeURIComponent(pu.username)}:${decodeURIComponent(pu.password)}`).toString('base64')
       headers['Proxy-Authorization'] = `Basic ${cred}`
     }
-    const key = `${targetHost}:${targetPort}`
+    const key = `${pu.host}|${targetHost}:${targetPort}`
     const cachedSession = getCachedSession(key)
     const t0 = Date.now()
 
@@ -132,6 +132,7 @@ export function createTunnelPool(opts = {}) {
 
   return {
     connectViaProxy,
+    clear: () => { sessions.clear() },
     getStats: () => ({ ...stats, cachedHosts: sessions.size }),
   }
 }

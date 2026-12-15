@@ -1,6 +1,7 @@
-/* THZH：上吧爱丽丝！v20.0 — cc-switch × DSH Product Shell 旗舰双宿主渲染入口 + 全机 Agent 指挥甲板 + 光之剑充能光带 */
+/* THZH：上吧爱丽丝！v21.0 — cc-switch × DSH Product Shell + Emil Kowalski / Linear 弹簧物理动效引擎 + 光之剑全机甲板 */
 import { copyTextSafe, createRafBatcher, escHtml, fmtK, humanizeError, setText } from './dom-patch.mjs'
 import { getAgentIconHtml } from './agent-icons.mjs'
+import { animateViewEnter, attachMorphPill, attachPointerSpotlight, createSonnerToaster } from './motion.mjs'
 import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
 import { createRadarView } from './views/radar.mjs'
@@ -14,7 +15,7 @@ import { createCommandPalette } from './views/palette.mjs'
 const TAB_META = {
   tasks: ['会话与工作看板', '四引擎增量雷达 · Vibe 项目看板（会话 + Git + 同项目端口联动）与跨引擎交接'],
   ops: ['Vibe 端口与服务栈', 'Vibe 开发端口可视化地图 · PID 聚合多端口树 · 0.0.0.0 LAN 预警与安全两步终止'],
-  network: ['网络一体化与绕过', '免 TUN 拓扑与叠车/环回诊断 · 出口地域资格 · 账号地区锁剥离 (GEO-STRIP) 与 Clash 节点联动'],
+  network: ['网络一体化与节点分流', 'Clash Verge / Mihomo 单 Agent 独立节点路由 · 免 TUN 拓扑与叠车诊断 · 账号地区锁剥离 (GEO-STRIP)'],
   tokens: ['Token 遥测', '10 类上下文构成拆解 · Rust Tokscale 全机跨 Agent 账单全景与四维交付品质账本'],
   armory: ['AL-1S 武装舱与插件生态', 'Cordis 零依赖微内核 · 光之剑·穿甲弹 · GUI 皆插件热插拔 · 外部扩展与熔断隔离'],
   settings: ['引擎矩阵与生态控制', 'Canonical 4-Agent + L5 二进制自检 · Heretic 离线权重槽 · 逆向 MCP 生态与五层常开全穿甲'],
@@ -38,7 +39,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '20.0.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '21.0.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -314,18 +315,24 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   shell.append(sidebar, workspace)
 
   const palette = createCommandPalette({ store, transport })
-  const toast = document.createElement('div')
-  toast.className = 'al-toast'
-  toast.setAttribute('role', 'status')
+  const sonner = createSonnerToaster()
+  let lastToastSeq = 0
 
-  if (hud) root.append(hud, shell, palette.el, toast)
-  else root.append(shell, palette.el, toast)
+  if (hud) root.append(hud, shell, palette.el, sonner.el)
+  else root.append(shell, palette.el, sonner.el)
   mountTarget.appendChild(root)
 
-  // 统一导航点击绑定（懒创建视图 + 按需拉取数据）
+  // v21.0 原生弹簧物理交互层：FLIP 共享液态指示器 + Hover 聚光高光
+  const sideMorph = attachMorphPill(sidebar.querySelector('.al-nav'), { itemSelector: '.al-nav-btn' })
+  const tabMorph = attachMorphPill(compactBar.querySelector('.al-tabs'), { itemSelector: '.al-tab-btn' })
+  const disposeSpotlight = attachPointerSpotlight(root)
+
+  // 统一导航点击绑定（懒创建视图 + 弹簧入场 + 按需拉取数据）
   const activateTab = (tab) => {
-    ensureView(tab)
+    const prevTab = store.state.ui.tab
+    const v = ensureView(tab)
     store.setTab(tab)
+    if (v && tab !== prevTab) animateViewEnter(v.el)
     transport.refreshActiveTab(false)
   }
   root.querySelectorAll('[data-nav]').forEach((btn) => {
@@ -449,6 +456,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
         b.tabIndex = active ? 0 : -1
       }
     })
+    sideMorph.sync()
+    tabMorph.sync()
     ensureView(u.tab)
     for (const [id, v] of Object.entries(views)) {
       v.el.style.display = id === u.tab ? '' : 'none'
@@ -595,8 +604,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     setText(footer.querySelector('[data-ft-left]'), `THZH · 爱丽丝 v${al.version || version} · :${port}${al.astraCompatPort ? ' / :' + al.astraCompatPort : ''}`)
     setText(footer.querySelector('[data-ft-right]'), s.sseHealthy ? `SSE 实时推送 (${s.sseEpoch || 'ok'}:${s.sseSeq})` : 'SSE 重连中...')
 
-    toast.classList.toggle('is-show', Boolean(u.toast))
-    setText(toast, u.toast)
+    if (u.toast && u.toastSeq && u.toastSeq !== lastToastSeq) {
+      lastToastSeq = u.toastSeq
+      sonner.push(u.toast, u.toastDuration || 3400)
+    }
 
     if (u.open && views[u.tab]) {
       views[u.tab].render(s)
@@ -607,6 +618,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const batcher = createRafBatcher(renderNow)
   const unsubscribe = store.subscribe(() => batcher.schedule())
   renderNow()
+  requestAnimationFrame(() => { sideMorph.sync(true); tabMorph.sync(true) })
   transport.bootstrap()
 
   return {
@@ -618,6 +630,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       batcher.dispose()
       transport.dispose()
       store.dispose?.()
+      sideMorph.dispose()
+      tabMorph.dispose()
+      disposeSpotlight()
+      sonner.dispose()
       window.removeEventListener('keydown', onKeyDown, true)
       if (layout === 'compact') document.removeEventListener('mousedown', onDocMouseDown)
       try { root.remove() } catch {}

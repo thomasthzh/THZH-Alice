@@ -66,6 +66,39 @@ export function setText(el, next) {
   if (el.textContent !== s) el.textContent = s
 }
 
+/** 零 innerHTML 安全声明式 DOM 节点构造器（供武装舱、Mihomo 节点面板等视图复用，彻底防 XSS） */
+export function el(tag, attrs = null, ...children) {
+  const node = document.createElement(tag)
+  if (attrs && typeof attrs === 'object') {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue
+      if (k === 'class' || k === 'className') node.className = String(v)
+      else if (k === 'dataset' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv)
+        }
+      } else if (k === 'style' && typeof v === 'object') {
+        Object.assign(node.style, v)
+      } else if (k.startsWith('on') && typeof v === 'function') {
+        node.addEventListener(k.slice(2).toLowerCase(), v)
+      } else if (v === true) {
+        node.setAttribute(k, '')
+      } else {
+        node.setAttribute(k, String(v))
+      }
+    }
+  }
+  for (const ch of children.flat(Infinity)) {
+    if (ch === undefined || ch === null || ch === false) continue
+    if (typeof ch === 'string' || typeof ch === 'number') {
+      node.appendChild(document.createTextNode(String(ch)))
+    } else if (ch instanceof Node) {
+      node.appendChild(ch)
+    }
+  }
+  return node
+}
+
 /**
  * v16.2 人话错误翻译器（来自 Astra 6.3 UX 联合评审）：
  * 把 ECONNREFUSED / ETIMEDOUT / 400 location / 502 等底层异常转译为“影响 + 原因 + 一键修复动作”

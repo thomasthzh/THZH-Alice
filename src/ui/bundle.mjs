@@ -28,6 +28,7 @@ const CSS_FILES = [
 
 const JS_FILES = [
   'dom-patch.mjs',
+  'motion.mjs',
   'agent-icons.mjs',
   'store.mjs',
   'transport.mjs',

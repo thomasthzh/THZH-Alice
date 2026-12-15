@@ -303,11 +303,26 @@ async function main() {
     await page.waitForTimeout(300)
     await page.screenshot({ path: join(SHOT_DIR, '02-console-dark-ops.png') })
 
-    // 截图 9: v15 网络一体化分析与绕过面板 (Dark)
+    // 截图 9: v21 网络一体化分析 + Clash Verge/Mihomo 单 Agent 节点路由面板 (Dark)
     await page.click('.al-sidebar [data-nav="network"]')
     await page.waitForSelector('.al-net-grid', { timeout: 6000 })
+    await page.waitForSelector('.al-mihomo-card', { timeout: 6000 })
+    const mihomoRows = await page.locator('.al-mihomo-row').count()
+    assert.ok(mihomoRows >= 4, `Expected >=4 per-Agent Mihomo router rows in Network view, got ${mihomoRows}`)
     await page.waitForTimeout(300)
     await page.screenshot({ path: join(SHOT_DIR, '09-console-dark-network.png') })
+
+    // 断言 D0 (v21.0 武装舱点击硬断言): 点击侧边栏「武装舱·插件」必须零报错渲染 9 插件与 12 轨 FST
+    await page.click('.al-sidebar [data-nav="armory"]')
+    await page.waitForSelector('.al-armory-item', { timeout: 6000 })
+    await page.waitForTimeout(300)
+    const armoryTitle = await page.textContent('[data-h-title]')
+    assert.match(armoryTitle.trim(), /武装舱/)
+    const armoryItems = await page.locator('.al-armory-item').count()
+    assert.ok(armoryItems >= 9, `Expected >=9 official plugins in Armory (incl. clash-mihomo), got ${armoryItems}`)
+    const morphPills = await page.locator('.al-nav > .al-morph-pill').count()
+    assert.equal(morphPills, 1, 'Expected FLIP liquid morph pill mounted inside sidebar .al-nav')
+    await page.screenshot({ path: join(SHOT_DIR, '11-console-dark-armory.png') })
 
     // 断言 D: 遥测页按稳定 requestId 锁定旧柱条 -> 注入新请求后锁定 ID 绝不漂移！
     await page.click('.al-sidebar [data-nav="tokens"]')
@@ -374,6 +389,13 @@ async function main() {
     await page.waitForTimeout(250)
     await checkContrastAndOverflow('console-dark-960')
     await page.screenshot({ path: join(SHOT_DIR, '07-console-dark-960-radar.png') })
+
+    // 540px 超窄屏自适应（顶栏 Tab + 网络 Mihomo 路由零溢出）
+    await page.setViewportSize({ width: 540, height: 720 })
+    await page.click('.al-tabs [data-nav="network"]')
+    await page.waitForSelector('.al-mihomo-card', { timeout: 6000 })
+    await page.waitForTimeout(250)
+    await checkContrastAndOverflow('console-dark-540-network')
 
     await ctx.close()
 

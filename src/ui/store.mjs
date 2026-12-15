@@ -27,6 +27,9 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     tokscaleLoading: false,
     networkSnap: null,
     networkLoading: false,
+    mihomoSnap: null,
+    mihomoLoading: false,
+    mihomoPinging: false,
     localModelsSnap: null,
     localModelsLoading: false,
     mcpHubSnap: null,
@@ -68,6 +71,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
       handoffResult: null,
       pairResult: null,
       toast: '',
+      toastSeq: 0,
+      toastDuration: 3400,
       toastTimer: 0,
     },
   }
@@ -92,9 +97,11 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     notify('theme')
   }
 
-  const showToast = (msg, durationMs = 2400) => {
+  const showToast = (msg, durationMs = 3400) => {
     if (state.ui.toastTimer) clearTimeout(state.ui.toastTimer)
     state.ui.toast = String(msg || '')
+    state.ui.toastSeq = (state.ui.toastSeq || 0) + 1
+    state.ui.toastDuration = durationMs
     state.ui.toastTimer = setTimeout(() => {
       state.ui.toast = ''
       state.ui.toastTimer = 0

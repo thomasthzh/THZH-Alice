@@ -1,11 +1,19 @@
-/* THZH：上吧爱丽丝！v15.2 — 视图 03: 网络一体化分析、叠车/环回检测与智能绕过限制 */
+/* THZH：上吧爱丽丝！v21.0 — 视图 03: Clash Verge/Mihomo 单 Agent 独立节点路由 + 网络一体化诊断与地域绕过 */
 import { escHtml, fmtAge } from '../dom-patch.mjs'
+import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function modeLabel(mode) {
   if (mode === 'tun+proxy') return 'TUN + 系统代理（可能叠车）'
   if (mode === 'tun') return 'TUN 虚拟网卡'
   if (mode === 'system-proxy') return '免 TUN 系统代理'
   return '直连模式'
+}
+
+function delayTone(ms) {
+  if (typeof ms !== 'number' || ms <= 0) return ''
+  if (ms < 140) return 'is-ok'
+  if (ms < 320) return 'is-warn'
+  return 'is-danger'
 }
 
 export function createNetworkView({ store, transport }) {
@@ -31,9 +39,88 @@ export function createNetworkView({ store, transport }) {
   const simBadge = bar.querySelector('[data-sim-badge]')
   probeBtn.addEventListener('click', () => {
     transport.refreshNetwork(true)
-    store.showToast('正在并发测速四大上游、检测代理叠车/环回与出口地域资格...')
+    transport.refreshMihomo(true)
+    store.showToast('正在并发测速四大上游、刷新 Mihomo 节点与出口地域资格...')
   })
   root.appendChild(bar)
+
+  // v21.0 独立 Clash Verge / Mihomo 单 Agent 节点分流区（零抖动局部更新）
+  const mihomoHost = document.createElement('div')
+  mihomoHost.className = 'al-mihomo-host'
+  root.appendChild(mihomoHost)
+
+  mihomoHost.addEventListener('click', async (e) => {
+    const pingBtn = e.target.closest('[data-act="mihomo-ping"]')
+    if (pingBtn) {
+      store.state.mihomoPinging = true
+      store.notify('mihomo')
+      const r = await transport.postAction('/__alice/mihomo/ping', {})
+      store.state.mihomoPinging = false
+      if (r?.status?.ok) {
+        store.state.mihomoSnap = r.status
+      } else {
+        await transport.refreshMihomo(true)
+      }
+      store.notify('mihomo')
+      const okCnt = r?.delays ? Object.values(r.delays).filter((v) => typeof v === 'number' && v > 0).length : 0
+      store.showToast(r?.ok ? `Mihomo 节点测速完成（${okCnt} 个节点可用）` : `测速失败：${r?.error || 'Mihomo 未在线'}`)
+      return
+    }
+    const refreshBtn = e.target.closest('[data-act="mihomo-refresh"]')
+    if (refreshBtn) {
+      transport.refreshMihomo(true)
+      store.showToast('正在通过 Named Pipe 刷新 Clash Verge / Mihomo 拓扑...')
+      return
+    }
+    const installBtn = e.target.closest('[data-act="mihomo-install-listeners"]')
+    if (installBtn) {
+      installBtn.disabled = true
+      const r = await transport.postAction('/__alice/mihomo/install-listeners', {})
+      installBtn.disabled = false
+      await transport.refreshMihomo(true)
+      store.showToast(r?.ok ? (r.message || '已写入 5 端并发独立分流脚本，请在 Clash Verge 刷新配置生效') : `写入失败：${r?.error || 'unknown'}`)
+      return
+    }
+    const uninstallBtn = e.target.closest('[data-act="mihomo-uninstall-listeners"]')
+    if (uninstallBtn) {
+      uninstallBtn.disabled = true
+      const r = await transport.postAction('/__alice/mihomo/uninstall-listeners', {})
+      uninstallBtn.disabled = false
+      await transport.refreshMihomo(true)
+      store.showToast(r?.ok ? (r.message || '已恢复 Clash Verge 原始扩展脚本') : `卸载失败：${r?.error || 'unknown'}`)
+    }
+  })
+
+  mihomoHost.addEventListener('change', async (e) => {
+    const sel = e.target.closest('[data-mihomo-agent]')
+    if (!sel) return
+    const agent = sel.dataset.mihomoAgent
+    const rawVal = sel.value
+    const prevVal = sel.dataset.prevVal || '__default__'
+    let payload = { agent, mode: 'clash-default', node: '' }
+    if (rawVal === '__direct__') {
+      payload = { agent, mode: 'direct', node: '' }
+    } else if (rawVal.startsWith('node:')) {
+      payload = { agent, mode: 'node', node: rawVal.slice(5) }
+    }
+    sel.disabled = true
+    const r = await transport.postAction('/__alice/mihomo/route', payload)
+    sel.disabled = false
+    if (r?.ok) {
+      sel.dataset.prevVal = rawVal
+      if (r.status?.ok) {
+        store.state.mihomoSnap = r.status
+        store.notify('mihomo')
+      } else {
+        transport.refreshMihomo(true)
+      }
+      const desc = payload.mode === 'direct' ? '直连 DIRECT' : (payload.mode === 'node' ? payload.node : '跟随 Clash Verge')
+      store.showToast(`已将 ${agent.toUpperCase()} 出口切至「${desc}」（旧连接池已清空）`)
+    } else {
+      sel.value = prevVal
+      store.showToast(`切换失败：${r?.error || 'unknown'}`)
+    }
+  })
 
   const content = document.createElement('div')
   content.style.display = 'flex'
@@ -59,10 +146,137 @@ export function createNetworkView({ store, transport }) {
   })
 
   let lastSig = ''
+  let lastMihomoSig = ''
+
+  const renderMihomoCard = (state) => {
+    const mh = state.mihomoSnap
+    const mhLoading = Boolean(state.mihomoLoading)
+    const mhPinging = Boolean(state.mihomoPinging)
+    const mhSig = JSON.stringify([
+      mhLoading,
+      mhPinging,
+      mh?.connected,
+      mh?.version,
+      mh?.transport,
+      mh?.mixedPort,
+      mh?.dedicatedListenersReady,
+      mh?.scriptInstalled,
+      mh?.error,
+      mh?.updatedAt,
+      mh?.nodes?.length,
+      (mh?.nodes || []).slice(0, 6).map((n) => n.delay),
+      (mh?.agentRoutes || []).map((r) => `${r.agent}:${r.mode}:${r.effectiveNode}:${r.dedicatedActive}`),
+    ])
+    if (mhSig === lastMihomoSig) return
+    lastMihomoSig = mhSig
+
+    if (!mh && mhLoading) {
+      mihomoHost.innerHTML = `
+        <div class="al-card al-mihomo-card">
+          <div class="al-section-hd"><h3 class="al-section-title">Clash Verge / Mihomo 单 Agent 专属节点路由</h3><span class="al-pill">Named Pipe 连接中...</span></div>
+          <div class="al-skel-line" style="width:60%"></div>
+        </div>
+      `
+      return
+    }
+
+    const connected = Boolean(mh?.connected)
+    const nodes = Array.isArray(mh?.nodes) ? mh.nodes : []
+    const routes = Array.isArray(mh?.agentRoutes) ? mh.agentRoutes : []
+    const nodeDelayMap = new Map(nodes.map((n) => [n.name, n.delay]))
+    const transportLabel = mh?.transport === 'named-pipe'
+      ? 'Named Pipe 直连'
+      : mh?.transport === 'unix-socket'
+        ? 'Unix Socket'
+        : mh?.transport === 'tcp'
+          ? 'TCP Controller'
+          : '未连接'
+
+    const waveHtml = mhPinging
+      ? '<span class="al-wave-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>'
+      : ''
+
+    const modeBadge = mh?.dedicatedListenersReady
+      ? '<span class="al-pill is-ok">5 端真并发独立分流 (:17891–17895)</span>'
+      : mh?.scriptInstalled
+        ? '<span class="al-pill is-warn">脚本已写入 · 请在 Clash Verge 刷新配置激活</span>'
+        : `<span class="al-pill is-accent">共享出口 :${Number(mh?.mixedPort || 7897)} · 支持一键升级独立分流</span>`
+
+    const scriptBtnHtml = mh?.scriptInstalled
+      ? '<button type="button" class="al-btn al-btn-sm" data-act="mihomo-uninstall-listeners" title="恢复 Clash Verge 原始扩展脚本">卸载独立分流脚本</button>'
+      : '<button type="button" class="al-btn al-btn-sm" data-act="mihomo-install-listeners" title="向 Clash Verge profiles/Script.js 注入 5 个隔离监听端口，让不同 Agent 真并发走不同节点">启用 5 端并发分流</button>'
+
+    const rowsHtml = routes.map((r) => {
+      const selVal = r.mode === 'direct' ? '__direct__' : (r.mode === 'node' && r.node ? `node:${r.node}` : '__default__')
+      const activeDelay = r.mode === 'node' ? nodeDelayMap.get(r.effectiveNode || r.node) : null
+      const portBadge = r.mode === 'direct'
+        ? '<span class="al-pill is-ok">直连 DIRECT</span>'
+        : r.dedicatedActive && r.mode === 'node'
+          ? `<span class="al-pill is-accent al-mono">独立 :${r.dedicatedPort}</span>`
+          : `<span class="al-pill al-mono">:${Number(mh?.mixedPort || 7897)}</span>`
+      const delayPill = typeof activeDelay === 'number' && activeDelay > 0
+        ? `<span class="al-pill al-mono ${delayTone(activeDelay)}">${activeDelay}ms</span>`
+        : (r.mode === 'direct' ? '<span class="al-pill al-mono is-ok">0 hop</span>' : '<span class="al-pill al-mono">--</span>')
+
+      const optsHtml = [
+        `<option value="__default__"${selVal === '__default__' ? ' selected' : ''}>跟随 Clash Verge 默认 (${escHtml(mh?.defaultGroup || '自动')})</option>`,
+        `<option value="__direct__"${selVal === '__direct__' ? ' selected' : ''}>直连 DIRECT（绕过代理）</option>`,
+        ...nodes.map((n) => {
+          const val = `node:${n.name}`
+          const dStr = typeof n.delay === 'number' && n.delay > 0 ? ` · ${n.delay}ms` : ''
+          return `<option value="${escHtml(val)}"${selVal === val ? ' selected' : ''}>${escHtml(n.name)}${dStr}</option>`
+        }),
+      ].join('')
+
+      return `
+        <div class="al-mihomo-row">
+          <div class="al-mihomo-agent">
+            ${getAgentIconHtml(r.agent, 18)}
+            <div class="al-mihomo-agent-meta">
+              <strong>${escHtml(r.label)}</strong>
+              <span class="al-mono">${escHtml(r.effectiveNode || '跟随 Clash')}</span>
+            </div>
+          </div>
+          <div class="al-mihomo-badges">
+            ${portBadge}
+            ${delayPill}
+          </div>
+          <select class="al-select al-mihomo-select" data-mihomo-agent="${escHtml(r.agent)}" data-prev-val="${escHtml(selVal)}" aria-label="选择 ${escHtml(r.label)} 专属代理节点"${!connected && r.mode !== 'direct' ? '' : ''}>
+            ${optsHtml}
+          </select>
+        </div>
+      `
+    }).join('')
+
+    mihomoHost.innerHTML = `
+      <div class="al-card al-mihomo-card">
+        <div class="al-section-hd al-mihomo-hd">
+          <div class="al-mihomo-title-wrap">
+            <h3 class="al-section-title">Clash Verge Rev / Mihomo 单 Agent 节点路由插件</h3>
+            <div class="al-mihomo-sub-pills">
+              <span class="al-pill ${connected ? 'is-ok' : 'is-warn'}">${connected ? `verge-mihomo ${escHtml(mh.version || '')} · ${transportLabel}` : `未检测到运行中 Mihomo (${escHtml(mh?.error || '离线')})`}</span>
+              ${connected ? `<span class="al-pill al-mono">${nodes.length} 节点 / ${(mh.groups || []).length} 策略组</span>` : ''}
+              ${modeBadge}
+            </div>
+          </div>
+          <div class="al-mihomo-acts">
+            <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="mihomo-ping"${!connected || mhPinging ? ' disabled' : ''}>${waveHtml}${mhPinging ? '测速中...' : '⚡ 节点测速'}</button>
+            ${scriptBtnHtml}
+            <button type="button" class="al-btn al-btn-sm" data-act="mihomo-refresh"${mhLoading ? ' disabled' : ''}>刷新</button>
+          </div>
+        </div>
+        ${routes.length
+          ? `<div class="al-mihomo-list">${rowsHtml}</div>`
+          : '<div class="al-section-sub">启动 Clash Verge Rev 后将自动通过本机 Named Pipe 发现全部代理节点（无需手动开放 9097 TCP 端口）。</div>'}
+      </div>
+    `
+  }
 
   return {
     el: root,
     render(state) {
+      renderMihomoCard(state)
+
       const net = state.networkSnap
       const loading = Boolean(state.networkLoading)
       probeBtn.disabled = loading

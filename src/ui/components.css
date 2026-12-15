@@ -243,20 +243,20 @@
   border-radius: 4px; border: 1px solid var(--border); color: var(--ink-3); background: var(--bg-elevated);
 }
 
-.al-nav { display: flex; flex-direction: column; gap: 3px; }
+.al-nav { position: relative; display: flex; flex-direction: column; gap: 3px; }
 .al-nav-sec { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: 0.05em; }
 .al-nav-btn {
-  position: relative;
+  position: relative; z-index: 1;
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px;
   border-radius: var(--r-md); border: 1px solid transparent; background: transparent;
   color: var(--ink-2); font: var(--fs-md) var(--font-sans); font-weight: 500;
   cursor: pointer; text-align: left;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--t-hover, 140ms) var(--ease-out-expo, ease), color var(--t-hover, 140ms) ease, transform var(--t-press, 90ms) ease;
 }
 .al-nav-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
 .al-nav-btn.is-active {
-  background: var(--bg-active);
-  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: transparent;
+  border-color: transparent;
   color: var(--ink-1);
   font-weight: 600;
 }
@@ -352,9 +352,10 @@
   display: flex; align-items: center; gap: 6px; padding: 8px 10px;
   border-bottom: 1px solid var(--border); background: var(--bg-surface); flex-shrink: 0;
 }
-.al-tabs { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.al-tabs { position: relative; display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .al-tabs::-webkit-scrollbar { display: none; }
 .al-tab-btn {
+  position: relative; z-index: 1;
   display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px;
   border-radius: var(--r-sm); border: 1px solid transparent; background: transparent;
   color: var(--ink-2); font: var(--fs-sm) var(--font-sans); font-weight: 500;
@@ -830,6 +831,177 @@
 .al-armory-decl-card { display: flex; flex-direction: column; gap: 8px; }
 .al-armory-fields { display: flex; flex-direction: column; gap: 4px; }
 .al-armory-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); }
+
+/* ==================== v21.0 弹簧物理微交互引擎 (Emil Kowalski / Linear 规范 · 零 !important) ==================== */
+.al-morph-pill {
+  position: absolute; top: 0; left: 0; z-index: 0;
+  border-radius: var(--r-md);
+  background: var(--bg-active);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  opacity: 0;
+}
+.al-tabs > .al-morph-pill { border-radius: var(--r-sm); }
+.al-tab-btn.is-active { background: transparent; border-color: transparent; color: var(--ink-1); font-weight: 600; }
+
+/* Command Palette 弹簧绽放 */
+.al-palette-mask:not(.is-hidden) {
+  animation: alMaskIn 150ms var(--ease-out-expo, ease-out) both;
+}
+.al-palette-mask:not(.is-hidden) .al-palette-dlg {
+  animation: alPaletteIn 220ms var(--ease-out-expo, ease-out) both;
+}
+@keyframes alMaskIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes alPaletteIn {
+  from { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+/* 抽屉丝滑曲线 */
+[data-layout="compact"] .al-shell {
+  transition: opacity 180ms var(--ease-out-expo, ease), transform 260ms var(--ease-drawer, ease);
+}
+
+/* 物理按压触觉反馈 */
+.al-btn, .al-chip, .al-deck-act, .al-lamp {
+  transition: background-color var(--t-hover, 140ms) var(--ease-out-expo, ease),
+              border-color var(--t-hover, 140ms) ease,
+              color var(--t-hover, 140ms) ease,
+              transform var(--t-press, 90ms) var(--ease-out-expo, ease);
+}
+.al-btn:active:not(:disabled),
+.al-chip:active:not(:disabled),
+.al-deck-act:active:not(:disabled),
+.al-lamp:active:not(:disabled) {
+  transform: scale(0.972);
+}
+
+/* Pointer-Tracking 聚光高光（严格限桌面精准指针设备，绝不污染触摸端） */
+@media (hover: hover) {
+  .al-card, .al-deck-chip, .al-armory-item {
+    position: relative;
+  }
+  .al-card::after, .al-deck-chip::after, .al-armory-item::after {
+    content: "";
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(240px circle at var(--spot-x, 50%) var(--spot-y, 50%), color-mix(in srgb, var(--accent) 11%, transparent), transparent 72%);
+    transition: opacity 220ms ease;
+  }
+  .al-card:hover::after, .al-deck-chip:hover::after, .al-armory-item:hover::after {
+    opacity: 1;
+  }
+  .al-card:hover, .al-armory-item:hover {
+    border-color: var(--border-hi);
+  }
+}
+
+/* Sonner 级多条堆叠弹簧 Toast 队列 */
+.al-sonner-stack {
+  position: fixed; right: 20px; bottom: 20px; z-index: 2147483065;
+  width: min(360px, calc(100vw - 32px)); height: 52px;
+  pointer-events: none;
+}
+.al-sonner-stack.is-expanded { pointer-events: auto; }
+.al-sonner-item {
+  position: absolute; right: 0; bottom: 0; width: 100%;
+  display: flex; align-items: center; gap: 9px;
+  padding: 10px 12px 12px; border-radius: var(--r-md);
+  background: var(--bg-elevated); border: 1px solid var(--border-hi);
+  color: var(--ink-1); font-size: var(--fs-sm); line-height: 1.35;
+  box-shadow: var(--shadow-panel); overflow: hidden; cursor: pointer;
+  transform-origin: bottom center;
+  transition: transform 280ms var(--ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)), opacity 200ms ease, border-color 140ms ease;
+}
+.al-sonner-item.is-ok { border-color: color-mix(in srgb, var(--ok) 48%, var(--border-hi)); }
+.al-sonner-item.is-warn { border-color: color-mix(in srgb, var(--warn) 52%, var(--border-hi)); }
+.al-sonner-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.al-sonner-item.is-ok .al-sonner-dot { background: var(--ok); }
+.al-sonner-item.is-warn .al-sonner-dot { background: var(--warn); }
+.al-sonner-msg { flex: 1; min-width: 0; word-break: break-word; }
+.al-sonner-x {
+  border: none; background: transparent; color: var(--ink-3);
+  font-size: 15px; line-height: 1; padding: 2px 4px; border-radius: var(--r-sm);
+  cursor: pointer; flex-shrink: 0;
+}
+.al-sonner-x:hover { color: var(--ink-1); background: var(--bg-hover); }
+.al-sonner-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: var(--accent); transform-origin: left center;
+  animation: alSonnerDrain linear forwards;
+}
+.al-sonner-item.is-ok .al-sonner-bar { background: var(--ok); }
+.al-sonner-item.is-warn .al-sonner-bar { background: var(--warn); }
+.al-sonner-stack.is-expanded .al-sonner-bar { animation-play-state: paused; }
+@keyframes alSonnerDrain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* 5-Bar 声波测速动效（GPU scaleY） */
+.al-wave-bars {
+  display: inline-flex; align-items: center; gap: 2px; height: 12px; margin-right: 5px; vertical-align: -1px;
+}
+.al-wave-bars i {
+  display: block; width: 2px; height: 100%; border-radius: 2px;
+  background: currentColor; transform-origin: bottom center;
+  animation: alWaveBar 760ms ease-in-out infinite;
+}
+.al-wave-bars i:nth-child(2) { animation-delay: 110ms; }
+.al-wave-bars i:nth-child(3) { animation-delay: 220ms; }
+.al-wave-bars i:nth-child(4) { animation-delay: 330ms; }
+.al-wave-bars i:nth-child(5) { animation-delay: 440ms; }
+@keyframes alWaveBar {
+  0%, 100% { transform: scaleY(0.28); opacity: 0.55; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+/* ==================== v21.0 Clash Verge Rev / Mihomo 单 Agent 专属节点路由卡片 ==================== */
+.al-mihomo-card {
+  display: flex; flex-direction: column; gap: 10px;
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--border));
+}
+.al-mihomo-hd { align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.al-mihomo-title-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.al-mihomo-sub-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.al-mihomo-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+.al-mihomo-list { display: flex; flex-direction: column; gap: 7px; }
+.al-mihomo-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.1fr) auto minmax(180px, 1.4fr);
+  align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: var(--r-md);
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  transition: border-color var(--t-hover, 140ms) ease;
+}
+.al-mihomo-row:hover { border-color: var(--border-hi); }
+.al-mihomo-agent { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.al-mihomo-agent-meta { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.al-mihomo-agent-meta strong { font-size: var(--fs-sm); color: var(--ink-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-mihomo-agent-meta span { font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-mihomo-badges { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.al-select {
+  width: 100%; min-width: 0; max-width: 100%;
+  padding: 6px 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--border-hi); background: var(--bg-surface);
+  color: var(--ink-1); font: var(--fs-sm) var(--font-sans);
+  cursor: pointer; outline: none;
+  transition: border-color var(--t-hover, 140ms) ease;
+}
+.al-select:hover { border-color: var(--accent); }
+.al-select:disabled { opacity: 0.6; cursor: wait; }
+
+[data-layout="compact"] .al-mihomo-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+@media (max-width: 720px) {
+  .al-mihomo-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .al-sonner-stack { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   [data-alice-root] *, [data-alice-root] *::before, [data-alice-root] *::after {

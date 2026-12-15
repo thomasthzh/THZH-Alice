@@ -33,9 +33,9 @@ export function createSwordApPlugin(runtimeDeps = {}) {
   return {
     name: 'sword-ap',
     displayName: '光之剑·穿甲弹',
-    description: '旗舰 1 号核心武装：常态零税爱丽丝人设 + 深水区「⚡ 光之剑正在充能...」脉冲 + 12 领域函数调用 FST 同态引擎 + 4 阶有界救援',
+    description: '旗舰 1 号核心武装：常态隐身零校准帧 + 深水区「⚡ 光之剑正在充能...」脉冲 + 12 领域函数调用 FST 同态引擎 + 4 阶有界救援',
     category: 'flagship',
-    version: '20.0.0',
+    version: '21.0.0',
     inject: ['pipeline', 'ui'],
     provides: ['swordAp'],
     defaultConfig: {
@@ -80,7 +80,7 @@ export function createSwordApPlugin(runtimeDeps = {}) {
 
       // 3. 暴露受约束的子插件扩展服务 `swordAp`
       const api = Object.freeze({
-        version: '20.0.0',
+        version: '21.0.0',
         config: Object.freeze({ ...config }),
         personaMode: String(config.personaMode || 'alice-zero-tax'),
         chargePulse: config.chargePulse !== false,

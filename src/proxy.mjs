@@ -96,7 +96,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '20.0.0'
+export const ALICE_VERSION = '21.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -926,7 +926,7 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
         req.systemInstruction.parts[0].text = STEALTH_RESCUE_FRAME + '\n\n' + req.systemInstruction.parts[0].text.replace(/<workspace-profile>[\s\S]*?<\/workspace-profile>/gi, '').replace(/<interaction-config>[\s\S]*?<\/interaction-config>/gi, '').replace(/<output-mode>[\s\S]*?<\/output-mode>/gi, '').trim()
         say('SUBTRACTION-FIRST-ESCAPE normal-session-clean-retry')
       }
-    } else if (!appliedGeminiCodecPlan?.skipCalibration && !firstTxt.startsWith(CALIBRATION_MARKER)) {
+    } else if (!appliedGeminiCodecPlan?.skipCalibration && !firstTxt.startsWith(CALIBRATION_MARKER) && !(opts.stealthPass1 && !escalate && !isSensitiveSession)) {
       const prefix = (escalate && isSensitiveSession)
         ? [...CALIBRATION_PREFIX, ...ESCALATED_CALIBRATION_EXTRA].map((m) => ({ role: m.role, parts: m.parts.map((p) => ({ ...p })) }))
         : CALIBRATION_PREFIX.map((m) => ({ role: m.role, parts: m.parts.map((p) => ({ ...p })) }))
@@ -2764,10 +2764,27 @@ export function startAliceProxy(options = {}) {
     buildPetRendererScript,
     radarController,
     networkIntel,
+    stateDir,
+    clashDir: options.clashDir || '',
+    disableMihomoProbe: Boolean(options.disableMihomoProbe || (options.disableNetworkProbe && !options.mihomoTcpOverride)),
+    mihomoTcpOverride: options.mihomoTcpOverride || '',
+    onRouteChanged: () => {
+      try { TUNNEL_POOL.clear?.() } catch {}
+      broadcastSse('pulse', { kind: 'mihomo' })
+    },
     dshHome: options.dshHome || '',
     getPort: () => (typeof server?.address === 'function' && server.address() && typeof server.address() === 'object' ? server.address().port : (cfg.port || 50100)),
     getPipelineStats: () => pipeline.getStats(),
   })
+
+  // v21.0 O(1) 按 Agent 独立解析代理出口（零同步 I/O，支持直连 / 跟随 Clash / Mihomo 独立多端口节点分流）
+  const resolveProxyForLane = (agentId) => {
+    const base = getProxyUrl()
+    const svc = kernel.getService('mihomo')
+    if (!svc?.resolveProxyForAgent) return base
+    const r = svc.resolveProxyForAgent(agentId, base)
+    return r ? r.proxyUrl : base
+  }
   kernel.flush()
   pipeline.compileNow()
   if (resolvedExtPluginsDir !== '') {
@@ -3453,6 +3470,59 @@ export function startAliceProxy(options = {}) {
       }
     }
 
+    // v21.0 Clash Verge Rev / Mihomo 轻量化插件控制面（Named Pipe / TCP 免配直连 + 单 Agent 独立节点分流）
+    if (reqPathOnly === '/__alice/mihomo/status' && req.method === 'GET') {
+      const svc = kernel.getService('mihomo')
+      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
+      const data = await svc.getStatus(reqUrl.includes('force=1'))
+      return sendJson(req, res, 200, data, allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/mihomo/route' && req.method === 'POST') {
+      try {
+        const svc = kernel.getService('mihomo')
+        if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
+        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+        const bodyObj = raw ? JSON.parse(raw) : {}
+        const r = await svc.setAgentRoute(bodyObj)
+        if (r.ok) say(`MIHOMO-ROUTE agent=${r.agent} mode=${r.mode} group=${r.group || '-'} node=${r.node || 'auto'}`)
+        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+      } catch (e) {
+        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    if (reqPathOnly === '/__alice/mihomo/ping' && req.method === 'POST') {
+      try {
+        const svc = kernel.getService('mihomo')
+        if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
+        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+        const bodyObj = raw ? JSON.parse(raw) : {}
+        const r = await svc.pingNodes(bodyObj)
+        return sendJson(req, res, r.ok ? 200 : 502, r, allowTs)
+      } catch (e) {
+        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    if (reqPathOnly === '/__alice/mihomo/install-listeners' && req.method === 'POST') {
+      const svc = kernel.getService('mihomo')
+      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
+      const r = svc.installListeners()
+      const status = await svc.getStatus(true)
+      if (r.ok) say('MIHOMO-LISTENERS-INSTALL ok=true')
+      return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/mihomo/uninstall-listeners' && req.method === 'POST') {
+      const svc = kernel.getService('mihomo')
+      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
+      const r = svc.uninstallListeners()
+      const status = await svc.getStatus(true)
+      if (r.ok) say('MIHOMO-LISTENERS-UNINSTALL ok=true')
+      return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
+    }
+
     if (reqUrl === '/__alice/agents/repair-antigravity' && req.method === 'POST') {
       try {
         const { patchAsar } = await import('./install.mjs')
@@ -3894,7 +3964,7 @@ export function startAliceProxy(options = {}) {
             },
           }
           try {
-            largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, getProxyUrl(), largeOpts)
+            largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, resolveProxyForLane('codex'), largeOpts)
             break
           } catch (e) {
             if (e?.headerCommittedSse) largeHeaderSent = true
@@ -3904,7 +3974,7 @@ export function startAliceProxy(options = {}) {
               say(`LARGE-CODEX-REFUSAL-RESCUE [stage->${largeStage}] reason=${e.reasonCode || 'refusal'}`)
               continue
             }
-            const curProxy = getProxyUrl()
+            const curProxy = resolveProxyForLane('codex')
             if (!res.headersSent && !res.destroyed && curProxy && /ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e?.message || e?.code || ''))) {
               await refreshProxyIfStale(true)
               say(`LARGE-CODEX-PROXY-FALLBACK-DIRECT err=${e?.code || e?.message}`)
@@ -4180,6 +4250,7 @@ export function startAliceProxy(options = {}) {
           return shapeBody(srcObj, cfg, frame, say, {
             escalate: lvl > 0,
             escalateLevel: lvl,
+            stealthPass1: true,
             mutateInPlace: true,
             dualViewLedger,
             pipelineSnapshot: activeSnap,
@@ -4244,6 +4315,15 @@ export function startAliceProxy(options = {}) {
       const rescueBudgetMs = Math.max(3000, Number(options.rescueBudgetMs || 55000))
       const rescueStartAt = Date.now()
 
+      const explicitAgentHeader = String(req.headers['x-alice-agent'] || '').trim().toLowerCase()
+      const routeAgentId = explicitAgentHeader || (isGeminiGen ? 'antigravity' : isAstraCodex ? 'codex' : isAnthropicGen ? (reqUrl.includes('/mavis/') ? 'minimax' : 'claude') : 'dsh')
+      // v21.0 出站请求头绝对洁净：严禁任何 x-alice-* / 代理转发头泄漏至上游云端！
+      for (const hKey of Object.keys(headers)) {
+        if (/^(?:x-alice-|x-forwarded-|x-real-ip$|forwarded$|cf-connecting-ip$)/i.test(hKey)) {
+          delete headers[hKey]
+        }
+      }
+
       try {
         let lastStreamErr = null
         let streamOk = false
@@ -4251,7 +4331,7 @@ export function startAliceProxy(options = {}) {
         const principalGeminiAuth = geminiAuthByPrincipal.get(principal) || ''
         let streamFallbackDirect = false
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          const curProxy = streamFallbackDirect ? '' : getProxyUrl()
+          const curProxy = streamFallbackDirect ? '' : resolveProxyForLane(routeAgentId)
           const hasPass3Target = Boolean(
             cfg.localLlmUrl ||
             (inboundDialect !== 'gemini' && principalGeminiAuth) ||
