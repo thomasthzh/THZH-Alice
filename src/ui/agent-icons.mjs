@@ -43,6 +43,12 @@ const AGENT_ICONS = {
     title: 'Cursor',
     svg: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="M4.5 3.5L15.8 9.2L10.4 10.9L8.5 16.2L4.5 3.5Z" fill="#c4b5fd" stroke="#a78bfa" stroke-width="1.2" stroke-linejoin="round"/></svg>',
   },
+  stepcode: {
+    color: '#2dd4bf',
+    bg: 'rgba(45,212,191,0.16)',
+    title: 'StepCode',
+    svg: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 14h4v-4h4V6h4" stroke="#2dd4bf" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  },
   alice: {
     color: '#c4b5fd',
     bg: 'rgba(196,181,253,0.18)',

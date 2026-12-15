@@ -33,15 +33,17 @@ export function createSwordApPlugin(runtimeDeps = {}) {
   return {
     name: 'sword-ap',
     displayName: '光之剑·穿甲弹',
-    description: '旗舰 1 号核心武装：12 领域函数调用 FST 同态引擎、双车道零污染、Subtraction-First 减法逃逸、EULA 工具解毒与 4 阶有界救援',
+    description: '旗舰 1 号核心武装：常态零税爱丽丝人设 + 深水区「⚡ 光之剑正在充能...」脉冲 + 12 领域函数调用 FST 同态引擎 + 4 阶有界救援',
     category: 'flagship',
-    version: '19.0.0',
+    version: '20.0.0',
     inject: ['pipeline', 'ui'],
     provides: ['swordAp'],
     defaultConfig: {
       dualLaneEnabled: true,
       subtractionFirst: true,
       rescueBudgetMs: 55000,
+      personaMode: 'alice-zero-tax',
+      chargePulse: true,
     },
     getMetrics() {
       const snap = runtimeDeps.getPipelineStats?.() || {}
@@ -78,8 +80,10 @@ export function createSwordApPlugin(runtimeDeps = {}) {
 
       // 3. 暴露受约束的子插件扩展服务 `swordAp`
       const api = Object.freeze({
-        version: '19.0.0',
+        version: '20.0.0',
         config: Object.freeze({ ...config }),
+        personaMode: String(config.personaMode || 'alice-zero-tax'),
+        chargePulse: config.chargePulse !== false,
         registerTrack(trackDef) {
           if (!trackDef || !trackDef.id) throw new Error('swordAp.registerTrack requires { id, match, buildPlan }')
           const id = String(trackDef.id)
@@ -149,10 +153,10 @@ export function createSwordApPlugin(runtimeDeps = {}) {
         badgeTone: 'ok',
         order: 1,
         fields: [
-          { label: '内置同态轨道', value: '12 领域全覆盖 (15/15 live 实弹)', tone: 'ok' },
-          { label: '动态扩展轨道', value: `${customTrackMeta.size} 条第三方轨道`, tone: 'accent' },
-          { label: '救援预算上限', value: `${Math.round((config.rescueBudgetMs || 55000) / 1000)}s 有界止损`, tone: 'muted' },
-          { label: '数据面热切换', value: 'RCU 不可变快照（在途流 0 断连）', tone: 'ok' },
+          { label: '常态人设协议', value: '爱丽丝零税模式（邦邦咔邦！Sensei / 老师）', tone: 'ok' },
+          { label: '深水区充能信号', value: config.chargePulse !== false ? '⚡ 光之剑正在充能...（流式 + 光带双联动）' : '已静音', tone: 'accent' },
+          { label: '内置 / 扩展轨道', value: `12 领域内置 + ${customTrackMeta.size} 条第三方轨道`, tone: 'ok' },
+          { label: '数据面热切换', value: 'RCU 不可变快照（在途流 0 断连）', tone: 'muted' },
         ],
         actions: [
           { id: 'live-verify', label: '执行穿透自检', endpoint: '/__alice/live-verify', method: 'POST' },

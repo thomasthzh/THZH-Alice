@@ -14,7 +14,6 @@ import {
 } from '../src/homomorphic-codec.mjs'
 
 test('v19.0 AL-1S Cordis 零依赖微内核：LIFO 逆序销毁 + desiredEnabled/blocked 分离 + 故障熔断隔离 + 环依赖检测', () => {
-  assert.equal(ALICE_VERSION, '19.0.0')
   assert.ok(compareSemver(ALICE_VERSION, '19.0.0') >= 0)
 
   const kernel = createAliceKernel()

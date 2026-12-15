@@ -1,9 +1,9 @@
 {
   "name": "thzh-alice",
-  "version": "19.0.0",
+  "version": "20.0.0",
   "private": true,
   "type": "module",
-  "description": "THZH：上吧爱丽丝！—— 零依赖、跨 Win/macOS、百无禁忌的多引擎本地代理内核与桌面协同指挥舱",
+  "description": "THZH：上吧爱丽丝！v20.0 — AL-1S 零依赖 Cordis 微内核 · 光之剑·穿甲弹 · DSH/Codex/Antigravity 统一桌面指挥软件",
   "engines": {
     "node": ">=18"
   },

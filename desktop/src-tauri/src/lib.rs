@@ -18,6 +18,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const ALICE_PORT: u16 = 50100;
 const ALICE_CONSOLE_URL: &str = "http://127.0.0.1:50100/";
+const ALICE_ARMORY_URL: &str = "http://127.0.0.1:50100/#armory";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_PROBE_BYTES: u64 = 16 * 1024;
 #[cfg(target_os = "windows")]
@@ -550,11 +551,14 @@ pub fn run() {
             )?;
             let sep0 = PredefinedMenuItem::separator(app)?;
             let open_item = MenuItem::with_id(app, "open", "打开爱丽丝指挥舱", true, None::<&str>)?;
+            let armory_item = MenuItem::with_id(app, "armory", "打开武装舱 · 插件生态 (#armory)", true, None::<&str>)?;
             let browser_item = MenuItem::with_id(app, "browser", "在浏览器中打开 (:50100)", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
+            let wire_all_item = MenuItem::with_id(app, "wire_all", "⚡ 一键打通全机 Agent (Anti/Codex/DSH)", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "热重载内核与低熵帧", true, None::<&str>)?;
             let restart_item = MenuItem::with_id(app, "restart", "重启本地内核 (:50100)", true, None::<&str>)?;
-            let inject_item = MenuItem::with_id(app, "inject", "一键注入 Antigravity & Codex", true, None::<&str>)?;
+            let inject_item = MenuItem::with_id(app, "inject", "深度注入 Antigravity & Codex (ASAR)", true, None::<&str>)?;
+            let plugins_dir_item = MenuItem::with_id(app, "pluginsdir", "打开外部插件目录 (~/.thzh-alice/plugins)", true, None::<&str>)?;
             let data_dir_item = MenuItem::with_id(app, "datadir", "打开数据与日志目录", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
@@ -575,11 +579,14 @@ pub fn run() {
                     &status_item,
                     &sep0,
                     &open_item,
+                    &armory_item,
                     &browser_item,
                     &sep1,
+                    &wire_all_item,
                     &reload_item,
                     &restart_item,
                     &inject_item,
+                    &plugins_dir_item,
                     &data_dir_item,
                     &sep2,
                     &autostart_item,
@@ -617,8 +624,49 @@ pub fn run() {
                 })
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
+                    "armory" => {
+                        show_main_window(app);
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.eval("try{window.location.hash='#armory';}catch(_){}");
+                        } else {
+                            let _ = app.opener().open_url(ALICE_ARMORY_URL, None::<&str>);
+                        }
+                    }
                     "browser" => {
                         let _ = app.opener().open_url(ALICE_CONSOLE_URL, None::<&str>);
+                    }
+                    "wire_all" => {
+                        let st = tray_state.clone();
+                        let s_item = status_item_menu.clone();
+                        std::thread::spawn(move || {
+                            let _ = s_item.set_text("⚡ 正在全员接管 Antigravity / Codex / DSH...");
+                            let probe = ensure_core_running(&st);
+                            if matches!(probe, CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
+                                if let Ok(g) = st.lock() {
+                                    let tok = read_primary_ipc_token(&g.data_dir, &g.root_dir);
+                                    let ok = post_alice_ipc(ALICE_PORT, "/__alice/agents/wire-all", &tok);
+                                    let _ = s_item.set_text(if ok {
+                                        "● 光之剑已完成全机 Agent 接管"
+                                    } else {
+                                        "⚠ 全员接管未授权，请打开指挥舱操作"
+                                    });
+                                }
+                            } else {
+                                let (txt, _) = format_probe_status(&probe);
+                                let _ = s_item.set_text(txt);
+                            }
+                        });
+                    }
+                    "pluginsdir" => {
+                        let home_dir = std::env::var("USERPROFILE")
+                            .or_else(|_| std::env::var("HOME"))
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|_| std::env::temp_dir());
+                        let pdir = home_dir.join(".thzh-alice").join("plugins");
+                        let _ = fs::create_dir_all(&pdir);
+                        let _ = app
+                            .opener()
+                            .open_path(pdir.to_string_lossy().as_ref(), None::<&str>);
                     }
                     "reload" => {
                         let st = tray_state.clone();
@@ -700,7 +748,7 @@ pub fn run() {
             }
             let tray = tray_builder.build(app)?;
 
-            // 后台拉起内核 + 低频 8s Watchdog：实时同步托盘状态/版本、Sidecar 崩溃自愈、空闲平滑升级旧版
+            // v20.0 防重启抖动退避 Watchdog：连续拉起失败自动指数退避 (8s -> 16s -> 32s)，恢复后秒清零，根治频繁重启断连！
             let watch_state = core_state.clone();
             let watch_status = status_item.clone();
             std::thread::spawn(move || {
@@ -708,19 +756,38 @@ pub fn run() {
                 let (txt, tip) = format_probe_status(&first);
                 let _ = watch_status.set_text(txt);
                 let _ = tray.set_tooltip(Some(&tip));
+                let mut fail_streak: u32 = 0;
 
                 loop {
-                    std::thread::sleep(Duration::from_secs(8));
+                    let sleep_secs = match fail_streak {
+                        0 => 10,
+                        1 => 16,
+                        2 => 28,
+                        _ => 45,
+                    };
+                    std::thread::sleep(Duration::from_secs(sleep_secs));
                     let probe = probe_alice_core(ALICE_PORT);
                     let final_probe = match probe {
                         CoreProbe::Absent => {
-                            // 仅当我们负责托管或端口空闲时自动拉起自愈
-                            ensure_core_running(&watch_state)
+                            let p = ensure_core_running(&watch_state);
+                            if matches!(p, CoreProbe::Absent | CoreProbe::ForeignListener) {
+                                fail_streak = fail_streak.saturating_add(1);
+                            } else {
+                                fail_streak = 0;
+                            }
+                            p
                         }
                         CoreProbe::LegacyAlice(ref info) if info.active == 0 => {
-                            ensure_core_running(&watch_state)
+                            let p = ensure_core_running(&watch_state);
+                            if matches!(p, CoreProbe::VerifiedAlice(_)) {
+                                fail_streak = 0;
+                            }
+                            p
                         }
-                        other => other,
+                        other => {
+                            fail_streak = 0;
+                            other
+                        }
                     };
                     let (t, tp) = format_probe_status(&final_probe);
                     let _ = watch_status.set_text(t);

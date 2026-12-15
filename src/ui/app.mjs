@@ -1,5 +1,6 @@
-/* THZH：上吧爱丽丝！v15.2 — 双宿主统一渲染入口（按需懒挂载视图 + 矢量 HUD + 全键盘无障碍 Tab + 统一连接条） */
-import { copyTextSafe, createRafBatcher, fmtK, humanizeError, setText } from './dom-patch.mjs'
+/* THZH：上吧爱丽丝！v20.0 — cc-switch × DSH Product Shell 旗舰双宿主渲染入口 + 全机 Agent 指挥甲板 + 光之剑充能光带 */
+import { copyTextSafe, createRafBatcher, escHtml, fmtK, humanizeError, setText } from './dom-patch.mjs'
+import { getAgentIconHtml } from './agent-icons.mjs'
 import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
 import { createRadarView } from './views/radar.mjs'
@@ -37,7 +38,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '19.0.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '20.0.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
@@ -167,25 +168,78 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const body = document.createElement('div')
   body.className = 'al-body'
 
-  // v16.2 首屏一键工作台红绿灯总检条（开工只点一次，故障两步定位，异常点击直达修复）
+  // v20.0 cc-switch × DSH「光之剑 · 全机 Agent 指挥甲板」（常驻全机运行态感知 + 一键接管 Anti/Codex/DSH + 光之剑充能光带）
   const readyStrip = document.createElement('div')
-  readyStrip.className = 'al-ready-strip'
+  readyStrip.className = 'al-ready-strip al-agent-deck'
   readyStrip.innerHTML = `
-    <div class="al-ready-lamps" role="group" aria-label="工作环境红绿灯状态">
-      <button type="button" class="al-lamp" data-lamp="core" title="查看核心与引擎状态"><i class="al-lamp-dot"></i><span>核心</span><b data-lamp-v="core">在线</b></button>
-      <button type="button" class="al-lamp" data-lamp="agents" title="前往引擎矩阵"><i class="al-lamp-dot"></i><span>引擎</span><b data-lamp-v="agents">--</b></button>
-      <button type="button" class="al-lamp" data-lamp="net" title="前往网络与地域绕过"><i class="al-lamp-dot"></i><span>网络</span><b data-lamp-v="net">--</b></button>
-      <button type="button" class="al-lamp" data-lamp="ops" title="前往端口与服务操作台"><i class="al-lamp-dot"></i><span>端口</span><b data-lamp-v="ops">--</b></button>
+    <div class="al-deck-top">
+      <div class="al-ready-lamps" role="group" aria-label="光之剑与工作环境状态">
+        <span class="al-sword-pill" data-sword-pill><i class="al-sword-dot"></i><b data-sword-txt>光之剑就绪 · 爱丽丝人设</b></span>
+        <button type="button" class="al-lamp" data-lamp="core" title="查看核心与引擎状态"><i class="al-lamp-dot"></i><span>核心</span><b data-lamp-v="core">在线</b></button>
+        <button type="button" class="al-lamp" data-lamp="agents" title="前往引擎矩阵"><i class="al-lamp-dot"></i><span>引擎</span><b data-lamp-v="agents">--</b></button>
+        <button type="button" class="al-lamp" data-lamp="net" title="前往网络与地域绕过"><i class="al-lamp-dot"></i><span>网络</span><b data-lamp-v="net">--</b></button>
+        <button type="button" class="al-lamp" data-lamp="ops" title="前往端口与服务操作台"><i class="al-lamp-dot"></i><span>端口</span><b data-lamp-v="ops">--</b></button>
+      </div>
+      <div class="al-ready-acts">
+        <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="wire-all-agents" title="一键打通 Antigravity / Codex / DSH / Claude">⚡ 全员接管</button>
+        <button type="button" class="al-btn al-btn-sm" data-act="one-click-verify">自检</button>
+        <button type="button" class="al-btn al-btn-sm" data-act="open-report">战报 ↗</button>
+      </div>
     </div>
-    <div class="al-ready-acts">
-      <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="one-click-verify">⚡ 一键自检</button>
-      <button type="button" class="al-btn al-btn-sm" data-act="open-report">穿甲战报 ↗</button>
-    </div>
+    <div class="al-deck-agents" data-deck-agents aria-label="本机运行中 Agent 快速接管栏"></div>
+    <div class="al-charge-rail" data-charge-rail aria-hidden="true"><span class="al-charge-beam"></span></div>
   `
+  const deckAgentsEl = readyStrip.querySelector('[data-deck-agents]')
+  let lastDeckSig = ''
+
   readyStrip.addEventListener('click', async (e) => {
+    const wireBtn = e.target.closest('[data-deck-wire]')
+    if (wireBtn) {
+      const id = wireBtn.dataset.deckWire
+      if (!id) return
+      wireBtn.disabled = true
+      const prevTxt = wireBtn.textContent
+      wireBtn.textContent = '接入中...'
+      const r = await transport.postAction('/__alice/agents/wire', { agent: id, action: 'wire' })
+      wireBtn.disabled = false
+      if (r?.live?.ok) {
+        store.state.liveAgentsSnap = r.live
+        store.notify('liveAgents')
+      } else {
+        transport.refreshLiveAgents(true)
+      }
+      transport.refreshAgents()
+      transport.refreshPlugins(true)
+      if (r?.ok) {
+        store.showToast(`${id.toUpperCase()} 已纳入光之剑射程（爱丽丝人设与 12 轨 FST 就绪）`)
+      } else {
+        wireBtn.textContent = prevTxt
+        store.showToast(r?.status === 'busy' ? 'Antigravity 运行中文件被占，请先关闭 IDE 窗口后重试' : ('接管失败：' + (r?.error || 'unknown')))
+      }
+      return
+    }
+    const wireAllBtn = e.target.closest('[data-act="wire-all-agents"]')
+    if (wireAllBtn) {
+      wireAllBtn.disabled = true
+      wireAllBtn.textContent = '全员接管中...'
+      const r = await transport.postAction('/__alice/agents/wire-all', {})
+      wireAllBtn.disabled = false
+      wireAllBtn.textContent = '⚡ 全员接管'
+      if (r?.live?.ok) {
+        store.state.liveAgentsSnap = r.live
+        store.notify('liveAgents')
+      } else {
+        transport.refreshLiveAgents(true)
+      }
+      transport.refreshAgents()
+      transport.refreshPlugins(true)
+      const sm = r?.live?.summary
+      store.showToast(r?.ok ? `光之剑已接管 ${sm?.wired || 0}/${sm?.installed || 0} 个已装 Agent（Codex / DSH / Anti / Claude）` : ('全员接管失败：' + (r?.error || '内核未响应')))
+      return
+    }
     const lamp = e.target.closest('[data-lamp]')
     if (lamp) {
-      const m = { core: 'settings', agents: 'settings', net: 'network', ops: 'ops' }
+      const m = { core: 'armory', agents: 'settings', net: 'network', ops: 'ops' }
       activateTab(m[lamp.dataset.lamp] || 'settings')
       return
     }
@@ -196,10 +250,11 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       const r = await transport.postAction('/__alice/live-verify', {})
       transport.refreshAlive()
       transport.refreshAgents()
+      transport.refreshLiveAgents(true)
       transport.refreshNetwork(false)
       transport.refreshOps(false)
       verifyBtn.disabled = false
-      verifyBtn.textContent = r?.ok ? '✓ 环境就绪' : '⚡ 一键自检'
+      verifyBtn.textContent = r?.ok ? '✓ 就绪' : '自检'
       store.showToast(r?.ok ? `工作环境自检完成：${r.summary}` : '自检失败：本地内核暂未响应')
       return
     }
@@ -439,7 +494,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     }
 
     const isStreaming = Number(al.active || 0) > 0
-    // v16.2 顶部工作台红绿灯总检条更新（正常降噪、异常高亮、点击直达）
+    const sc = s.swordCharge || al.swordCharge || { phase: 'idle' }
+    const isCharging = sc.phase === 'charging'
+    const isFired = sc.phase === 'fired'
+    // v20.0 顶部 cc-switch 风格「全机 Agent 指挥甲板」+ 光之剑充能光带实时更新
     if (layout === 'console') {
       const setLamp = (id, stateCls, text) => {
         const el = readyStrip.querySelector(`[data-lamp="${id}"]`)
@@ -448,15 +506,59 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
         setText(el.querySelector(`[data-lamp-v="${id}"]`), text)
       }
       setLamp('core', s.connected ? 'is-ok' : 'is-err', s.connected ? (isStreaming ? '生成中' : '就绪') : '离线')
+      const liveList = s.liveAgentsSnap?.agents || []
+      const liveSum = s.liveAgentsSnap?.summary || {}
       const agList = s.agentsSnap?.agents || []
-      const agReady = agList.filter((a) => a.status === 'active' || a.status === 'ready').length
-      setLamp('agents', agList.length ? (agReady > 0 ? 'is-ok' : 'is-warn') : '', agList.length ? `${agReady}/${agList.length}` : '常开')
+      const agReady = liveList.length ? Number(liveSum.wired || 0) : agList.filter((a) => a.status === 'active' || a.status === 'ready').length
+      const agTotal = liveList.length ? Number(liveSum.installed || 0) : agList.length
+      setLamp('agents', agTotal ? (agReady >= agTotal ? 'is-ok' : 'is-warn') : '', agTotal ? `${agReady}/${agTotal}` : '常开')
       const n400 = Number(al.netCounters?.location400 || 0)
       const cc = s.networkSnap?.proxyExit?.country || s.networkSnap?.directExit?.country || ''
       setLamp('net', n400 > 0 ? 'is-warn' : 'is-ok', n400 > 0 ? `${n400} 告警` : (cc || (al.proxyMode === 'direct' ? '直连' : '代理')))
       const pCnt = (s.opsSnap?.processGroups || []).length || Number(s.opsSummary?.processCount || 0)
       const lCnt = (s.opsSnap?.processGroups || []).filter((g) => g.lanExposed).length || Number(s.opsSummary?.lanExposedCount || 0)
       setLamp('ops', lCnt > 0 ? 'is-warn' : 'is-ok', lCnt > 0 ? `${lCnt} LAN` : (pCnt > 0 ? `${pCnt} 组` : ':' + port))
+
+      // 光之剑充能胶囊与 2px 充能光带状态同步
+      const swordPill = readyStrip.querySelector('[data-sword-pill]')
+      const swordTxt = readyStrip.querySelector('[data-sword-txt]')
+      const chargeRail = readyStrip.querySelector('[data-charge-rail]')
+      if (swordPill && swordTxt) {
+        swordPill.classList.toggle('is-charging', isCharging)
+        swordPill.classList.toggle('is-fired', isFired)
+        setText(swordTxt, isCharging
+          ? `⚡ 光之剑正在充能...${sc.kind ? ' (' + sc.kind + ')' : ''}`
+          : isFired
+            ? '⚡ 光之剑已击穿'
+            : '光之剑就绪 · 爱丽丝人设')
+      }
+      if (chargeRail) {
+        chargeRail.classList.toggle('is-charging', isCharging || isStreaming)
+        chargeRail.classList.toggle('is-fired', isFired)
+      }
+
+      // cc-switch 风格本机 Agent 实时芯片栏（按 sig 差分更新，绝不抖动焦点！）
+      const visibleAgents = liveList.filter((a) => a.installed || a.running).slice(0, 6)
+      const deckSig = visibleAgents.map((a) => `${a.id}:${a.state}:${a.running ? 1 : 0}:${a.wired ? 1 : 0}:${a.wireLabel}`).join('|')
+      if (deckAgentsEl && deckSig !== lastDeckSig) {
+        lastDeckSig = deckSig
+        if (!visibleAgents.length) {
+          deckAgentsEl.innerHTML = '<span class="al-deck-empty">正在自动扫描本机运行中的 Agent（Antigravity / Codex / DSH / Claude）...</span>'
+        } else {
+          deckAgentsEl.innerHTML = visibleAgents.map((a) => {
+            const cls = a.state === 'connected' ? 'is-ok' : a.state === 'conflict' ? 'is-warn' : a.running ? 'is-run' : ''
+            const sub = a.running ? `运行中${a.processCount > 1 ? ' ×' + a.processCount : ''}` : (a.wired ? '已武装待命' : '未接入')
+            const actHtml = a.canWire && (!a.wired || a.state === 'conflict')
+              ? `<button type="button" class="al-deck-act" data-deck-wire="${escHtml(a.id)}">${escHtml(a.wireLabel)}</button>`
+              : `<span class="al-deck-tag ${cls}">${escHtml(a.wireLabel)}</span>`
+            return `<div class="al-deck-chip ${cls}" title="${escHtml(a.detail || a.name)}">
+              ${getAgentIconHtml(a.id, 18)}
+              <span class="al-deck-meta"><strong>${escHtml(a.name)}</strong><small>${escHtml(sub)}</small></span>
+              ${actHtml}
+            </div>`
+          }).join('')
+        }
+      }
     }
 
     // 双端统一离线/首连失败恢复条（接入人话错误翻译器）
@@ -477,8 +579,9 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
 
     if (hud) {
       const hudDot = hud.querySelector('[data-hud-dot]')
-      if (hudDot) hudDot.className = 'al-hud-dot ' + (!s.connected ? 'off' : (sm.asking > 0 ? 'warn' : isStreaming ? 'busy' : ''))
-      setText(hud.querySelector('[data-hud-state]'), !s.connected ? '离线' : isStreaming ? '生成中' : '爱丽丝')
+      if (hudDot) hudDot.className = 'al-hud-dot ' + (!s.connected ? 'off' : (isCharging ? 'charging' : sm.asking > 0 ? 'warn' : isStreaming ? 'busy' : ''))
+      hud.classList.toggle('is-charging', isCharging)
+      setText(hud.querySelector('[data-hud-state]'), !s.connected ? '离线' : isCharging ? '⚡ 光之剑正在充能...' : isStreaming ? '生成中' : '爱丽丝')
       const ctxPct = al.contextGauge ? `${al.contextGauge.pct}%` : '--'
       setText(hud.querySelector('[data-hud-ctx]'), `窗 ${ctxPct}`)
       setText(hud.querySelector('[data-hud-hit]'), `· 缓 ${hitPct}%`)

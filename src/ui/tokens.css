@@ -22,25 +22,28 @@
   --r-lg: 12px;
   --r-pill: 999px;
 
-  /* Obsidian Dark（高对比深空石板） */
-  --bg-canvas: #0c0d11;
-  --bg-sidebar: #11131a;
-  --bg-surface: #161922;
-  --bg-elevated: #1c202c;
+  /* Obsidian Dark v20（三阶深空层次 + AL-1S 光之剑青紫充能高光，WCAG AA 全覆盖） */
+  --bg-canvas: #0b0d12;
+  --bg-sidebar: #10131b;
+  --bg-surface: #151923;
+  --bg-elevated: #1c2130;
   --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(183, 166, 255, 0.14);
+  --bg-active: rgba(118, 207, 255, 0.13);
 
-  --border: rgba(255, 255, 255, 0.09);
-  --border-hi: rgba(255, 255, 255, 0.18);
-  --border-focus: #b7a6ff;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-hi: rgba(255, 255, 255, 0.17);
+  --border-focus: #76cfff;
 
-  --ink-1: #f2f4f8;      /* >15:1 on surface */
-  --ink-2: #b8c0d0;      /* >9.2:1 on surface */
-  --ink-3: #9099ad;      /* >5.8:1 on surface (WCAG AA pass) */
+  --ink-1: #f3f5f9;      /* >15.5:1 on surface */
+  --ink-2: #bcc5d6;      /* >9.5:1 on surface */
+  --ink-3: #929cb2;      /* >6.0:1 on surface (WCAG AA pass) */
 
-  --accent: #b7a6ff;
-  --accent-ink: #110d1f;
-  --accent-soft: rgba(183, 166, 255, 0.14);
+  --accent: #76cfff;
+  --accent-ink: #08121c;
+  --accent-soft: rgba(118, 207, 255, 0.14);
+  --sword-a: #76cfff;
+  --sword-b: #a78bfa;
+  --sword-soft: rgba(118, 207, 255, 0.16);
 
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
@@ -88,9 +91,12 @@
   --ink-2: #48443b;      /* 9.1:1 on #fdfcfa */
   --ink-3: #5f5a4e;      /* 6.2:1 on #fdfcfa, 5.4:1 on #ebe8df (WCAG AA pass!) */
 
-  --accent: #9e2a22;     /* 印泥朱砂 */
+  --accent: #005f94;     /* 暖纸深海青：>6.6:1 on #fdfcfa (WCAG AA pass) */
   --accent-ink: #fdfcfa;
-  --accent-soft: rgba(158, 42, 34, 0.10);
+  --accent-soft: rgba(0, 95, 148, 0.10);
+  --sword-a: #005f94;
+  --sword-b: #6d28d9;
+  --sword-soft: rgba(0, 95, 148, 0.11);
 
   --ok: #1f6b47;         /* 6.1:1 on #fdfcfa */
   --ok-soft: rgba(31, 107, 71, 0.11);

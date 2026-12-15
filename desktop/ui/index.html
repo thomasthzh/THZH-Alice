@@ -128,11 +128,12 @@
       <img src="./icon.svg" alt="THZH Alice" />
     </div>
     <h1>THZH：上吧爱丽丝！</h1>
-    <p class="sub">v15.2 原生桌面指挥舱 · L0–L5 全栈穿甲 · Vibe 看板 · 逆向生态</p>
+    <p class="sub">v20.0 旗舰原生桌面指挥软件 · AL-1S Cordis 插件微内核 · 光之剑全机接管</p>
     <div class="bar"><div class="bar-fill"></div></div>
-    <div class="status" id="st">正在校验并连接本地统一内核 :50100 ...</div>
+    <div class="status" id="st">⚡ 正在唤醒 AL-1S 光之剑微内核 :50100 ...</div>
     <div class="actions" id="acts">
       <button type="button" id="retryBtn">重试连接</button>
+      <button type="button" id="copyDiagBtn">复制诊断信息</button>
     </div>
   </div>
   <script>
@@ -140,7 +141,7 @@
       const THEME_QS = window.__ALICE_BOOT_THEME__ ? ('?theme=' + encodeURIComponent(window.__ALICE_BOOT_THEME__)) : '';
       const TARGET = 'http://127.0.0.1:50100/' + THEME_QS;
       const PROBE = 'http://127.0.0.1:50100/__alice/alive';
-      const EXPECTED_VER = '15.2.0';
+      const EXPECTED_VER = '20.0.0';
       const st = document.getElementById('st');
       const acts = document.getElementById('acts');
       let tries = 0;
@@ -198,6 +199,12 @@
         acts.classList.remove('show');
         st.className = 'status';
         check();
+      });
+      document.getElementById('copyDiagBtn')?.addEventListener('click', () => {
+        const info = 'THZH-Alice v' + EXPECTED_VER + ' | probe=' + PROBE + ' | status=' + st.textContent + ' | ua=' + navigator.userAgent;
+        navigator.clipboard?.writeText(info).then(() => {
+          st.textContent = '已复制诊断信息，可粘贴排查';
+        }).catch(() => {});
       });
 
       check();

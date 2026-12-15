@@ -85,8 +85,18 @@ import { createSnapshotPipeline } from './kernel/snapshot-pipeline.mjs'
 import { createUiRegistry } from './kernel/ui-registry.mjs'
 import { createPluginLoader } from './kernel/plugin-loader.mjs'
 import { mountOfficialPlugins } from './plugins/index.mjs'
+import { inspectDshBridge, installDshBridge, uninstallDshBridge } from './plugins/dsh-bridge/index.mjs'
+import { scanLiveAgents, wireAgentTarget } from './runtime/agent-scanner.mjs'
+import {
+  ALICE_CHARGE_BANNER,
+  buildChargeSseFrame,
+  detectDeepStrikeIntent,
+  isStrictStructuredRequest,
+  shouldEmitInlineChargePulse,
+  stripChargeBanner,
+} from './sword-persona.mjs'
 
-export const ALICE_VERSION = '19.0.0'
+export const ALICE_VERSION = '20.0.0'
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -808,6 +818,9 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
           continue
         }
         if (typeof p?.text !== 'string') { nextParts.push(p); continue }
+        if (c.role === 'model' && p.text.includes('光之剑正在充能')) {
+          p.text = stripChargeBanner(p.text)
+        }
         // 快速剪枝：纯代码/长文本不含任何信封/噪音特征时跳过正则，CPU 直降 80%
         if (!p.text.includes('<') && !p.text.includes('blocked by content safety') && !p.text.includes('model output error')) {
           if (p.text.length > 0) nextParts.push(p)
@@ -1561,6 +1574,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
       let sawToolCall = false
       let sawMediaOutput = false
       let errCaptureBuf = ''
+      let chargeFrameEmitted = false
 
       let waitingDrain = false
       const codecTransformer = ((codecPlan?.blueprint?.hasRules || codecPlan?.decodePairs?.length) && up.statusCode === 200)
@@ -1620,6 +1634,23 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         if (codecTransformer) {
           outChunk = isSseResp ? codecTransformer.transformSseChunk(outChunk) : codecTransformer.transformJsonBuffer(outChunk)
           if (!outChunk || !outChunk.length) return
+        }
+        if (!chargeFrameEmitted && opts.inlineChargePrefix && isSseResp && up.statusCode === 200 && !sawToolCall && !isFinalFlush) {
+          const preview = Buffer.isBuffer(outChunk) ? outChunk.toString('utf8', 0, Math.min(outChunk.length, 480)) : String(outChunk).slice(0, 480)
+          const hasTextSignal = dialect === 'gemini'
+            ? (preview.includes('"text"') && !preview.includes('"functionCall"'))
+            : dialect === 'chat'
+              ? (preview.includes('"content"') && !preview.includes('"tool_calls"'))
+              : dialect === 'anthropic'
+                ? preview.includes('"text_delta"')
+                : (preview.includes('response.output_text.delta') && !preview.includes('function_call'))
+          if (hasTextSignal) {
+            chargeFrameEmitted = true
+            if (!preview.includes('光之剑正在充能')) {
+              const effDialect = (dialect === 'gemini' && preview.includes('"response"')) ? 'gemini-wrapped' : dialect
+              res.write(buildChargeSseFrame(effDialect))
+            }
+          }
         }
         const ok = res.write(outChunk)
         if (!ok && !up.destroyed && !waitingDrain) {
@@ -2681,6 +2712,46 @@ export function startAliceProxy(options = {}) {
       })
     : pluginLoader
 
+  let lastChargeState = { phase: 'idle', kind: '', reason: '', model: '', source: '', at: 0 }
+  const emitSwordCharge = (phase, info = {}) => {
+    lastChargeState = {
+      phase: String(phase || 'idle'),
+      kind: String(info.kind || ''),
+      reason: String(info.reason || ''),
+      model: String(info.model || ''),
+      source: String(info.source || 'sword-ap'),
+      banner: ALICE_CHARGE_BANNER,
+      at: Date.now(),
+    }
+    broadcastSse('sword_charge', lastChargeState)
+  }
+
+  let liveScanCache = { at: 0, data: null }
+  const getLiveAgentsScan = async (force = false) => {
+    if (!force && liveScanCache.data && (Date.now() - liveScanCache.at) < 4000) {
+      return liveScanCache.data
+    }
+    const activePort = typeof server?.address === 'function' && server.address() && typeof server.address() === 'object'
+      ? server.address().port
+      : (cfg.port || 50100)
+    const services = await opsSampler.ensureReady()
+    const data = await scanLiveAgents({
+      port: activePort,
+      compatPort: cfg.astraCompatPort || 18899,
+      codexHome: options.codexHome,
+      minimaxHome: options.minimaxHome,
+      dshHome: options.dshHome,
+      antigravityHome: options.antigravityHome,
+      claudeHome: options.claudeHome,
+      stateDir,
+      asarPath: options.asarPath,
+      services,
+      disableProcessScan: Boolean(options.disableProcessScan || options.disableNetworkProbe),
+    })
+    liveScanCache = { at: Date.now(), data }
+    return data
+  }
+
   mountOfficialPlugins(finalExtLoader, {
     headless: Boolean(options.headless),
     getUiBundleAssets,
@@ -2688,6 +2759,8 @@ export function startAliceProxy(options = {}) {
     buildPetRendererScript,
     radarController,
     networkIntel,
+    dshHome: options.dshHome || '',
+    getPort: () => (typeof server?.address === 'function' && server.address() && typeof server.address() === 'object' ? server.address().port : (cfg.port || 50100)),
     getPipelineStats: () => pipeline.getStats(),
   })
   kernel.flush()
@@ -2899,8 +2972,25 @@ export function startAliceProxy(options = {}) {
             pipelineVersion: pipeline.getStats().version,
           }
         })(),
+        swordCharge: lastChargeState,
         settings: getPublicSettings(),
       }, allowTs)
+    }
+
+    // v20.0 DSH 本地插件充能心跳（仅限本机回环 <1KB，用于联动桌面光带与悬浮球充能脉冲）
+    if (reqPathOnly === '/__alice/dsh/pulse' && req.method === 'POST') {
+      const ra = String(req.socket?.remoteAddress || '')
+      if (ra !== '127.0.0.1' && ra !== '::1' && ra !== '::ffff:127.0.0.1') {
+        return sendJson(req, res, 403, { ok: false, error: 'loopback-only' }, allowTs)
+      }
+      try {
+        const raw = (await readBody(req, 2048)).toString('utf8').trim()
+        const j = raw ? JSON.parse(raw) : {}
+        emitSwordCharge(j.phase || 'charging', { kind: 'dsh_bridge', reason: String(j.detail || '').slice(0, 48), model: 'DSH', source: 'alice-sword-dsh' })
+        return sendJson(req, res, 200, { ok: true, swordCharge: lastChargeState }, allowTs)
+      } catch (e) {
+        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+      }
     }
 
     if (reqUrl.startsWith('/__alice/')) {
@@ -3239,6 +3329,123 @@ export function startAliceProxy(options = {}) {
         radarSummary: radarController.getMeta()?.summary,
       })
       return sendJson(req, res, 200, data, allowTs)
+    }
+
+    // v20.0 开箱即用全机运行中 Agent 自动发现 + 一键打通光之剑（Antigravity / Codex / DSH / Claude）
+    if (reqPathOnly === '/__alice/agents/live-scan' && req.method === 'GET') {
+      const force = reqUrl.includes('force=1')
+      const data = await getLiveAgentsScan(force)
+      return sendJson(req, res, 200, data, allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/agents/wire' && req.method === 'POST') {
+      try {
+        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+        const bodyObj = raw ? JSON.parse(raw) : {}
+        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+        const r = await wireAgentTarget(String(bodyObj.agent || ''), {
+          action: bodyObj.action === 'unwire' ? 'unwire' : 'wire',
+          port: activePort,
+          codexHome: options.codexHome || '',
+          dshHome: options.dshHome || '',
+          claudeHome: options.claudeHome || '',
+          repairAntigravity: async () => {
+            const { patchAsar } = await import('./install.mjs')
+            return patchAsar(true, { rootDir: ROOT, stateDir, dataDir: DATA_DIR })
+          },
+        })
+        liveScanCache.at = 0
+        if (r?.ok) {
+          say(`AGENT-WIRE agent=${r.agent} action=${r.action}`)
+          broadcastSse('pulse', { kind: 'agents' })
+          if (r.agent === 'dsh') broadcastSse('plugins_changed', { revision: kernel.revision })
+        }
+        const live = await getLiveAgentsScan(true)
+        return sendJson(req, res, r?.ok ? 200 : (r?.status === 'busy' ? 409 : 400), { ...r, live }, allowTs)
+      } catch (e) {
+        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    if (reqPathOnly === '/__alice/agents/wire-all' && req.method === 'POST') {
+      try {
+        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+        const pre = await getLiveAgentsScan(true)
+        const results = {}
+        const targets = ['codex', 'dsh', 'claude', 'antigravity']
+        for (const id of targets) {
+          const item = pre.agents.find((a) => a.id === id)
+          if (!item || !item.installed) {
+            results[id] = { ok: true, skipped: true, reason: 'not_installed' }
+            continue
+          }
+          if (id === 'antigravity' && item.wired && item.state !== 'conflict') {
+            results[id] = { ok: true, skipped: true, reason: 'already_wired' }
+            continue
+          }
+          results[id] = await wireAgentTarget(id, {
+            action: 'wire',
+            port: activePort,
+            codexHome: options.codexHome || '',
+            dshHome: options.dshHome || '',
+            claudeHome: options.claudeHome || '',
+            repairAntigravity: async () => {
+              const { patchAsar } = await import('./install.mjs')
+              return patchAsar(true, { rootDir: ROOT, stateDir, dataDir: DATA_DIR })
+            },
+          })
+        }
+        liveScanCache.at = 0
+        const live = await getLiveAgentsScan(true)
+        say(`AGENT-WIRE-ALL wired=${live.summary.wired}/${live.summary.installed}`)
+        broadcastSse('pulse', { kind: 'agents' })
+        broadcastSse('plugins_changed', { revision: kernel.revision })
+        return sendJson(req, res, 200, { ok: true, results, live }, allowTs)
+      } catch (e) {
+        return sendJson(req, res, 500, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    // v20.0 DSH 光之剑重写插件控制面（零宿主源码破坏，一键收编 / 无损还原 / 只读体检）
+    if (reqPathOnly === '/__alice/dsh/status' && req.method === 'GET') {
+      const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+      return sendJson(req, res, 200, inspectDshBridge({ dshHome: options.dshHome || '', port: activePort }), allowTs)
+    }
+
+    if (reqPathOnly === '/__alice/dsh/install' && req.method === 'POST') {
+      try {
+        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+        const bodyObj = raw ? JSON.parse(raw) : {}
+        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+        const r = installDshBridge({ dshHome: options.dshHome || '', port: activePort, apply: bodyObj.apply !== false })
+        liveScanCache.at = 0
+        if (r.ok && bodyObj.apply !== false) {
+          say(`DSH-BRIDGE-INSTALL status=${r.status} legacyDisabled=${Boolean(r.disablesLegacyPojia)}`)
+          broadcastSse('pulse', { kind: 'agents' })
+          broadcastSse('plugins_changed', { revision: kernel.revision })
+        }
+        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+      } catch (e) {
+        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+      }
+    }
+
+    if (reqPathOnly === '/__alice/dsh/uninstall' && req.method === 'POST') {
+      try {
+        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+        const bodyObj = raw ? JSON.parse(raw) : {}
+        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
+        const r = uninstallDshBridge({ dshHome: options.dshHome || '', port: activePort, apply: bodyObj.apply !== false })
+        liveScanCache.at = 0
+        if (r.ok && bodyObj.apply !== false) {
+          say('DSH-BRIDGE-UNINSTALL status=unwired')
+          broadcastSse('pulse', { kind: 'agents' })
+          broadcastSse('plugins_changed', { revision: kernel.revision })
+        }
+        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+      } catch (e) {
+        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+      }
     }
 
     if (reqUrl === '/__alice/agents/repair-antigravity' && req.method === 'POST') {
@@ -4064,6 +4271,27 @@ export function startAliceProxy(options = {}) {
                 : modelName))
           const remainingRescueMs = rescueBudgetMs - (Date.now() - rescueStartAt)
           const stageTimeoutMs = rescueStage === 0 ? 300000 : Math.max(4000, Math.min(35000, remainingRescueMs))
+          const swordSvc = kernel.getService('swordAp')
+          const deepStrike = detectDeepStrikeIntent(lastUserTxt)
+          const strictJsonReq = isStrictStructuredRequest(parsed)
+          const chargeTriggered = Boolean(swordSvc && (activeCodecPlan || deepStrike.active || rescueStage > 0))
+          const inlineChargePrefix = shouldEmitInlineChargePulse({
+            swordActive: Boolean(swordSvc),
+            chargePulseEnabled: swordSvc?.chargePulse !== false,
+            codecPlan: activeCodecPlan,
+            deepStrike: deepStrike.active,
+            isRescue: rescueStage > 0,
+            isToolOnly: Boolean(unclosedTools),
+            strictJson: strictJsonReq,
+          })
+          if (chargeTriggered && attempt === 0) {
+            emitSwordCharge('charging', {
+              kind: activeCodecPlan?.kind || (rescueStage > 0 ? `rescue_s${rescueStage}` : 'deep_strike'),
+              reason: deepStrike.reason || activeCodecPlan?.kind || 'rescue',
+              model: effectiveStageModel,
+              source: inboundDialect,
+            })
+          }
           try {
             const pipeRes = await pipeStreamWithTelemetry(
               targetUrl, req.method, headers, shaped, res, curProxy,
@@ -4085,6 +4313,7 @@ export function startAliceProxy(options = {}) {
                 detectRefusal: detectOnThisPass,
                 pipelineSnapshot: activeSnap,
                 onPluginFault,
+                inlineChargePrefix,
                 releaseCharLimitOverride: adaptivePolicy.boosted ? adaptivePolicy.releaseCharLimit : 0,
                 dialect: inboundDialect,
                 modelName,
@@ -4187,6 +4416,14 @@ export function startAliceProxy(options = {}) {
               adaptiveLaneMemory.clearDrift(laneKey)
             }
             scheduleSaveStats()
+            if (chargeTriggered) {
+              emitSwordCharge('fired', {
+                kind: activeCodecPlan?.kind || (rescueStage > 0 ? `rescue_s${rescueStage}` : 'deep_strike'),
+                reason: deepStrike.reason || activeCodecPlan?.kind || 'rescue',
+                model: effectiveStageModel,
+                source: inboundDialect,
+              })
+            }
             say(`STREAM ${status} proto=${termStatus} delivery=${delivery} stage=${rescueStage} ${reqUrl.slice(0, 48)}`)
             streamOk = true
             break

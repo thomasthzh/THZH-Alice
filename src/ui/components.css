@@ -14,14 +14,101 @@
 .al-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .al-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* v16.2 首屏一键工作台红绿灯总检条 */
+/* v20.0 cc-switch × DSH Product Shell 顶部「全机 Agent 指挥甲板」+ 2px 光之剑充能光带 */
 .al-ready-strip {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 8px 12px; margin-bottom: 12px; border-radius: var(--r-md);
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px 0; margin-bottom: 14px; border-radius: var(--r-lg);
   background: var(--bg-surface); border: 1px solid var(--border);
+  overflow: hidden;
+}
+.al-deck-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
 }
 .al-ready-lamps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .al-ready-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.al-sword-pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: var(--r-pill);
+  background: var(--sword-soft, var(--accent-soft));
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  color: var(--ink-1); font-size: var(--fs-xs); font-weight: 600;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.al-sword-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0;
+}
+.al-sword-pill.is-charging {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.al-sword-pill.is-charging .al-sword-dot {
+  background: var(--warn);
+  animation: alSwordPulse 0.85s ease-in-out infinite;
+}
+.al-sword-pill.is-fired {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+.al-sword-pill.is-fired .al-sword-dot { background: var(--ok); }
+.al-deck-agents {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 10px;
+}
+.al-deck-empty { font-size: var(--fs-xs); color: var(--ink-3); }
+.al-deck-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 8px 5px 7px; border-radius: var(--r-md);
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  font-size: var(--fs-xs); color: var(--ink-1); max-width: 100%;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+.al-deck-chip:hover { border-color: var(--border-hi); }
+.al-deck-chip.is-ok { border-color: color-mix(in srgb, var(--ok) 36%, var(--border)); }
+.al-deck-chip.is-warn { border-color: color-mix(in srgb, var(--warn) 44%, var(--border)); }
+.al-deck-chip.is-run { border-color: color-mix(in srgb, var(--accent) 44%, var(--border)); }
+.al-deck-meta { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+.al-deck-meta strong { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-1); white-space: nowrap; }
+.al-deck-meta small { font-size: 10.5px; color: var(--ink-3); font-family: var(--font-mono); white-space: nowrap; }
+.al-deck-act {
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  background: var(--accent-soft); color: var(--ink-1);
+  border-radius: var(--r-sm); padding: 3px 7px; font-size: 11px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.al-deck-act:hover { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.al-deck-tag {
+  font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: var(--r-pill);
+  color: var(--ink-3); background: var(--bg-surface); border: 1px solid var(--border); white-space: nowrap;
+}
+.al-deck-tag.is-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); background: var(--ok-soft); }
+.al-deck-tag.is-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, transparent); background: var(--warn-soft); }
+.al-charge-rail {
+  position: relative; height: 2px; margin: 0 -14px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  overflow: hidden;
+}
+.al-charge-beam {
+  position: absolute; inset: 0; width: 42%;
+  background: linear-gradient(90deg, transparent, var(--sword-a, var(--accent)), var(--sword-b, var(--ok)), transparent);
+  opacity: 0.32;
+  transform: translateX(-100%);
+}
+.al-charge-rail.is-charging .al-charge-beam {
+  opacity: 1;
+  animation: alSwordSweep 1.1s linear infinite;
+}
+.al-charge-rail.is-fired {
+  background: var(--ok);
+}
+.al-hud.is-charging { border-color: var(--accent); }
+.al-hud-dot.charging { background: var(--warn); animation: alSwordPulse 0.85s ease-in-out infinite; }
+@keyframes alSwordSweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(340%); }
+}
+@keyframes alSwordPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(1.28); }
+}
 .al-lamp {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: var(--r-pill);
   background: var(--bg-elevated, var(--bg-canvas)); border: 1px solid var(--border);
@@ -159,6 +246,7 @@
 .al-nav { display: flex; flex-direction: column; gap: 3px; }
 .al-nav-sec { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: 0.05em; }
 .al-nav-btn {
+  position: relative;
   display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px;
   border-radius: var(--r-md); border: 1px solid transparent; background: transparent;
   color: var(--ink-2); font: var(--fs-md) var(--font-sans); font-weight: 500;
@@ -168,9 +256,15 @@
 .al-nav-btn:hover { background: var(--bg-hover); color: var(--ink-1); }
 .al-nav-btn.is-active {
   background: var(--bg-active);
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   color: var(--ink-1);
   font-weight: 600;
+}
+.al-nav-btn.is-active::before {
+  content: "";
+  position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
 }
 .al-nav-no { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--ink-3); width: 16px; flex-shrink: 0; }
 .al-nav-btn.is-active .al-nav-no { color: var(--accent); }

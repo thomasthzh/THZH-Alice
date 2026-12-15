@@ -130,6 +130,14 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
+  const refreshLiveAgents = async (force = false) => {
+    const d = await fetchJson('/__alice/agents/live-scan' + (force ? '?force=1' : ''), { cancelKey: 'liveAgents' })
+    if (d?.aborted || !d?.ok) return d
+    store.state.liveAgentsSnap = d
+    store.notify('liveAgents')
+    return d
+  }
+
   // v19.0 单飞 + dirty 尾追 + 单调 revision 守卫（绝不旧响应覆盖新插件状态，绝不触发 /alive 轮询！）
   let pluginsInFlight = false
   let pluginsDirty = false
@@ -337,7 +345,37 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           if (store.state.ui.tab === 'network') refreshNetwork(true)
         } else if (d.kind === 'agents') {
           refreshAgents()
+          refreshLiveAgents(true)
           if (store.state.ui.tab === 'settings') refreshMcpHub()
+        }
+      } catch {}
+    })
+
+    let chargeResetTimer = null
+    es.addEventListener('sword_charge', (ev) => {
+      if (disposed) return
+      try {
+        const d = JSON.parse(ev.data)
+        if (!acceptSeq(d)) return
+        store.state.swordCharge = {
+          phase: String(d.phase || 'charging'),
+          kind: String(d.kind || ''),
+          reason: String(d.reason || ''),
+          model: String(d.model || ''),
+          source: String(d.source || ''),
+          banner: String(d.banner || '⚡ 光之剑正在充能...'),
+          at: Number(d.at || Date.now()),
+        }
+        store.notify('swordCharge')
+        if (chargeResetTimer) clearTimeout(chargeResetTimer)
+        if (d.phase === 'fired' || d.phase === 'charging') {
+          const ttl = d.phase === 'fired' ? 2800 : 12000
+          chargeResetTimer = setTimeout(() => {
+            chargeResetTimer = null
+            if (disposed) return
+            store.state.swordCharge = { ...store.state.swordCharge, phase: 'idle' }
+            store.notify('swordCharge')
+          }, ttl)
         }
       } catch {}
     })
@@ -451,10 +489,13 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     try { bc?.postMessage({ type: 'theme', mode }) } catch {}
   }
 
-  // v15.2 轻量首屏引导：先建 SSE + 拉取 alive + 当前激活 Tab，绝不首屏抢跑非当前 Tab 请求！
+  // v20.0 轻量首屏引导：建 SSE + 拉取 alive + 当前激活 Tab；控制台模式并行首扫全机运行中 Agent（零 /alive 轮询）
   const bootstrap = async () => {
     connectSse()
     await refreshAlive()
+    if (store.state.ui.layout === 'console') {
+      refreshLiveAgents(false)
+    }
     await refreshActiveTab(false)
   }
 
@@ -469,6 +510,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshStats,
     refreshTokscale,
     refreshAgents,
+    refreshLiveAgents,
     refreshPlugins,
     refreshLocalModels,
     refreshMcpHub,

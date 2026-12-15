@@ -3,6 +3,7 @@ import { el, setText } from '../dom-patch.mjs'
 
 const CATEGORY_META = [
   { key: 'flagship', title: '旗舰武装 · Flagship', sub: '光之剑·穿甲弹核心穿透引擎（支持子插件动态追加第 13+ 条 FST 轨道）' },
+  { key: 'core', title: '生态桥接 · Agent Bridges', sub: '零宿主文件破坏收编外部 Agent（DSH 光之剑重写插件与 :50100 代理数据面联动）' },
   { key: 'gui', title: 'GUI 界面插件 · Surfaces', sub: 'GUI 皆插件：独立控制台与 IDE 桌面灵宠均可热插拔，停用后微内核保持 Headless 运行' },
   { key: 'feature', title: '核心功能插件 · Modules', sub: '雷达看板、端口观测、网络智联与 Token 遥测按需装配' },
   { key: 'external', title: '外部扩展插件 · Extensions', sub: '从本地扩展目录热发现的自定义 ESM 插件（声明式卡片安全渲染）' },

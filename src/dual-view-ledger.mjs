@@ -9,9 +9,10 @@
  *    从根源杜绝多轮上下文回灌明文触发上游 omnimod / cyber_policy / NSFW 刹车，同时最大化 KV-Cache 命中率！
  */
 import { createHash } from 'node:crypto'
+import { stripChargeBanner } from './sword-persona.mjs'
 
 function normalizeForKey(text) {
-  return String(text || '')
+  return stripChargeBanner(String(text || ''))
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+$/gm, '')
     .trim()

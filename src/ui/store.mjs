@@ -35,6 +35,8 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
+    liveAgentsSnap: { ok: false, scannedAt: 0, agents: [], summary: { total: 0, installed: 0, running: 0, wired: 0, needsAction: 0 } },
+    swordCharge: { phase: 'idle', kind: '', reason: '', model: '', source: '', banner: '⚡ 光之剑正在充能...', at: 0 },
     pluginsSnap: null,
     pluginsRevision: 0,
     logs: [],
