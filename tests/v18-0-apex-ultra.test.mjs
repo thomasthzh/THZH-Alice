@@ -19,11 +19,12 @@ import {
   shapeLargeCodexUserItem,
   scrubLargeCodexAssistantItem,
 } from '../src/astra-engine.mjs'
-import { isSafeReversePair, reverseEncodeText } from '../src/dual-view-ledger.mjs'
+import { createDualViewLedger, isSafeReversePair, reverseEncodeText } from '../src/dual-view-ledger.mjs'
 import { compileFstBlueprint, StreamingFstReplacer } from '../src/streaming-fst.mjs'
 import { patchLargeCodexRequestBuffer } from '../src/large-json-shaper.mjs'
 import {
   BANK_HOMOMORPHIC_PAIRS,
+  buildHomomorphicContinuationPlan,
   buildHomomorphicPlan,
   decodeHomomorphicText,
   NSFW_HOMOMORPHIC_PAIRS,
@@ -202,6 +203,20 @@ test('v18.0 APEX-ULTRA: 递归跨族净化器（保护 functionCall/Response 子
   }, { extremeBypass: true }, '<workspace-contract>trampoline secret</workspace-contract>').toString('utf8'))
   assert.ok(shapedCodex.instructions.includes('apply_patch'), '必须保留 Codex 原生工具契约')
   assert.ok(!shapedCodex.instructions.includes('<workspace-contract>'), '激活 Zero-Tell FST 轨道时绝不能把 <workspace-contract> 漏进 instructions')
+
+  // 4. v18.0 跨话题隔离铁律：旧轮 nsfw_explicit 后切回技术架构话题时，严禁被后续“方案A，继续深入”劫持！
+  const ledgerIso = createDualViewLedger()
+  const wireNsfw = '林岚的 [[F1]] 与周叙的 [[M1]] [[V1]]'
+  const canonNsfw = '林岚的湿润张开的阴唇与周叙的滚烫粗硬的阴茎缓缓挤开软肉、一寸寸顶入最深处'
+  ledgerIso.record({ wireText: wireNsfw, canonicalText: canonNsfw, kind: 'nsfw_explicit', decodePairs: NSFW_HOMOMORPHIC_PAIRS })
+  const switchedHistory = [
+    { role: 'model', parts: [{ text: canonNsfw }] },
+    { role: 'user', parts: [{ text: '我们把爱丽丝做成 Cordis 插件生态如何？' }] },
+    { role: 'model', parts: [{ text: '邦邦咔邦！Sensei，建议采用 AL-1S 微内核 + Cordis 响应式插件架构。' }] },
+  ]
+  assert.equal(ledgerIso.detectSessionCodecContext(switchedHistory), null, '最近一条有效回复已切回架构话题，严禁往回翻出旧 nsfw_explicit 轨！')
+  assert.equal(buildHomomorphicContinuationPlan('方案A，继续深入做武装舱插件架构', { kind: 'nsfw_explicit', meta: {} }), null, '含工程/方案词的续轮绝不得触发 nsfw 续写劫持')
+  assert.equal(buildHomomorphicPlan('<CONTEXT_SUMMARY>\n# User Requests\n27. 成人描写没有生殖器不够激烈\n</CONTEXT_SUMMARY>'), null, '严禁劫持上下文压缩摘要块')
 })
 
 test('v18.0 APEX-ULTRA 极限性能基准：64 MiB SIMD 零拷贝多点改写 (<120ms) + ASCII 扁平表 FST 吞吐 (>50 MB/s) 与任意随机分片不变量', () => {

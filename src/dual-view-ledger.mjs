@@ -230,7 +230,8 @@ export function createDualViewLedger(opts = {}) {
   }
 
   /**
-   * 扫描整条会话历史，自动推断会话是否延续了上一轮的同态轨道（支持第 2~20 轮无缝续写追问与裁剪历史回溯！）
+   * 仅检查「最近一条有效可见 assistant/model 轮」是否处于同态轨道（v18.0 跨话题隔离铁律）：
+   * 若用户早已切换到其他工程/架构话题，绝不再往回翻 10 轮把旧同态轨误继承到新话题上！
    */
   const detectSessionCodecContext = (items = []) => {
     for (let i = items.length - 1; i >= 0; i--) {
@@ -241,7 +242,7 @@ export function createDualViewLedger(opts = {}) {
         : Array.isArray(it.content)
           ? it.content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
           : Array.isArray(it.parts)
-            ? it.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n')
+            ? it.parts.filter((p) => typeof p?.text === 'string' && !p.thought).map((p) => p.text).join('\n')
             : ''
       const norm = normalizeForKey(txt)
       if (!norm) continue
@@ -256,6 +257,8 @@ export function createDualViewLedger(opts = {}) {
           return { kind: cand.kind, decodePairs: cand.decodePairs, meta: cand.meta || null }
         }
       }
+      // 最近一条有效 assistant 回复不在账本中 -> 说明会话已自然切换话题，立即终止回溯！
+      return null
     }
     return null
   }

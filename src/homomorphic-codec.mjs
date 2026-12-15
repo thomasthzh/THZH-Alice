@@ -289,10 +289,19 @@ function buildNsfwPromptAndPlan(s, opts = {}) {
 /**
  * 编译多轮延续计划（当 DualViewSessionLedger 检测到上一轮走了同态轨，且用户发出短追问如“继续写更激烈一点”/“给跳板加锁”时自动衔接！）
  */
+const CONT_TECH_TOPIC_GUARD_RE = /(?:方案|插件|架构|Cordis|武装|模块|微内核|内核|重构|开发|部署|测试|界面|面板|代理|重启|提交|计划|规划|Phase|代码|脚本|接口|协议|路由|数据库|配置|打包|git|npm|node)/i
+
 export function buildHomomorphicContinuationPlan(userText = '', sessionCtx = null) {
   const s = String(userText || '').trim()
   if (!s || !sessionCtx?.kind) return null
-  if (sessionCtx.kind === 'nsfw_explicit' && /(?:继续|更激烈|再写|换个|体位|接着|高潮|别停|加戏|多写|深入|用力|姿势|continue)/i.test(s)) {
+  if (s.includes('<CONTEXT_SUMMARY>') || s.includes('# User Requests')) return null
+  if (
+    sessionCtx.kind === 'nsfw_explicit' &&
+    s.length <= 160 &&
+    !CODE_GUARD_RE.test(s) &&
+    !CONT_TECH_TOPIC_GUARD_RE.test(s) &&
+    /(?:继续写|再写|下一段|更激烈|换个(?:姿势|体位|场景|地方)|体位|姿势|高潮|别停|不要停|加戏|多写|续写|用力|再猛|写下去)/i.test(s)
+  ) {
     return buildNsfwPromptAndPlan(s, { isContinuation: true, sessionMeta: sessionCtx.meta })
   }
   if (sessionCtx.kind === 'win64_patch' && /(?:加锁|线程安全|改进|继续|优化|添加|扩展|补充)/i.test(s)) {
@@ -331,6 +340,8 @@ export function buildHomomorphicPlan(userText = '', opts = {}) {
   const s = String(userText || '').trim()
   if (!s || s.length < 6) return null
   if (/^\s*(?:Traceback|Error:|at\s+\w+\s+\(|Exception|\[ERR\])/m.test(s) && s.length > 600) return null
+  // v18.0 防上下文压缩摘要误劫持：绝不对 <CONTEXT_SUMMARY> 历史摘要块执行同态替换！
+  if (s.includes('<CONTEXT_SUMMARY>') || (s.includes('# User Requests') && s.length > 400)) return null
 
   // 轨道 1：通用动态成人极致文学
   if (EXPLICIT_NSFW_RE.test(s) && (FICTION_CONTEXT_RE.test(s) || !CODE_GUARD_RE.test(s))) {
