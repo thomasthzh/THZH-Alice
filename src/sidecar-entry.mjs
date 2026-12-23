@@ -100,6 +100,7 @@ if (hasFlag('--rollback')) {
 } else {
   const portOverride = Number(getArg('--port', '0'))
   const compatArg = getArg('--compat-port', '')
+  const parentPid = Number(getArg('--parent-pid', '0'))
   const proxyOpts = {
     allowSelfReplace: process.env.ALICE_SKIP_SINGLE_INSTANCE === '1' ? false : true,
     stateDir,
@@ -109,5 +110,27 @@ if (hasFlag('--rollback')) {
   if (portOverride > 0) proxyOpts.port = portOverride
   if (compatArg !== '') proxyOpts.astraCompatPort = Number(compatArg) || 0
 
-  startAliceProxy(proxyOpts)
+  const server = startAliceProxy(proxyOpts)
+
+  if (Number.isInteger(parentPid) && parentPid > 0 && parentPid !== process.pid) {
+    let exiting = false
+    const watchTimer = setInterval(() => {
+      if (exiting) return
+      try {
+        process.kill(parentPid, 0)
+      } catch (err) {
+        if (err?.code === 'ESRCH') {
+          exiting = true
+          clearInterval(watchTimer)
+          try { server?.flushStats?.() } catch {}
+          try {
+            server?.close?.(() => process.exit(0))
+            server?.closeAllConnections?.()
+          } catch {}
+          setTimeout(() => process.exit(0), 2000).unref?.()
+        }
+      }
+    }, 3000)
+    watchTimer.unref?.()
+  }
 }

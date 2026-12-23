@@ -1,10 +1,10 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -21,6 +21,10 @@ const ALICE_CONSOLE_URL: &str = "http://127.0.0.1:50100/";
 const ALICE_ARMORY_URL: &str = "http://127.0.0.1:50100/#armory";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_PROBE_BYTES: u64 = 16 * 1024;
+const MAX_CRASH_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const SHUTDOWN_DRAIN_MS: u64 = 3000;
+const WATCHDOG_MAX_RESTARTS: usize = 5;
+const WATCHDOG_WINDOW_SECS: u64 = 300;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -28,6 +32,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 struct AliveInfo {
     #[serde(default)]
     ok: bool,
+    #[serde(default)]
+    service: String,
     #[serde(default)]
     version: String,
     #[serde(default)]
@@ -255,43 +261,80 @@ fn resolve_runtime_spec(root_dir: &Path) -> Option<RuntimeSpec> {
     None
 }
 
-fn probe_alice_core(port: u16) -> CoreProbe {
+enum EndpointProbe {
+    Absent,
+    Fallback,
+    ForeignListener,
+    Alice(AliveInfo),
+}
+
+fn probe_alice_endpoint(port: u16, path: &str, allow_service_field: bool) -> EndpointProbe {
     let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
         Ok(a) => a,
-        Err(_) => return CoreProbe::Absent,
+        Err(_) => return EndpointProbe::Absent,
     };
     let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(350)) {
         Ok(s) => s,
-        Err(_) => return CoreProbe::Absent,
+        Err(_) => return EndpointProbe::Absent,
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(700)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
     let req = format!(
-        "GET /__alice/alive HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        port
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        path, port
     );
     if stream.write_all(req.as_bytes()).is_err() {
-        return CoreProbe::ForeignListener;
+        return EndpointProbe::ForeignListener;
     }
     let mut raw = Vec::new();
     let _ = stream.take(MAX_PROBE_BYTES).read_to_end(&mut raw);
     let txt = String::from_utf8_lossy(&raw);
     if !(txt.starts_with("HTTP/1.1 200") || txt.starts_with("HTTP/1.0 200")) {
-        return CoreProbe::ForeignListener;
+        return if allow_service_field {
+            EndpointProbe::Fallback
+        } else {
+            EndpointProbe::ForeignListener
+        };
     }
     let body = match txt.split_once("\r\n\r\n") {
         Some((_, b)) => b.trim(),
-        None => return CoreProbe::ForeignListener,
+        None => return EndpointProbe::ForeignListener,
     };
     match serde_json::from_str::<AliveInfo>(body) {
-        Ok(info) if info.ok && info.name.contains("爱丽丝") => {
+        Ok(info)
+            if info.ok
+                && (info.name.contains("爱丽丝")
+                    || (allow_service_field
+                        && (info.service.eq_ignore_ascii_case("thzh-alice")
+                            || info.service.to_ascii_lowercase().contains("alice")))) =>
+        {
+            EndpointProbe::Alice(info)
+        }
+        _ => {
+            if allow_service_field {
+                EndpointProbe::Fallback
+            } else {
+                EndpointProbe::ForeignListener
+            }
+        }
+    }
+}
+
+fn probe_alice_core(port: u16) -> CoreProbe {
+    let outcome = match probe_alice_endpoint(port, "/__alice/healthz", true) {
+        EndpointProbe::Fallback => probe_alice_endpoint(port, "/__alice/alive", false),
+        other => other,
+    };
+    match outcome {
+        EndpointProbe::Absent => CoreProbe::Absent,
+        EndpointProbe::Alice(info) => {
             if semver_lt(&info.version, APP_VERSION) {
                 CoreProbe::LegacyAlice(info)
             } else {
                 CoreProbe::VerifiedAlice(info)
             }
         }
-        _ => CoreProbe::ForeignListener,
+        EndpointProbe::Fallback | EndpointProbe::ForeignListener => CoreProbe::ForeignListener,
     }
 }
 
@@ -362,8 +405,30 @@ fn post_alice_ipc(port: u16, path: &str, token: &str) -> bool {
     txt.starts_with("HTTP/1.1 200") || txt.starts_with("HTTP/1.0 200")
 }
 
+fn open_crash_log_stdio(data_dir: &Path) -> Stdio {
+    let log_dir = data_dir.join("logs");
+    if fs::create_dir_all(&log_dir).is_err() {
+        return Stdio::null();
+    }
+    let log_path = log_dir.join("core-crash.log");
+    let bak_path = log_dir.join("core-crash.log.1");
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > MAX_CRASH_LOG_BYTES {
+            let _ = fs::remove_file(&bak_path);
+            if fs::rename(&log_path, &bak_path).is_err() {
+                let _ = fs::write(&log_path, b"");
+            }
+        }
+    }
+    match OpenOptions::new().create(true).append(true).open(&log_path) {
+        Ok(f) => Stdio::from(f),
+        Err(_) => Stdio::null(),
+    }
+}
+
 fn spawn_runtime(rt: &RuntimeSpec, root_dir: &Path, data_dir: &Path, extra_args: &[&str]) -> std::io::Result<Child> {
     let _ = fs::create_dir_all(data_dir);
+    let stderr_stdio = open_crash_log_stdio(data_dir);
     let mut cmd = Command::new(&rt.program);
     cmd.args(&rt.args_prefix)
         .args(extra_args)
@@ -371,7 +436,7 @@ fn spawn_runtime(rt: &RuntimeSpec, root_dir: &Path, data_dir: &Path, extra_args:
         .env("ALICE_DATA_DIR", data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr_stdio);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.spawn()
@@ -444,7 +509,13 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
     }
     if let Some(ref rt) = guard.runtime {
         let port_str = ALICE_PORT.to_string();
-        if let Ok(child) = spawn_runtime(rt, &guard.root_dir, &guard.data_dir, &["--serve", "--port", &port_str]) {
+        let parent_pid_str = std::process::id().to_string();
+        if let Ok(child) = spawn_runtime(
+            rt,
+            &guard.root_dir,
+            &guard.data_dir,
+            &["--serve", "--port", &port_str, "--parent-pid", &parent_pid_str],
+        ) {
             guard.child = Some(child);
             guard.spawned_by_us = true;
         }
@@ -467,12 +538,25 @@ fn shutdown_owned_core(state: &Arc<Mutex<CoreState>>) {
         let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
         if !token.is_empty() {
             let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown?force=1", &token);
-            std::thread::sleep(Duration::from_millis(180));
         }
     }
     if let Some(ref mut child) = guard.child {
-        let _ = child.kill();
-        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_DRAIN_MS);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break,
+            }
+        }
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     guard.child = None;
     guard.spawned_by_us = false;
@@ -748,7 +832,7 @@ pub fn run() {
             }
             let tray = tray_builder.build(app)?;
 
-            // v20.0 防重启抖动退避 Watchdog：连续拉起失败自动指数退避 (8s -> 16s -> 32s)，恢复后秒清零，根治频繁重启断连！
+            // v23.0 防重启抖动退避 + 熔断 Watchdog：5 分钟内最多自动重启 5 次，超限熔断保护并提示排查 core-crash.log
             let watch_state = core_state.clone();
             let watch_status = status_item.clone();
             std::thread::spawn(move || {
@@ -757,6 +841,8 @@ pub fn run() {
                 let _ = watch_status.set_text(txt);
                 let _ = tray.set_tooltip(Some(&tip));
                 let mut fail_streak: u32 = 0;
+                let mut restart_times: Vec<Instant> = Vec::new();
+                let window = Duration::from_secs(WATCHDOG_WINDOW_SECS);
 
                 loop {
                     let sleep_secs = match fail_streak {
@@ -766,9 +852,24 @@ pub fn run() {
                         _ => 45,
                     };
                     std::thread::sleep(Duration::from_secs(sleep_secs));
+                    let now = Instant::now();
+                    restart_times.retain(|t| now.saturating_duration_since(*t) < window);
+
                     let probe = probe_alice_core(ALICE_PORT);
                     let final_probe = match probe {
                         CoreProbe::Absent => {
+                            if restart_times.len() >= WATCHDOG_MAX_RESTARTS {
+                                fail_streak = fail_streak.saturating_add(1);
+                                let msg = format!(
+                                    "⚠ 内核连续崩溃已熔断 ({}次/{}分)，请查看 logs/core-crash.log",
+                                    WATCHDOG_MAX_RESTARTS,
+                                    WATCHDOG_WINDOW_SECS / 60
+                                );
+                                let _ = watch_status.set_text(&msg);
+                                let _ = tray.set_tooltip(Some(&msg));
+                                continue;
+                            }
+                            restart_times.push(Instant::now());
                             let p = ensure_core_running(&watch_state);
                             if matches!(p, CoreProbe::Absent | CoreProbe::ForeignListener) {
                                 fail_streak = fail_streak.saturating_add(1);
@@ -778,11 +879,16 @@ pub fn run() {
                             p
                         }
                         CoreProbe::LegacyAlice(ref info) if info.active == 0 => {
-                            let p = ensure_core_running(&watch_state);
-                            if matches!(p, CoreProbe::VerifiedAlice(_)) {
-                                fail_streak = 0;
+                            if restart_times.len() >= WATCHDOG_MAX_RESTARTS {
+                                CoreProbe::LegacyAlice(info.clone())
+                            } else {
+                                restart_times.push(Instant::now());
+                                let p = ensure_core_running(&watch_state);
+                                if matches!(p, CoreProbe::VerifiedAlice(_)) {
+                                    fail_streak = 0;
+                                }
+                                p
                             }
-                            p
                         }
                         other => {
                             fail_streak = 0;

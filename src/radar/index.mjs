@@ -21,12 +21,30 @@ import { clearDshCache, DEFAULT_DSH_SESSIONS_DIR, scanDshSessions } from './adap
 export { normalizeWorkspacePath, detectSessionState }
 
 const DEFAULT_FOCUS_WINDOW_MS = 24 * 3600 * 1000
+const MAX_THREAD_SOURCES = 2000
 let globalRevision = 1
-// 服务端私有会话源映射（绝不暴露给公开 /__alice/tasks JSON，严守 Gate 5 隐私契约）
+// 服务端私有会话源映射（绝不暴露给公开 /__alice/tasks JSON，严守 Gate 5 隐私契约，LRU 上限 2000 防泄漏）
 const threadSources = new Map()
 
+function setThreadSource(id, rec) {
+  const key = String(id || '')
+  if (!key) return
+  if (threadSources.has(key)) threadSources.delete(key)
+  threadSources.set(key, rec)
+  while (threadSources.size > MAX_THREAD_SOURCES) {
+    const oldest = threadSources.keys().next().value
+    if (oldest === undefined) break
+    threadSources.delete(oldest)
+  }
+}
+
 export function resolveThreadSource(id) {
-  return threadSources.get(String(id || '')) || null
+  const key = String(id || '')
+  const rec = threadSources.get(key)
+  if (!rec) return null
+  threadSources.delete(key)
+  threadSources.set(key, rec)
+  return rec
 }
 
 export function listThreadSources() {
@@ -152,7 +170,7 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
   for (const r of rows) {
     const src = r._source
     if (src) {
-      threadSources.set(r.id, {
+      setThreadSource(r.id, {
         id: r.id,
         engine: r.engine || r.agent || 'antigravity',
         title: r.title || r.id,

@@ -1,6 +1,27 @@
 /* THZH：上吧爱丽丝！v22.0 — 视图 01: T3 Code × AliceIsWatching 三栏实时 Agent 会话工作台 */
-import { copyTextSafe, escHtml, fmtAge, fmtK, setText } from '../dom-patch.mjs'
+import { copyTextSafe, escHtml, fmtAge, fmtK, humanizeError, setText } from '../dom-patch.mjs'
 import { getAgentIconHtml, getAgentInlineSvg } from '../agent-icons.mjs'
+
+function t3QuickHash(str = '') {
+  const s = String(str || '')
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0).toString(36)
+}
+
+function t3ErrToast(prefix, raw) {
+  const h = humanizeError(raw)
+  return `${prefix}：${h.title}（${h.cause}）`
+}
+
+const T3_VLIST_THRESHOLD = 40
+const T3_VLIST_ROW_H = 58
+const T3_VLIST_GROUP_H = 28
+const T3_VLIST_OVERSCAN = 6
+const T3_DIFF_COLLAPSE_LINES = 500
 
 const T3_AGENT_FILTERS = [
   { id: 'all', label: '全部引擎' },
@@ -46,9 +67,16 @@ function t3RenderInline(raw) {
   return s
 }
 
-function t3RenderMarkdown(md = '') {
-  const src = String(md || '').replace(/\r\n/g, '\n')
+function t3RenderMarkdown(md = '', { streaming = false } = {}) {
+  let src = String(md || '').replace(/\r\n/g, '\n')
   if (!src.trim()) return ''
+  // 流式阶段若存在未闭合围栏代码块，临时补全闭合以防原文闪烁/布局跳变 (CLS)
+  if (streaming) {
+    const fences = src.match(/^```/gm)
+    if (fences && fences.length % 2 === 1) {
+      src += '\n```'
+    }
+  }
   const fenceRe = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g
   const parts = []
   let last = 0
@@ -120,10 +148,12 @@ function t3RenderMarkdown(md = '') {
   return out.join('')
 }
 
-/** 统一 Diff 语法高亮渲染器（增行绿 / 删行红 / @@ 区块强调） */
-function t3RenderDiffLines(diffText = '') {
+/** 统一 Diff 语法高亮渲染器（增行绿 / 删行红 / @@ 区块强调；超 500 行默认折叠） */
+function t3RenderDiffLines(diffText = '', { expanded = false } = {}) {
   const lines = String(diffText || '').split('\n')
-  return lines.map((ln) => {
+  const truncated = !expanded && lines.length > T3_DIFF_COLLAPSE_LINES
+  const slice = truncated ? lines.slice(0, T3_DIFF_COLLAPSE_LINES) : lines
+  const html = slice.map((ln) => {
     let cls = 'al-t3-dl'
     if (ln.startsWith('+++') || ln.startsWith('---') || ln.startsWith('# ===')) cls += ' is-meta'
     else if (ln.startsWith('@@')) cls += ' is-hunk'
@@ -131,6 +161,7 @@ function t3RenderDiffLines(diffText = '') {
     else if (ln.startsWith('-')) cls += ' is-del'
     return `<div class="${cls}">${escHtml(ln || ' ')}</div>`
   }).join('')
+  return { html, totalLines: lines.length, truncated }
 }
 
 export function createRadarView({ store, transport }) {
@@ -218,7 +249,7 @@ export function createRadarView({ store, transport }) {
     const urlBtn = e.target.closest('[data-vibe-url]')
     if (urlBtn) {
       const r = await transport.postAction('/__alice/open', { kind: 'url', value: urlBtn.dataset.vibeUrl })
-      store.showToast(r?.ok ? ('已打开本地端口 ' + urlBtn.dataset.vibeUrl) : '打开端口失败')
+      store.showToast(r?.ok ? ('已打开本地端口 ' + urlBtn.dataset.vibeUrl) : t3ErrToast('打开端口失败', r?.error))
       return
     }
     const taskBtn = e.target.closest('[data-vibe-task]')
@@ -249,7 +280,30 @@ export function createRadarView({ store, transport }) {
   searchInput.setAttribute('aria-label', '搜索线程标题或正文')
 
   let searchDebounce = null
+  let searchComposing = false
+  searchInput.addEventListener('compositionstart', () => { searchComposing = true })
+  searchInput.addEventListener('compositionend', (e) => {
+    searchComposing = false
+    const val = e.target.value
+    store.setUi({ taskSearch: val }, 'tasks')
+    if (store.state.ui.taskSearchMode === 'content') {
+      if (searchDebounce) clearTimeout(searchDebounce)
+      searchDebounce = setTimeout(() => {
+        transport.searchThreadContent(val, store.state.ui.taskAgentFilter)
+      }, 300)
+    }
+  })
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      workspaceEl.classList.remove('is-list-open')
+    } else if (e.key === 'Enter' && store.state.ui.taskSearchMode === 'content') {
+      if (searchDebounce) clearTimeout(searchDebounce)
+      transport.searchThreadContent(searchInput.value, store.state.ui.taskAgentFilter)
+    }
+  })
   searchInput.addEventListener('input', (e) => {
+    if (searchComposing || e.isComposing) return
     const val = e.target.value
     store.setUi({ taskSearch: val }, 'tasks')
     if (store.state.ui.taskSearchMode === 'content') {
@@ -292,30 +346,136 @@ export function createRadarView({ store, transport }) {
     store.setUi({ taskGroupByProject: !store.state.ui.taskGroupByProject }, 'tasks')
   })
 
-  sideOptsRow.append(modeTitleBtn, modeContentBtn, groupBtn)
+  const closeListMobileBtn = document.createElement('button')
+  closeListMobileBtn.type = 'button'
+  closeListMobileBtn.className = 'al-t3-mini-btn al-t3-overlay-close'
+  closeListMobileBtn.textContent = '完成'
+  closeListMobileBtn.addEventListener('click', () => {
+    workspaceEl.classList.remove('is-list-open')
+  })
+
+  sideOptsRow.append(modeTitleBtn, modeContentBtn, groupBtn, closeListMobileBtn)
   sideHeadEl.append(searchInput, sideOptsRow)
 
   const listEl = document.createElement('div')
   listEl.className = 'al-task-list al-t3-thread-list'
   listEl.setAttribute('role', 'listbox')
   listEl.setAttribute('aria-label', 'Agent 会话线程')
+  let vListItems = []
+  let vListOffsets = []
+  let vListTotalH = 0
+  let vListSelectedId = ''
+  let vListWorksRef = {}
+  let vListEnabled = false
+  let vListLastRange = ''
+  let vListScrollRaf = 0
+
+  const renderVListRowHtml = (t, isSel, works) => {
+    const badge = t3StateBadge(t, works[t.id])
+    return (
+      `<div class="al-task-row al-t3-row ${vListEnabled ? 'al-t3-vlist-row' : ''} ${isSel ? 'is-selected' : ''}" role="option" tabindex="0" aria-selected="${isSel ? 'true' : 'false'}" data-al-key="${escHtml(t.id)}">` +
+        `<div class="al-t3-row-ico">${getAgentIconHtml(t.agent || 'antigravity', 22)}</div>` +
+        `<div class="al-task-main">` +
+          `<div class="al-task-title">${t.pinned ? '★ ' : ''}${escHtml(t.title || t.id)}</div>` +
+          `<div class="al-task-meta">` +
+            `<span class="al-ws-dot" style="background:${escHtml(t.color || 'var(--accent)')}"></span>` +
+            `<span class="al-t3-ws-lbl">${escHtml(t.workspace || '通用会话')}</span>` +
+            (t.branch ? `<span class="al-mono">${escHtml(t.branch)}${t.gitDirty ? ` (${t.gitDirty})` : ''}</span>` : '') +
+            `<span class="al-mono">${escHtml(fmtAge(t.mtime))}</span>` +
+          `</div>` +
+        `</div>` +
+        `<span class="${badge.cls}">${escHtml(badge.text)}</span>` +
+      `</div>`
+    )
+  }
+
+  const renderVListGroupHtml = (g) => (
+    `<div class="al-t3-group-hd ${vListEnabled ? 'al-t3-vlist-group' : ''}">` +
+      `<span class="al-ws-dot" style="background:${escHtml(g.color || 'var(--accent)')}"></span>` +
+      `<span class="al-t3-group-name">${escHtml(g.name)}</span>` +
+      `<span class="al-t3-group-cnt al-mono">${g.count}</span>` +
+    `</div>`
+  )
+
+  const paintVListWindow = (force = false) => {
+    if (!vListEnabled) return
+    const total = vListItems.length
+    if (!total) return
+    const scrollTop = listEl.scrollTop || 0
+    const viewH = listEl.clientHeight || 560
+    const viewEnd = scrollTop + viewH
+
+    // 二分查找起始索引
+    let lo = 0
+    let hi = total - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      const itemEnd = vListOffsets[mid] + vListItems[mid].h
+      if (itemEnd < scrollTop) lo = mid + 1
+      else hi = mid
+    }
+    const startIdx = Math.max(0, lo - T3_VLIST_OVERSCAN)
+    let endIdx = lo
+    while (endIdx < total && vListOffsets[endIdx] < viewEnd) endIdx++
+    endIdx = Math.min(total - 1, endIdx + T3_VLIST_OVERSCAN)
+    // 严格限制单窗口 DOM 行数上限（<= 28 行）
+    if (endIdx - startIdx + 1 > 28) endIdx = startIdx + 27
+
+    const rangeKey = `${startIdx}:${endIdx}:${vListTotalH}`
+    if (!force && rangeKey === vListLastRange) return
+    vListLastRange = rangeKey
+
+    const activeFocusKey = document.activeElement?.closest?.('.al-task-row')?.dataset?.alKey || ''
+    const topH = vListOffsets[startIdx] || 0
+    const lastItem = vListItems[endIdx]
+    const bottomH = Math.max(0, vListTotalH - ((vListOffsets[endIdx] || 0) + (lastItem?.h || 0)))
+
+    const chunks = []
+    if (topH > 0) chunks.push(`<div class="al-t3-vlist-spacer" style="height:${topH}px" aria-hidden="true"></div>`)
+    for (let i = startIdx; i <= endIdx; i++) {
+      const it = vListItems[i]
+      if (it.type === 'group') chunks.push(renderVListGroupHtml(it))
+      else chunks.push(renderVListRowHtml(it.task, it.task.id === vListSelectedId, vListWorksRef))
+    }
+    if (bottomH > 0) chunks.push(`<div class="al-t3-vlist-spacer" style="height:${bottomH}px" aria-hidden="true"></div>`)
+    listEl.innerHTML = chunks.join('')
+
+    if (activeFocusKey) {
+      const restored = listEl.querySelector(`.al-task-row[data-al-key="${CSS?.escape ? CSS.escape(activeFocusKey) : activeFocusKey.replace(/"/g, '\\"')}"]`)
+      if (restored) restored.focus({ preventScroll: true })
+    }
+  }
+
+  const onListScroll = () => {
+    if (!vListEnabled || vListScrollRaf) return
+    vListScrollRaf = requestAnimationFrame(() => {
+      vListScrollRaf = 0
+      paintVListWindow(false)
+    })
+  }
+  listEl.addEventListener('scroll', onListScroll, { passive: true })
+
   listEl.addEventListener('click', (e) => {
     const hitBtn = e.target.closest('[data-search-hit]')
     if (hitBtn) {
       selectThread(hitBtn.dataset.searchHit)
+      workspaceEl.classList.remove('is-list-open')
       return
     }
     const row = e.target.closest('.al-task-row')
     if (row && row.dataset.alKey) {
       selectThread(row.dataset.alKey)
+      workspaceEl.classList.remove('is-list-open')
     }
   })
   listEl.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' || e.key === ' ') {
       const row = e.target.closest('.al-task-row')
       if (row && row.dataset.alKey) {
         e.preventDefault()
         selectThread(row.dataset.alKey)
+        workspaceEl.classList.remove('is-list-open')
       }
     }
   })
@@ -335,7 +495,9 @@ export function createRadarView({ store, transport }) {
     const actEl = e.target.closest('[data-t3-act]')
     if (!actEl) return
     const act = actEl.dataset.t3Act
-    if (act === 'open-diff') {
+    if (act === 'open-list') {
+      workspaceEl.classList.toggle('is-list-open')
+    } else if (act === 'open-diff') {
       openDrawer('diff')
       transport.loadThreadDiff(task.id, '')
     } else if (act === 'open-board') {
@@ -394,6 +556,24 @@ export function createRadarView({ store, transport }) {
   const newWsPills = newSheetEl.querySelector('[data-new-ws-pills]')
   const newPromptTa = newSheetEl.querySelector('[data-new-prompt]')
   const newSubmitBtn = newSheetEl.querySelector('[data-new-submit]')
+  newWsInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      newPromptTa.focus()
+    } else if (e.key === 'Escape') {
+      store.setUi({ t3NewThreadOpen: false }, 'tasks')
+    }
+  })
+  newPromptTa.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Enter' && !e.shiftKey && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      newSubmitBtn.click()
+    } else if (e.key === 'Escape') {
+      store.setUi({ t3NewThreadOpen: false }, 'tasks')
+    }
+  })
   newSheetEl.addEventListener('click', async (e) => {
     if (e.target.closest('[data-new-close]')) {
       store.setUi({ t3NewThreadOpen: false }, 'tasks')
@@ -427,7 +607,7 @@ export function createRadarView({ store, transport }) {
         store.setUi({ t3NewThreadOpen: false }, 'tasks')
         store.showToast('已启动 Codex 新线程，正在等待首轮响应…')
       } else {
-        store.showToast('启动失败：' + (r?.error || '未知错误'))
+        store.showToast(t3ErrToast('启动失败', r?.error || '未知错误'))
       }
     }
   })
@@ -446,14 +626,28 @@ export function createRadarView({ store, transport }) {
     if (r?.ok) {
       store.showToast(act === 'accept' ? '已批准命令执行' : act === 'decline' ? '已拒绝该命令' : '已发送中断信号')
     } else {
-      store.showToast(r?.error || '操作失败')
+      store.showToast(t3ErrToast('操作失败', r?.error || '未知错误'))
     }
   })
 
-  // 对话时间线
+  // 对话时间线（分离：历史缓存区 + O(1) 流式前沿区 + Diff 摘要底栏）
   const chatEl = document.createElement('div')
   chatEl.className = 'al-t3-chat'
   chatEl.setAttribute('aria-live', 'polite')
+  const chatHistoryEl = document.createElement('div')
+  chatHistoryEl.className = 'al-t3-chat-history'
+  const chatFrontierEl = document.createElement('div')
+  chatFrontierEl.className = 'al-t3-chat-frontier'
+  const chatFooterEl = document.createElement('div')
+  chatFooterEl.className = 'al-t3-chat-footer'
+  chatEl.append(chatHistoryEl, chatFrontierEl, chatFooterEl)
+
+  let chatNearBottom = true
+  const onChatScroll = () => {
+    chatNearBottom = (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 80
+  }
+  chatEl.addEventListener('scroll', onChatScroll, { passive: true })
+
   chatEl.addEventListener('click', async (e) => {
     const task = getSelectedTask()
     const copyBtn = e.target.closest('[data-copy-code]')
@@ -489,11 +683,11 @@ export function createRadarView({ store, transport }) {
       if (act === 'copy-draft') {
         const w = getActiveWork(task.id)
         const ok = await copyTextSafe(w?.text || '')
-        store.showToast(ok ? '已复制排队草稿，可直接粘贴到原 IDE' : '复制失败')
+        store.showToast(ok ? '已复制排队草稿，可直接粘贴到原 IDE' : t3ErrToast('复制失败', '剪贴板不可用'))
         return
       }
       const r = await transport.actThreadWork(task.id, act)
-      store.showToast(r?.ok ? '状态已更新' : (r?.error || '操作失败'))
+      store.showToast(r?.ok ? '状态已更新' : t3ErrToast('操作失败', r?.error || '未知错误'))
     }
   })
 
@@ -718,7 +912,7 @@ export function createRadarView({ store, transport }) {
     const w = task ? getActiveWork(task.id) : null
     if (task && w?.stoppable) {
       transport.actThreadWork(task.id, 'stop').then((r) => {
-        store.showToast(r?.ok ? '已发送中断信号' : (r?.error || '中断失败'))
+        store.showToast(r?.ok ? '已发送中断信号' : t3ErrToast('中断失败', r?.error || '未知错误'))
       })
       return
     }
@@ -770,9 +964,21 @@ export function createRadarView({ store, transport }) {
 
   const drawerBody = document.createElement('div')
   drawerBody.className = 'al-t3-drawer-body'
+  const expandedDiffKeys = new Set()
   drawerBody.addEventListener('click', async (e) => {
     const task = getSelectedTask()
     if (!task) return
+    const expBtn = e.target.closest('[data-expand-diff]')
+    if (expBtn) {
+      const k = expBtn.dataset.expandDiff
+      if (k) {
+        if (expandedDiffKeys.has(k)) expandedDiffKeys.delete(k)
+        else expandedDiffKeys.add(k)
+        lastDrawerSig = ''
+        store.setUi({}, 'tasks')
+      }
+      return
+    }
     const fileBtn = e.target.closest('[data-diff-file]')
     if (fileBtn) {
       transport.loadThreadDiff(task.id, fileBtn.dataset.diffFile)
@@ -939,18 +1145,66 @@ export function createRadarView({ store, transport }) {
         store.showToast('已发送到 Codex 线程，正在实时执行…')
       }
     } else {
-      store.showToast('发送失败：' + (r?.error || '未知错误'))
+      store.showToast(t3ErrToast('发送失败', r?.error || '未知错误'))
     }
   }
 
   // ==================== 差分渲染签名缓存 ====================
   let lastListSig = ''
   let lastHeadSig = ''
-  let lastChatSig = ''
+  let lastChatHistSig = ''
+  let lastChatFrontierSig = ''
+  let lastChatFooterSig = ''
   let lastChatTaskId = ''
   let lastBannerSig = ''
   let lastDrawerSig = ''
   let lastWsPillsSig = ''
+  const msgHtmlCache = new Map() // key -> rendered html (completed messages only)
+
+  const renderCachedMsgHtml = (taskId, m, idx, agentLabel) => {
+    const txt = String(m.text || '')
+    const key = `${taskId}:${m.id ?? idx}:${m.role || ''}:${m.time || ''}:${m.model || ''}:${t3QuickHash(txt)}`
+    const hit = msgHtmlCache.get(key)
+    if (hit !== undefined) return hit
+    let html = ''
+    if (m.role === 'me') {
+      html =
+        `<div class="al-t3-msg is-me">` +
+          `<div class="al-t3-bubble">${t3RenderMarkdown(txt)}</div>` +
+          (m.time ? `<div class="al-t3-time al-mono">${escHtml(t3FmtIsoClock(m.time))}</div>` : '') +
+        `</div>`
+    } else if (m.role === 'activity_group') {
+      const actKey = `${taskId}:${m.id ?? idx}:${m.summary || ''}:${(m.items || []).length}`
+      const hitAct = msgHtmlCache.get(actKey)
+      if (hitAct !== undefined) return hitAct
+      html =
+        `<details class="al-t3-act-group">` +
+          `<summary class="al-t3-act-sum">` +
+            `<span class="al-t3-act-dot"></span>` +
+            `<span>${escHtml(m.summary)}</span>` +
+            (m.time ? `<span class="al-t3-time al-mono">${escHtml(t3FmtIsoClock(m.time))}</span>` : '') +
+          `</summary>` +
+          `<div class="al-t3-act-items">${(m.items || []).map((it) =>
+            `<div class="al-t3-act-row"><span>${escHtml(it.text)}</span><span class="al-mono">${escHtml(t3FmtIsoClock(it.time))}</span></div>`
+          ).join('')}</div>` +
+        `</details>`
+      if (msgHtmlCache.size > 400) msgHtmlCache.clear()
+      msgHtmlCache.set(actKey, html)
+      return html
+    } else {
+      html =
+        `<div class="al-t3-msg is-agent">` +
+          `<div class="al-t3-agent-meta">` +
+            `<span>${escHtml(m.model || agentLabel || 'Agent')}</span>` +
+            (m.time ? `<span class="al-mono">${escHtml(t3FmtIsoClock(m.time))}</span>` : '') +
+          `</div>` +
+          `<div class="al-t3-md">${t3RenderMarkdown(txt)}</div>` +
+        `</div>`
+    }
+    if (msgHtmlCache.size > 400) msgHtmlCache.clear()
+    msgHtmlCache.set(key, html)
+    return html
+  }
 
   return {
     el: root,
@@ -1075,6 +1329,11 @@ export function createRadarView({ store, transport }) {
       }
 
       if (u.taskSearchMode === 'content' && q.length >= 2) {
+        vListEnabled = false
+        vListItems = []
+        vListOffsets = []
+        vListTotalH = 0
+        vListLastRange = ''
         const ts = state.threadSearch || { loading: false, hits: [] }
         const hitSig = `search:${ts.loading}:${ts.query}:${ts.hits.map((h) => h.taskId + ':' + h.messageId).join(',')}`
         if (hitSig !== lastListSig) {
@@ -1097,57 +1356,62 @@ export function createRadarView({ store, transport }) {
           }
         }
       } else {
-        const listSig = JSON.stringify([
-          u.taskGroupByProject,
-          selected?.id || '',
-          filtered.map((t) => [t.id, t.title, t.state, t.pinned, t.branch, t.gitDirty, t.mtime, works[t.id]?.state || '']),
-        ])
-        if (listSig !== lastListSig) {
-          lastListSig = listSig
+        let sigParts = `${u.taskGroupByProject ? 1 : 0}|${selected?.id || ''}|${filtered.length}`
+        for (let i = 0; i < filtered.length; i++) {
+          const t = filtered[i]
+          sigParts += `|${t.id}:${t.title}:${t.state}:${t.pinned ? 1 : 0}:${t.branch || ''}:${t.gitDirty || 0}:${t.mtime || 0}:${works[t.id]?.state || ''}`
+        }
+        if (sigParts !== lastListSig) {
+          lastListSig = sigParts
+          vListSelectedId = selected?.id || ''
+          vListWorksRef = works
           if (!filtered.length) {
+            vListEnabled = false
+            vListItems = []
+            vListOffsets = []
+            vListTotalH = 0
+            vListLastRange = ''
             listEl.innerHTML = '<div class="al-empty">当前筛选条件下暂无活跃线程，可切换「归档」或点击「+ 新建线程」。</div>'
           } else {
-            const renderRowHtml = (t) => {
-              const isSel = selected && selected.id === t.id
-              const badge = t3StateBadge(t, works[t.id])
-              return `
-                <div class="al-task-row al-t3-row ${isSel ? 'is-selected' : ''}" role="option" tabindex="0" aria-selected="${isSel ? 'true' : 'false'}" data-al-key="${escHtml(t.id)}">
-                  <div class="al-t3-row-ico">${getAgentIconHtml(t.agent || 'antigravity', 22)}</div>
-                  <div class="al-task-main">
-                    <div class="al-task-title">${t.pinned ? '★ ' : ''}${escHtml(t.title || t.id)}</div>
-                    <div class="al-task-meta">
-                      <span class="al-ws-dot" style="background:${escHtml(t.color || 'var(--accent)')}"></span>
-                      <span class="al-t3-ws-lbl">${escHtml(t.workspace || '通用会话')}</span>
-                      ${t.branch ? `<span class="al-mono">${escHtml(t.branch)}${t.gitDirty ? ` (${t.gitDirty})` : ''}</span>` : ''}
-                      <span class="al-mono">${escHtml(fmtAge(t.mtime))}</span>
-                    </div>
-                  </div>
-                  <span class="${badge.cls}">${escHtml(badge.text)}</span>
-                </div>
-              `
-            }
-
+            const flat = []
             if (u.taskGroupByProject) {
               const groups = new Map()
               for (const t of filtered) {
                 const gk = t.workspace || '通用会话'
-                if (!groups.has(gk)) groups.set(gk, { name: gk, color: t.color, branch: t.branch, rows: [] })
+                if (!groups.has(gk)) groups.set(gk, { name: gk, color: t.color, rows: [] })
                 groups.get(gk).rows.push(t)
               }
-              const chunks = []
               for (const g of groups.values()) {
-                chunks.push(
-                  `<div class="al-t3-group-hd">` +
-                    `<span class="al-ws-dot" style="background:${escHtml(g.color || 'var(--accent)')}"></span>` +
-                    `<span class="al-t3-group-name">${escHtml(g.name)}</span>` +
-                    `<span class="al-t3-group-cnt al-mono">${g.rows.length}</span>` +
-                  `</div>` +
-                  g.rows.map(renderRowHtml).join('')
-                )
+                flat.push({ type: 'group', name: g.name, color: g.color, count: g.rows.length, h: T3_VLIST_GROUP_H })
+                for (const t of g.rows) flat.push({ type: 'row', task: t, h: T3_VLIST_ROW_H })
+              }
+            } else {
+              for (const t of filtered) flat.push({ type: 'row', task: t, h: T3_VLIST_ROW_H })
+            }
+
+            if (flat.length > T3_VLIST_THRESHOLD) {
+              vListEnabled = true
+              vListItems = flat
+              vListOffsets = new Array(flat.length)
+              let y = 0
+              for (let i = 0; i < flat.length; i++) {
+                vListOffsets[i] = y
+                y += flat[i].h
+              }
+              vListTotalH = y
+              paintVListWindow(true)
+            } else {
+              vListEnabled = false
+              vListItems = []
+              vListOffsets = []
+              vListTotalH = 0
+              vListLastRange = ''
+              const chunks = []
+              for (const it of flat) {
+                if (it.type === 'group') chunks.push(renderVListGroupHtml(it))
+                else chunks.push(renderVListRowHtml(it.task, it.task.id === vListSelectedId, works))
               }
               listEl.innerHTML = chunks.join('')
-            } else {
-              listEl.innerHTML = filtered.map(renderRowHtml).join('')
             }
           }
         }
@@ -1231,6 +1495,7 @@ export function createRadarView({ store, transport }) {
                 </div>
               </div>
               <div class="al-t3-head-acts">
+                <button type="button" class="al-btn al-btn-sm al-t3-mobile-nav" data-t3-act="open-list" title="打开线程列表">线程</button>
                 <button type="button" class="al-btn al-btn-sm ${totalDiffFiles > 0 ? 'al-t3-diff-pill' : ''}" data-t3-act="open-diff" title="查看工作区 Git Diff">${escHtml(diffBtnText)}</button>
                 <button type="button" class="al-btn al-btn-sm ${u.t3DrawerOpen ? 'al-btn-primary' : ''}" data-t3-act="toggle-drawer" title="展开/收起右侧审查抽屉">抽屉</button>
                 <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-t3-act="pin" title="置顶/取消置顶">${selected.pinned ? '★' : '☆'}</button>
@@ -1276,38 +1541,27 @@ export function createRadarView({ store, transport }) {
         }
       }
 
-      // 8. 实时会话时间线
-      const chatSig = selected
-        ? JSON.stringify([
-            selected.id,
-            matchData ? td.loading : true,
-            matchData ? td.loadingMore : false,
-            matchData ? td.rev : '',
-            matchData ? td.more : false,
-            matchData ? (td.messages || []).length : 0,
-            matchData ? (td.messages?.slice(-1)[0]?.id || 0) : 0,
-            matchData ? td.error : '',
-            matchData ? td.hint : '',
-            activeWork?.state || '',
-            activeWork?.note || '',
-            activeWork?.plan || '',
-            activeWork?.streamText?.length || 0,
-            totalDiffFiles, totalPlus, totalMinus,
-          ])
+      // 8. 实时会话时间线（历史缓存区 + O(1) 流式前沿区 + 底栏 Diff 摘要卡，彻底消灭流式全量重解析）
+      const switchedThread = (selected?.id || '') !== lastChatTaskId
+      if (switchedThread) {
+        msgHtmlCache.clear()
+        lastChatTaskId = selected?.id || ''
+        chatNearBottom = true
+      }
+
+      const histSig = selected
+        ? `${selected.id}|${matchData ? td.loading : 1}|${matchData ? td.loadingMore : 0}|${matchData ? (td.rev || '') : ''}|${matchData ? td.more : 0}|${matchData ? (td.messages || []).length : 0}|${matchData ? (td.messages?.slice(-1)[0]?.id || 0) : 0}|${matchData ? (td.messages?.slice(-1)[0]?.text?.length || 0) : 0}|${matchData ? (td.error || '') : ''}|${matchData ? (td.hint || '') : ''}`
         : 'empty-chat'
 
-      if (chatSig !== lastChatSig) {
-        const switchedThread = selected?.id !== lastChatTaskId
-        const nearBottom = (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 80
-        lastChatSig = chatSig
-        lastChatTaskId = selected?.id || ''
-
+      let shouldScrollBottom = false
+      if (histSig !== lastChatHistSig) {
+        lastChatHistSig = histSig
         if (!selected) {
-          chatEl.innerHTML = '<div class="al-empty">在左侧选择一个本地 Agent 会话，即可在此处直接阅读对话记录、审查 Git Diff 并下发指令。</div>'
+          chatHistoryEl.innerHTML = '<div class="al-empty">在左侧选择一个本地 Agent 会话，即可在此处直接阅读对话记录、审查 Git Diff 并下发指令。</div>'
         } else if (!matchData || td.loading) {
-          chatEl.innerHTML = '<div class="al-empty">正在读取会话对话记录…</div>'
+          chatHistoryEl.innerHTML = '<div class="al-empty">正在读取会话对话记录…</div>'
         } else if (td.error) {
-          chatEl.innerHTML = `<div class="al-empty">读取会话记录失败：${escHtml(td.error)}</div>`
+          chatHistoryEl.innerHTML = `<div class="al-empty">读取会话记录失败：${escHtml(td.error)}</div>`
         } else {
           const blocks = []
           if (td.more) {
@@ -1323,97 +1577,85 @@ export function createRadarView({ store, transport }) {
           if (!msgs.length) {
             blocks.push(`<div class="al-empty">${escHtml(td.hint || '当前会话尚无可展示的文本对话轮次。')}</div>`)
           } else {
-            for (const m of msgs) {
-              if (m.role === 'me') {
-                blocks.push(
-                  `<div class="al-t3-msg is-me">` +
-                    `<div class="al-t3-bubble">${t3RenderMarkdown(m.text)}</div>` +
-                    (m.time ? `<div class="al-t3-time al-mono">${escHtml(t3FmtIsoClock(m.time))}</div>` : '') +
-                  `</div>`
-                )
-              } else if (m.role === 'activity_group') {
-                blocks.push(
-                  `<details class="al-t3-act-group">` +
-                    `<summary class="al-t3-act-sum">` +
-                      `<span class="al-t3-act-dot"></span>` +
-                      `<span>${escHtml(m.summary)}</span>` +
-                      (m.time ? `<span class="al-t3-time al-mono">${escHtml(t3FmtIsoClock(m.time))}</span>` : '') +
-                    `</summary>` +
-                    `<div class="al-t3-act-items">${(m.items || []).map((it) =>
-                      `<div class="al-t3-act-row"><span>${escHtml(it.text)}</span><span class="al-mono">${escHtml(t3FmtIsoClock(it.time))}</span></div>`
-                    ).join('')}</div>` +
-                  `</details>`
-                )
-              } else {
-                blocks.push(
-                  `<div class="al-t3-msg is-agent">` +
-                    `<div class="al-t3-agent-meta">` +
-                      `<span>${escHtml(m.model || selected.agentLabel || 'Agent')}</span>` +
-                      (m.time ? `<span class="al-mono">${escHtml(t3FmtIsoClock(m.time))}</span>` : '') +
-                    `</div>` +
-                    `<div class="al-t3-md">${t3RenderMarkdown(m.text)}</div>` +
-                  `</div>`
-                )
-              }
+            for (let i = 0; i < msgs.length; i++) {
+              blocks.push(renderCachedMsgHtml(selected.id, msgs[i], i, selected.agentLabel))
             }
           }
-
-          // 实时工作流状态卡（运行中流式输出 / 已保存交接草稿 / 异常提示）
-          if (activeWork && activeWork.state && activeWork.state !== 'idle') {
-            if (activeWork.state === 'running') {
-              blocks.push(
-                `<div class="al-t3-work-card is-running">` +
-                  `<div class="al-t3-work-hd">` +
-                    `<span class="al-pill is-ok">实时执行中</span>` +
-                    `<span>${escHtml(activeWork.note || '正在执行…')}</span>` +
-                    (activeWork.plan ? `<span class="al-mono al-t3-work-plan">${escHtml(activeWork.plan)}</span>` : '') +
-                    `<button type="button" class="al-btn al-btn-danger al-btn-sm" style="margin-left:auto" data-work-act="stop">中断</button>` +
-                  `</div>` +
-                  (activeWork.streamText ? `<div class="al-t3-md">${t3RenderMarkdown(activeWork.streamText)}</div>` : '') +
-                `</div>`
-              )
-            } else if (activeWork.state === 'queued') {
-              blocks.push(
-                `<div class="al-t3-work-card is-queued">` +
-                  `<div class="al-t3-work-hd">` +
-                    `<span class="al-pill is-warn">待交接草稿</span>` +
-                    `<span>${escHtml(activeWork.note || '')}</span>` +
-                    `<div style="margin-left:auto;display:flex;gap:6px">` +
-                      `<button type="button" class="al-btn al-btn-sm" data-work-act="copy-draft">复制草稿</button>` +
-                      `<button type="button" class="al-btn al-btn-ghost al-btn-sm" data-work-act="clear">清除</button>` +
-                    `</div>` +
-                  `</div>` +
-                  `<div class="al-t3-md">${t3RenderMarkdown(activeWork.text || '')}</div>` +
-                `</div>`
-              )
-            } else if (activeWork.state === 'error' || activeWork.state === 'stopped') {
-              blocks.push(
-                `<div class="al-t3-work-card is-error">` +
-                  `<div class="al-t3-work-hd">` +
-                    `<span class="al-pill ${activeWork.state === 'error' ? 'is-danger' : ''}">${activeWork.state === 'error' ? '执行中断/错误' : '已停止'}</span>` +
-                    `<span>${escHtml(activeWork.note || '')}</span>` +
-                    `<button type="button" class="al-btn al-btn-ghost al-btn-sm" style="margin-left:auto" data-work-act="clear">收起</button>` +
-                  `</div>` +
-                `</div>`
-              )
-            }
-          }
-
-          // T3 Code 签名底栏：当前工作区未提交 Diff 摘要卡
-          if (totalDiffFiles > 0) {
-            blocks.push(
-              `<button type="button" class="al-t3-diff-summary" data-t3-open-diff="1">` +
-                `<span><strong>${totalDiffFiles} 个未提交文件</strong> · 工作区实时变更</span>` +
-                `<span class="al-mono"><b class="al-t3-plus">+${totalPlus}</b> <b class="al-t3-minus">-${totalMinus}</b> · 审查 Diff →</span>` +
-              `</button>`
-            )
-          }
-
-          chatEl.innerHTML = blocks.join('')
-          if (switchedThread || nearBottom) {
-            requestAnimationFrame(() => { chatEl.scrollTop = chatEl.scrollHeight })
-          }
+          chatHistoryEl.innerHTML = blocks.join('')
         }
+        if (switchedThread || chatNearBottom) shouldScrollBottom = true
+      }
+
+      // 前沿流式块：O(1) 增量更新（绝不触碰 chatHistoryEl！）
+      const showFrontier = Boolean(selected && matchData && !td.loading && !td.error && activeWork && activeWork.state && activeWork.state !== 'idle')
+      const frontierStreamHash = showFrontier && activeWork.streamText ? t3QuickHash(activeWork.streamText) : ''
+      const frontierTextHash = showFrontier && activeWork.text ? t3QuickHash(activeWork.text) : ''
+      const frontierSig = showFrontier
+        ? `${selected.id}|${activeWork.state}|${activeWork.note || ''}|${activeWork.plan || ''}|${frontierStreamHash}|${frontierTextHash}`
+        : 'idle'
+
+      if (frontierSig !== lastChatFrontierSig) {
+        lastChatFrontierSig = frontierSig
+        if (!showFrontier) {
+          chatFrontierEl.innerHTML = ''
+        } else if (activeWork.state === 'running') {
+          chatFrontierEl.innerHTML =
+            `<div class="al-t3-work-card is-running">` +
+              `<div class="al-t3-work-hd">` +
+                `<span class="al-pill is-ok">实时执行中</span>` +
+                `<span>${escHtml(activeWork.note || '正在执行…')}</span>` +
+                (activeWork.plan ? `<span class="al-mono al-t3-work-plan">${escHtml(activeWork.plan)}</span>` : '') +
+                `<button type="button" class="al-btn al-btn-danger al-btn-sm" style="margin-left:auto" data-work-act="stop">中断</button>` +
+              `</div>` +
+              (activeWork.streamText ? `<div class="al-t3-md">${t3RenderMarkdown(activeWork.streamText, { streaming: true })}</div>` : '') +
+            `</div>`
+        } else if (activeWork.state === 'queued') {
+          chatFrontierEl.innerHTML =
+            `<div class="al-t3-work-card is-queued">` +
+              `<div class="al-t3-work-hd">` +
+                `<span class="al-pill is-warn">待交接草稿</span>` +
+                `<span>${escHtml(activeWork.note || '')}</span>` +
+                `<div style="margin-left:auto;display:flex;gap:6px">` +
+                  `<button type="button" class="al-btn al-btn-sm" data-work-act="copy-draft">复制草稿</button>` +
+                  `<button type="button" class="al-btn al-btn-ghost al-btn-sm" data-work-act="clear">清除</button>` +
+                `</div>` +
+              `</div>` +
+              `<div class="al-t3-md">${t3RenderMarkdown(activeWork.text || '')}</div>` +
+            `</div>`
+        } else if (activeWork.state === 'error' || activeWork.state === 'stopped') {
+          chatFrontierEl.innerHTML =
+            `<div class="al-t3-work-card is-error">` +
+              `<div class="al-t3-work-hd">` +
+                `<span class="al-pill ${activeWork.state === 'error' ? 'is-danger' : ''}">${activeWork.state === 'error' ? '执行中断/错误' : '已停止'}</span>` +
+                `<span>${escHtml(activeWork.note || '')}</span>` +
+                `<button type="button" class="al-btn al-btn-ghost al-btn-sm" style="margin-left:auto" data-work-act="clear">收起</button>` +
+              `</div>` +
+            `</div>`
+        } else {
+          chatFrontierEl.innerHTML = ''
+        }
+        if (chatNearBottom) shouldScrollBottom = true
+      }
+
+      // 底栏 Diff 摘要卡独立更新
+      const footerSig = selected && matchData && !td.loading && !td.error && totalDiffFiles > 0
+        ? `${selected.id}|${totalDiffFiles}|${totalPlus}|${totalMinus}`
+        : 'none'
+      if (footerSig !== lastChatFooterSig) {
+        lastChatFooterSig = footerSig
+        if (footerSig === 'none') {
+          chatFooterEl.innerHTML = ''
+        } else {
+          chatFooterEl.innerHTML =
+            `<button type="button" class="al-t3-diff-summary" data-t3-open-diff="1">` +
+              `<span><strong>${totalDiffFiles} 个未提交文件</strong> · 工作区实时变更</span>` +
+              `<span class="al-mono"><b class="al-t3-plus">+${totalPlus}</b> <b class="al-t3-minus">-${totalMinus}</b> · 审查 Diff →</span>` +
+            `</button>`
+        }
+      }
+
+      if (shouldScrollBottom) {
+        requestAnimationFrame(() => { chatEl.scrollTop = chatEl.scrollHeight })
       }
 
       // 9. Composer 控件同步（绝不重置用户正在输入的 textarea）
@@ -1440,12 +1682,16 @@ export function createRadarView({ store, transport }) {
         const diffState = state.threadDiff || {}
         const artState = state.threadArtifact || {}
         const ho = u.handoffResult
+        const diffHash = t3QuickHash(diffState.diff || '')
+        const artHash = t3QuickHash(artState.content || '')
+        const diffExpandKey = `${selected?.id || ''}:${diffState.file || ''}:${diffHash}`
+        const isDiffExpanded = expandedDiffKeys.has(diffExpandKey)
         const drawerSig = JSON.stringify([
           selected?.id || '',
           u.t3DrawerTab,
           tc.taskId, tc.loading, tc.ok, tc.branch, tc.unstaged?.count, tc.staged?.count,
-          diffState.taskId, diffState.file, diffState.loading, diffState.diff?.length, diffState.error,
-          artState.taskId, artState.name, artState.loading, artState.content?.length, artState.error,
+          diffState.taskId, diffState.file, diffState.loading, diffHash, isDiffExpanded, diffState.error,
+          artState.taskId, artState.name, artState.loading, artHash, artState.error,
           matchData ? (td.artifacts || []).map((a) => a.name + ':' + a.mtime).join(',') : '',
           matchData && td.harness ? `${td.harness.doneTodos}/${td.harness.totalTodos}:${td.harness.turns?.length}` : '',
           ho?.taskId, ho?.targetAgent,
@@ -1477,11 +1723,24 @@ export function createRadarView({ store, transport }) {
                   </div>
                 `
               }
-              const diffHtml = diffState.loading
-                ? '<div class="al-empty">正在读取 Diff…</div>'
-                : diffState.error
-                  ? `<div class="al-empty">${escHtml(diffState.error)}</div>`
-                  : `<div class="al-t3-diffbox al-mono">${t3RenderDiffLines(diffState.diff || '点击上方任意文件或「全部 Diff」查看详细改动。')}</div>`
+              let diffHtml = ''
+              if (diffState.loading) {
+                diffHtml = '<div class="al-empty">正在读取 Diff…</div>'
+              } else if (diffState.error) {
+                diffHtml = `<div class="al-empty">${escHtml(diffState.error)}</div>`
+              } else {
+                const diffRes = t3RenderDiffLines(
+                  diffState.diff || '点击上方任意文件或「全部 Diff」查看详细改动。',
+                  { expanded: isDiffExpanded },
+                )
+                const moreBar = diffRes.totalLines > T3_DIFF_COLLAPSE_LINES
+                  ? `<div class="al-t3-diff-more">` +
+                      `<span>${diffRes.truncated ? `已折叠：仅显示前 ${T3_DIFF_COLLAPSE_LINES} / ${diffRes.totalLines} 行` : `已展开全部 ${diffRes.totalLines} 行`}</span>` +
+                      `<button type="button" class="al-btn al-btn-sm" data-expand-diff="${escHtml(diffExpandKey)}">${diffRes.truncated ? '展开全部' : '折叠超长 Diff'}</button>` +
+                    `</div>`
+                  : ''
+                diffHtml = `<div class="al-t3-diffbox al-mono">${diffRes.html}${moreBar}</div>`
+              }
 
               drawerBody.innerHTML = `
                 <div class="al-t3-dbar">
@@ -1608,6 +1867,15 @@ export function createRadarView({ store, transport }) {
           }
         }
       }
+    },
+    dispose() {
+      if (searchDebounce) clearTimeout(searchDebounce)
+      if (atFetchTimer) clearTimeout(atFetchTimer)
+      if (vListScrollRaf) cancelAnimationFrame(vListScrollRaf)
+      listEl.removeEventListener('scroll', onListScroll)
+      chatEl.removeEventListener('scroll', onChatScroll)
+      msgHtmlCache.clear()
+      expandedDiffKeys.clear()
     },
   }
 }

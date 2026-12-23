@@ -7,7 +7,7 @@ import { shapeAstraBody } from '../astra-engine.mjs'
 
 if (parentPort) {
   parentPort.on('message', (msg) => {
-    const { id, mode, rawBytes, cfg, frame, escalate, isResponses } = msg
+    const { id, mode, rawBytes, cfg, frame, escalate, escalateLevel, isResponses } = msg
     try {
       const buf = Buffer.from(rawBytes)
       const parsed = JSON.parse(buf.toString('utf8'))
@@ -17,7 +17,7 @@ if (parentPort) {
       }
       if (mode === 'shape-astra') {
         const logs = []
-        const outBuf = shapeAstraBody(parsed, cfg, frame, (s) => logs.push(s), { escalate, isResponses })
+        const outBuf = shapeAstraBody(parsed, cfg, frame, (s) => logs.push(s), { escalate, escalateLevel, isResponses })
         const ab = outBuf.buffer.slice(outBuf.byteOffset, outBuf.byteOffset + outBuf.byteLength)
         parentPort.postMessage({ id, ok: true, outBytes: ab, logs }, [ab])
         return

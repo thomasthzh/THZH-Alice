@@ -14,12 +14,63 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { atomicWriteJson, safeLoadJson } from '../state-store.mjs'
 
 const ESM_RELOAD_WARN = 32
 const ESM_RELOAD_CAP = 64
+const SECRET_KEY_RE = /(?:token|secret|password|passwd|apikey|api_key|private_key|auth|cookie|bearer|credential|key)/i
+
+function sanitizeConfig(obj, depth = 0) {
+  if (depth > 4 || obj === null || obj === undefined) return obj
+  if (typeof obj !== 'object') return obj
+  if (Array.isArray(obj)) return obj.slice(0, 64).map((v) => sanitizeConfig(v, depth + 1))
+  const out = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (SECRET_KEY_RE.test(k) && v !== '' && v !== null && v !== undefined) {
+      out[k] = '[REDACTED]'
+    } else {
+      out[k] = sanitizeConfig(v, depth + 1)
+    }
+  }
+  return out
+}
+
+function normalizeInject(raw) {
+  if (Array.isArray(raw)) return raw.filter(Boolean).map(String)
+  if (raw && typeof raw === 'object' && Array.isArray(raw.required)) {
+    return raw.required.filter(Boolean).map(String)
+  }
+  return []
+}
+
+function readAndValidateManifest(dirPath, manifestPath) {
+  const raw = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  if (!raw || typeof raw !== 'object') throw new Error('alice-plugin.json must be an object')
+  for (const reqField of ['id', 'version', 'entry']) {
+    if (typeof raw[reqField] !== 'string' || !raw[reqField].trim()) {
+      throw new Error(`alice-plugin.json missing required field: ${reqField}`)
+    }
+  }
+  const entryPath = resolve(dirPath, raw.entry)
+  const rel = relative(resolve(dirPath), entryPath)
+  if (rel.startsWith('..') || resolve(rel) === entryPath) {
+    throw new Error(`alice-plugin.json entry escapes plugin directory: ${raw.entry}`)
+  }
+  if (!existsSync(entryPath)) {
+    throw new Error(`alice-plugin.json entry not found: ${raw.entry}`)
+  }
+  return {
+    id: raw.id.trim(),
+    version: raw.version.trim(),
+    entryPath,
+    deps: normalizeInject(raw.inject || raw.deps),
+    provides: Array.isArray(raw.provides) ? raw.provides.filter(Boolean).map(String) : [],
+    displayName: raw.displayName ? String(raw.displayName) : '',
+    description: raw.description ? String(raw.description) : '',
+  }
+}
 
 function hashFileSafe(filePath) {
   try {
@@ -64,14 +115,14 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     const defaultEnabled = opts.defaultEnabled !== false
     const desiredEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : defaultEnabled
     const config = { ...(pluginDef.defaultConfig || {}), ...(opts.config || {}), ...(saved?.config || {}) }
-    const deps = Array.isArray(pluginDef.inject) ? [...pluginDef.inject] : []
+    const deps = normalizeInject(pluginDef.inject)
     const provides = Array.isArray(pluginDef.provides) ? [...pluginDef.provides] : []
 
     const rec = {
       id,
       displayName: String(pluginDef.displayName || id),
       description: String(pluginDef.description || ''),
-      category: String(pluginDef.category || 'feature'), // 'flagship' | 'gui' | 'feature' | 'external'
+      category: String(pluginDef.category || 'feature'), // 'flagship' | 'core' | 'gui' | 'feature' | 'external'
       version: String(pluginDef.version || '1.0.0'),
       source: 'builtin',
       filePath: '',
@@ -87,16 +138,12 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     }
     registry.set(id, rec)
 
-    // 先创建 Fork（不自动启动，统一由 bootAll 按拓扑顺序激活，也可单步激活）
+    // 禁用插件通过 autoStart: false 直接跳过挂载，绝不瞬态执行 apply()
     const fork = kernel.root.plugin(
       { ...pluginDef, name: id },
       config,
-      { id, desiredEnabled },
+      { id, desiredEnabled, autoStart: desiredEnabled },
     )
-    // 若用户上次明确禁用过该插件，则立即 stop 并保留 desiredEnabled=false
-    if (!desiredEnabled) {
-      fork.stop({ keepDesired: false })
-    }
     kernel.trackFork(fork)
     rec.fork = fork
     return rec
@@ -113,10 +160,15 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
       let st = null
       try { st = statSync(full) } catch { continue }
       if (st.isFile() && /\.(?:mjs|js)$/i.test(name)) {
-        out.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), filePath: resolve(full) })
+        out.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), filePath: resolve(full), dirPath: '', manifestPath: '' })
       } else if (st.isDirectory()) {
+        const manifestPath = join(full, 'alice-plugin.json')
         const idx = join(full, 'index.mjs')
-        if (existsSync(idx)) out.push({ id: name, filePath: resolve(idx) })
+        if (existsSync(manifestPath)) {
+          out.push({ id: name, filePath: resolve(idx), dirPath: resolve(full), manifestPath: resolve(manifestPath) })
+        } else if (existsSync(idx)) {
+          out.push({ id: name, filePath: resolve(idx), dirPath: resolve(full), manifestPath: '' })
+        }
       }
     }
     return out
@@ -137,10 +189,23 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     const errors = []
 
     for (const item of found) {
-      const fileHash = hashFileSafe(item.filePath)
+      let targetFilePath = item.filePath
+      let manifest = null
+      if (item.manifestPath) {
+        try {
+          manifest = readAndValidateManifest(item.dirPath, item.manifestPath)
+          targetFilePath = manifest.entryPath
+        } catch (err) {
+          errors.push({ id: item.id, error: `invalid manifest: ${err?.message || err}` })
+          log(`PLUGIN-EXT-MANIFEST-ERR id=${item.id} err=${err?.message || err}`)
+          continue
+        }
+      }
+
+      const fileHash = hashFileSafe(targetFilePath)
       let existing = null
       for (const rec of registry.values()) {
-        if (rec.source === 'external' && rec.filePath === item.filePath) {
+        if (rec.source === 'external' && rec.filePath === targetFilePath) {
           existing = rec
           break
         }
@@ -155,9 +220,23 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         continue
       }
 
+      if (manifest) {
+        if (registry.has(manifest.id)) {
+          errors.push({ id: manifest.id, error: `duplicate or invalid plugin id: ${manifest.id}` })
+          continue
+        }
+        const preEntries = [...registry.values()].map((r) => ({ id: r.id, deps: r.deps, provides: r.provides }))
+        preEntries.push({ id: manifest.id, deps: manifest.deps, provides: manifest.provides })
+        const preCyc = kernel.detectDependencyCycle(preEntries)
+        if (preCyc) {
+          errors.push({ id: manifest.id, error: `dependency cycle detected: ${preCyc.join(' -> ')}` })
+          continue
+        }
+      }
+
       try {
-        const def = await loadExternalModule(item.filePath, 1)
-        const id = String(def?.name || item.id).trim()
+        const def = await loadExternalModule(targetFilePath, 1)
+        const id = String(manifest?.id || def?.name || item.id).trim()
         if (!id || registry.has(id)) {
           errors.push({ id: id || item.id, error: `duplicate or invalid plugin id: ${id}` })
           continue
@@ -166,7 +245,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         const saved = persisted.plugins[id]
         const desiredEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : true
         const config = { ...(def.defaultConfig || {}), ...(saved?.config || {}) }
-        const deps = Array.isArray(def.inject) ? [...def.inject] : []
+        const deps = normalizeInject(def.inject)
         const provides = Array.isArray(def.provides) ? [...def.provides] : []
 
         // 依赖环预检
@@ -180,12 +259,12 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
 
         const rec = {
           id,
-          displayName: String(def.displayName || id),
-          description: String(def.description || `外部扩展 (${basename(item.filePath)})`),
+          displayName: String(manifest?.displayName || def.displayName || id),
+          description: String(manifest?.description || def.description || `外部扩展 (${basename(targetFilePath)})`),
           category: 'external',
-          version: String(def.version || '0.1.0'),
+          version: String(manifest?.version || def.version || '0.1.0'),
           source: 'external',
-          filePath: item.filePath,
+          filePath: targetFilePath,
           fileHash,
           esmRev: 1,
           pluginDef: def,
@@ -197,15 +276,14 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
           metricsFn: typeof def.getMetrics === 'function' ? def.getMetrics : null,
         }
         registry.set(id, rec)
-        const fork = kernel.root.plugin({ ...def, name: id }, config, { id, desiredEnabled })
-        if (!desiredEnabled) fork.stop({ keepDesired: false })
+        const fork = kernel.root.plugin({ ...def, name: id }, config, { id, desiredEnabled, autoStart: desiredEnabled })
         kernel.trackFork(fork)
         rec.fork = fork
         added.push(id)
-        log(`PLUGIN-EXT-LOADED id=${id} file=${basename(item.filePath)}`)
+        log(`PLUGIN-EXT-LOADED id=${id} file=${basename(targetFilePath)}`)
       } catch (err) {
-        errors.push({ id: item.id, error: String(err?.message || err) })
-        log(`PLUGIN-EXT-ERR id=${item.id} err=${err?.message || err}`)
+        errors.push({ id: manifest?.id || item.id, error: String(err?.message || err) })
+        log(`PLUGIN-EXT-ERR id=${manifest?.id || item.id} err=${err?.message || err}`)
       }
     }
 
@@ -273,14 +351,25 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
           if (typeof nextDef?.apply !== 'function' && typeof nextDef !== 'function') {
             return { ok: false, error: 'reloaded module missing apply(ctx, config)' }
           }
+          const nextDeps = normalizeInject(nextDef.inject)
+          const nextProvides = Array.isArray(nextDef.provides) ? [...nextDef.provides] : []
+          const allEntries = [...registry.values()].map((r) => (
+            r.id === id
+              ? { id, deps: nextDeps, provides: nextProvides }
+              : { id: r.id, deps: r.deps, provides: r.provides }
+          ))
+          const cyc = kernel.detectDependencyCycle(allEntries)
+          if (cyc) {
+            return { ok: false, error: `reload rejected (dependency cycle detected): ${cyc.join(' -> ')}` }
+          }
           rec.esmRev++
           rec.fileHash = curHash
           rec.pluginDef = nextDef
           rec.displayName = String(nextDef.displayName || rec.displayName)
           rec.description = String(nextDef.description || rec.description)
           rec.version = String(nextDef.version || rec.version)
-          rec.deps = Array.isArray(nextDef.inject) ? [...nextDef.inject] : []
-          rec.provides = Array.isArray(nextDef.provides) ? [...nextDef.provides] : []
+          rec.deps = nextDeps
+          rec.provides = nextProvides
           rec.fork.pluginDef = { ...nextDef, name: id }
         } catch (err) {
           // 编译/导入失败保留旧实例继续运行！
@@ -304,7 +393,6 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
   }
 
   const listPlugins = () => {
-    kernel.flush()
     const items = []
     for (const [id, rec] of registry) {
       const fork = rec.fork
@@ -327,13 +415,14 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         deps: rec.deps,
         provides: rec.provides,
         missingDeps: fork?.missingDeps || [],
+        config: sanitizeConfig(fork ? fork.config : rec.config),
         lastError: fork?.lastError || fault?.lastError || '',
         fault,
         metrics,
         startedAt: fork?.startedAt || 0,
       })
     }
-    const orderMap = { flagship: 0, gui: 1, feature: 2, external: 3 }
+    const orderMap = { flagship: 0, core: 1, gui: 2, feature: 3, external: 4 }
     items.sort((a, b) => (orderMap[a.category] ?? 9) - (orderMap[b.category] ?? 9) || a.id.localeCompare(b.id))
     return items
   }

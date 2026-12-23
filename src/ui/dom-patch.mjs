@@ -66,12 +66,24 @@ export function setText(el, next) {
   if (el.textContent !== s) el.textContent = s
 }
 
-/** 零 innerHTML 安全声明式 DOM 节点构造器（供武装舱、Mihomo 节点面板等视图复用，彻底防 XSS） */
+const SAFE_DATA_IMG_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[a-z0-9+/=\s]+$/i
+const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href'])
+
+function isSafeAttrUrl(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return true
+  if (/^(?:javascript|vbscript):/i.test(s)) return false
+  if (/^data:/i.test(s)) return SAFE_DATA_IMG_RE.test(s)
+  return true
+}
+
+/** 零 innerHTML 安全声明式 DOM 节点构造器（封禁 on* 字符串属性与危险 URL，彻底防 XSS） */
 export function el(tag, attrs = null, ...children) {
   const node = document.createElement(tag)
   if (attrs && typeof attrs === 'object') {
     for (const [k, v] of Object.entries(attrs)) {
       if (v === undefined || v === null || v === false) continue
+      const lk = k.toLowerCase()
       if (k === 'class' || k === 'className') node.className = String(v)
       else if (k === 'dataset' && typeof v === 'object') {
         for (const [dk, dv] of Object.entries(v)) {
@@ -79,8 +91,15 @@ export function el(tag, attrs = null, ...children) {
         }
       } else if (k === 'style' && typeof v === 'object') {
         Object.assign(node.style, v)
-      } else if (k.startsWith('on') && typeof v === 'function') {
-        node.addEventListener(k.slice(2).toLowerCase(), v)
+      } else if (lk.startsWith('on')) {
+        // 严禁 on* 字符串内联处理器，仅允许函数绑定 addEventListener
+        if (typeof v === 'function') {
+          node.addEventListener(lk.slice(2), v)
+        }
+      } else if (URL_ATTRS.has(lk)) {
+        if (isSafeAttrUrl(v)) {
+          node.setAttribute(k, String(v))
+        }
       } else if (v === true) {
         node.setAttribute(k, '')
       } else {
@@ -100,8 +119,8 @@ export function el(tag, attrs = null, ...children) {
 }
 
 /**
- * v16.2 人话错误翻译器（来自 Astra 6.3 UX 联合评审）：
- * 把 ECONNREFUSED / ETIMEDOUT / 400 location / 502 等底层异常转译为“影响 + 原因 + 一键修复动作”
+ * v23.0 人话错误翻译器（覆盖网络/鉴权/内核生命周期/插件隔离等全场景）：
+ * 把底层异常转译为“影响 + 原因 + 可执行修复动作”
  */
 export function humanizeError(raw = '') {
   const s = String(raw || '').trim()
@@ -115,7 +134,28 @@ export function humanizeError(raw = '') {
   if (/location|region|400|ineligible/i.test(s)) {
     return { title: '出口地区受限 (HTTP 400)', cause: '当前代理出口位于不支持地区（如 CN/HK），建议在网络页一键切换 Clash 节点。', action: 'network', actionLabel: '一键切节点' }
   }
-  if (/401|403|unauthorized|token/i.test(s)) {
+  if (/quarantin/i.test(s)) {
+    return { title: '插件已熔断隔离', cause: '该插件连续启动失败或触发收敛震荡，已被内核安全隔离，可在武装舱查看根因并解除隔离。', action: 'armory', actionLabel: '查看隔离根因' }
+  }
+  if (/esm[-_\s]?cap|esmRev|reload[-_\s]?limit|32\s*reloads?/i.test(s)) {
+    return { title: '插件热重载次数已达上限', cause: '为防止 V8 动态 ESM 模块表内存累积，建议重启本地内核以彻底回收旧模块槽位。', action: 'restart', actionLabel: '重启内核' }
+  }
+  if (/cycle|oscillat|reconcile oscillation/i.test(s)) {
+    return { title: '检测到插件依赖环或收敛震荡', cause: '插件间存在循环依赖或反复互相重注册，内核已拦截挂载以防止死循环。', action: 'armory', actionLabel: '检查插件依赖' }
+  }
+  if (/missing[-_\s]?dep|dependency missing|缺少依赖/i.test(s)) {
+    return { title: '插件缺少必要依赖服务', cause: '目标插件依赖的上游服务尚未激活或已被停用，请先启用其依赖项。', action: 'armory', actionLabel: '前往武装舱' }
+  }
+  if (/EBUSY|\bbusy\b|locked|being used|文件被占/i.test(s)) {
+    return { title: '目标文件或宿主进程正被占用', cause: 'IDE 或目标进程正在运行并锁定文件，请先关闭相关窗口后重试。', action: 'retry', actionLabel: '稍后重试' }
+  }
+  if (/413|payload too large|body too large|超限/i.test(s)) {
+    return { title: '请求载荷超出上限 (HTTP 413)', cause: '单次压缩或解压后请求体超过安全阈值，请清理过长上下文或检查上限设置。', action: 'settings', actionLabel: '检查引擎设置' }
+  }
+  if (/\b403\b|forbidden|csrf|origin/i.test(s)) {
+    return { title: '管理面请求被安全策略拦截 (HTTP 403)', cause: 'Origin / CSRF 或管理面来源校验未通过，请从本机控制台页面重新发起操作。', action: 'retry', actionLabel: '刷新页面重试' }
+  }
+  if (/401|unauthorized|token/i.test(s)) {
     return { title: '登录凭据过期或未授权', cause: '本地 OAuth 会话或 IPC 令牌已失效，请刷新凭据或重新登录对应 Agent。', action: 'settings', actionLabel: '检查引擎凭据' }
   }
   if (/502|503|504|UNAVAILABLE/i.test(s)) {

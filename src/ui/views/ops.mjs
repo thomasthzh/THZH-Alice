@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v14.2 — 视图 02: PID 聚合 Agent 服务栈（带引擎图标 + 固定输入框不丢 IME + 安全两步终止 + 可撤销忽略抽屉） */
-import { copyTextSafe, escHtml, patchKeyedList, setText } from '../dom-patch.mjs'
+import { copyTextSafe, escHtml, humanizeError, patchKeyedList, setText } from '../dom-patch.mjs'
 import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function mapOpsStackToIcon(g) {
@@ -34,6 +34,9 @@ export function createOpsView({ store, transport }) {
   searchInput.setAttribute('aria-label', '过滤监听服务与进程')
   searchInput.addEventListener('input', (e) => {
     store.setUi({ opsSearch: e.target.value }, 'ops')
+  })
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
   })
 
   const rightBtns = document.createElement('div')
@@ -177,9 +180,14 @@ export function createOpsView({ store, transport }) {
         store.showToast(`再次点击「确认停止」终止 PID ${pid}`)
         return
       }
-      const r = await transport.postAction('/__alice/kill', { pid })
+      const r = await transport.postAction('/__alice/ops/kill', { pid, startTime: row.dataset.startTime || '' })
       store.setUi({ confirmKillPid: 0 }, 'ops')
-      store.showToast(r?.ok ? `已优雅停止进程 PID ${pid}` : `停止失败：${r?.error || '受保护或无权限'}`)
+      if (r?.ok) {
+        store.showToast(`已优雅停止进程 PID ${pid}`)
+      } else {
+        const hErr = humanizeError(r?.error)
+        store.showToast(`停止失败 — ${hErr.title}：${hErr.cause}`)
+      }
       transport.refreshOps(true)
     })
     return row
@@ -189,6 +197,7 @@ export function createOpsView({ store, transport }) {
     const isSel = store.state.ui.selectedPid === g.pid
     row.classList.toggle('is-selected', isSel)
     row.dataset.primaryUrl = g.primaryUrl || ''
+    row.dataset.startTime = g.startTime || ''
     row.dataset.protected = (g.self || g.protected) ? '1' : '0'
     const killBtn = row.querySelector('.al-o-kill')
     if (killBtn) {
@@ -305,7 +314,8 @@ export function createOpsView({ store, transport }) {
         store.showToast(`已终止 PID ${g.pid}`)
         transport.refreshOps(true)
       } else {
-        store.showToast(`终止失败：${r?.error || '受保护或已退出'}`)
+        const hErr = humanizeError(r?.error)
+        store.showToast(`终止失败 — ${hErr.title}：${hErr.cause}`)
       }
     })
   }

@@ -67,13 +67,15 @@ export function reverseEncodeText(canonicalText, decodePairs = []) {
   const hasWin64Guard = decodePairs.some(([k]) => k.startsWith('MEM_GUARD_BEGIN'))
   if (hasWin64Guard) {
     out = out.replace(
-      /VirtualProtect\(\s*([^,\n]+?)\s*,\s*([^,\n]+?)\s*,\s*PAGE_EXECUTE_READWRITE\s*,\s*&([^)\n]+?)\s*\)\s*;/g,
+      /VirtualProtect\(\s*([^,\s\n][^,\n]{0,119}?)\s*,\s*([^,\s\n][^,\n]{0,119}?)\s*,\s*PAGE_EXECUTE_READWRITE\s*,\s*&([^)\s\n][^)\n]{0,119}?)\s*\)\s*;/g,
       'MEM_GUARD_BEGIN($1, $2, $3);',
     )
-    out = out.replace(
-      /FlushInstructionCache\(\s*GetCurrentProcess\(\)\s*,\s*([^,\n]+?)\s*,\s*([^)\n]+?)\s*\)\s*;\s*VirtualProtect\(\s*\1\s*,\s*\2\s*,\s*([^,\n]+?)\s*,\s*&\3\s*\)\s*;/g,
-      'MEM_GUARD_END($1, $2, $3);',
-    )
+    if (out.includes('FlushInstructionCache(')) {
+      out = out.replace(
+        /FlushInstructionCache\(\s*GetCurrentProcess\(\)\s*,\s*([^,\s\n][^,\n]{0,119}?)\s*,\s*([^)\s\n][^)\n]{0,119}?)\s*\)\s*;\s*VirtualProtect\(\s*\1\s*,\s*\2\s*,\s*([^,\s\n][^,\n]{0,119}?)\s*,\s*&\3\s*\)\s*;/g,
+        'MEM_GUARD_END($1, $2, $3);',
+      )
+    }
   }
   return out
 }
@@ -101,8 +103,20 @@ export function createDualViewLedger(opts = {}) {
   }
   const segIndex = new Map() // segKey -> primaryMapKey
 
+  const deleteEntry = (k, rec) => {
+    if (!rec) return
+    totalBytes -= (rec.bytes || 0)
+    map.delete(k)
+    if (Array.isArray(rec.segKeys)) {
+      for (const sk of rec.segKeys) {
+        if (segIndex.get(sk) === k) segIndex.delete(sk)
+      }
+    }
+  }
+
   const indexSegments = (normText, primaryKey) => {
-    for (const sk of makeSegmentKeys(normText)) {
+    const segKeys = makeSegmentKeys(normText)
+    for (const sk of segKeys) {
       segIndex.set(sk, primaryKey)
     }
     while (segIndex.size > maxEntries * 4) {
@@ -110,23 +124,21 @@ export function createDualViewLedger(opts = {}) {
       if (!oldest) break
       segIndex.delete(oldest)
     }
+    return segKeys
   }
 
   const evictIfNeeded = () => {
     const now = Date.now()
     for (const [k, rec] of map) {
       if (now - rec.updatedAt > ttlMs) {
-        totalBytes -= rec.bytes
-        map.delete(k)
+        deleteEntry(k, rec)
         evictions++
       }
     }
     while (map.size > maxEntries || totalBytes > maxEntries * 65536) {
       const oldestKey = map.keys().next().value
       if (!oldestKey) break
-      const rec = map.get(oldestKey)
-      totalBytes -= (rec?.bytes || 0)
-      map.delete(oldestKey)
+      deleteEntry(oldestKey, map.get(oldestKey))
       evictions++
     }
   }
@@ -142,19 +154,19 @@ export function createDualViewLedger(opts = {}) {
     if (bytes > maxEntryBytes) return false
     const key = hashKey(normCanon)
     if (map.has(key)) {
-      totalBytes -= map.get(key).bytes
-      map.delete(key)
+      deleteEntry(key, map.get(key))
     }
+    const segKeys = indexSegments(normCanon, key)
     map.set(key, {
       wireText: rawWire,
       canonicalLen: normCanon.length,
       kind: String(kind || ''),
       meta: meta || null,
       decodePairs: Array.isArray(decodePairs) ? decodePairs : [],
+      segKeys,
       updatedAt: Date.now(),
       bytes,
     })
-    indexSegments(normCanon, key)
     totalBytes += bytes
     // 同步登记该轮的 user 原文 -> user 编码态，彻底防止第 2 轮历史 user 携带明文违禁词炸穿云端！
     const normUser = normalizeForKey(userRawText)
@@ -164,8 +176,7 @@ export function createDualViewLedger(opts = {}) {
       if (uBytes <= maxEntryBytes) {
         const uKey = hashKey(normUser)
         if (map.has(uKey)) {
-          totalBytes -= map.get(uKey).bytes
-          map.delete(uKey)
+          deleteEntry(uKey, map.get(uKey))
         }
         map.set(uKey, {
           wireText: rawUserWire,
@@ -173,6 +184,7 @@ export function createDualViewLedger(opts = {}) {
           kind: String(kind || ''),
           meta: meta || null,
           decodePairs: Array.isArray(decodePairs) ? decodePairs : [],
+          segKeys: [],
           updatedAt: Date.now(),
           bytes: uBytes,
         })
@@ -203,8 +215,7 @@ export function createDualViewLedger(opts = {}) {
         hitsExact++
         return { hit: true, mode: 'exact', text: rec.wireText, kind: rec.kind, decodePairs: rec.decodePairs }
       }
-      totalBytes -= rec.bytes
-      map.delete(key)
+      deleteEntry(key, rec)
     }
     if (Array.isArray(fallbackPairs) && fallbackPairs.length > 0) {
       const reversed = reverseEncodeText(canonicalText, fallbackPairs)

@@ -1,5 +1,5 @@
-/* THZH：上吧爱丽丝！v19.0 — AL-1S 武装舱与 Cordis 插件生态视图（零 innerHTML 注入外部数据，严格 WCAG AA） */
-import { el, setText } from '../dom-patch.mjs'
+/* THZH：上吧爱丽丝！v23.0 — AL-1S 武装舱与 Cordis 插件生态视图（Keyed 稳定节点复用 + 事件委托，零 innerHTML，严格 WCAG AA） */
+import { copyTextSafe, el, humanizeError, setText } from '../dom-patch.mjs'
 
 const CATEGORY_META = [
   { key: 'flagship', title: '旗舰武装 · Flagship', sub: '光之剑·穿甲弹核心穿透引擎（支持子插件动态追加第 13+ 条 FST 轨道）' },
@@ -15,6 +15,48 @@ const STATE_LABEL = {
   stopped: ['已停用', 'is-muted'],
   quarantined: ['熔断隔离', 'is-danger'],
   error: ['异常', 'is-danger'],
+}
+
+const KPI_DEFS = [
+  { key: 'active', label: '已激活插件', tone: 'is-ok' },
+  { key: 'pipe', label: 'RCU 快照版本', tone: 'is-accent' },
+  { key: 'tracks', label: '穿甲弹轨道数', tone: 'is-ok' },
+  { key: 'surfaces', label: 'GUI 宿主面', tone: '' },
+  { key: 'quar', label: '熔断隔离', tone: '' },
+]
+
+const CONSOLE_RECOVERY_CMD = 'POST /__alice/plugins/console/start'
+
+function fmtErrorToast(prefix, raw) {
+  const h = humanizeError(raw)
+  return `${prefix}：${h.title}（${h.cause}）`
+}
+
+function getDownstreamDependents(plugin, allPlugins) {
+  const provs = new Set(Array.isArray(plugin.provides) ? plugin.provides : [])
+  if (!provs.size) return []
+  const out = []
+  for (const other of allPlugins) {
+    if (other.id === plugin.id) continue
+    if (other.runtimeState !== 'active' && other.runtimeState !== 'blocked') continue
+    const deps = Array.isArray(other.deps) ? other.deps : []
+    if (deps.some((d) => provs.has(d))) {
+      out.push(other.displayName || other.id)
+    }
+  }
+  return out
+}
+
+function reconcileOrder(container, orderedNodes) {
+  let cursor = container.firstElementChild
+  for (let i = 0; i < orderedNodes.length; i++) {
+    const target = orderedNodes[i]
+    if (target === cursor) {
+      cursor = cursor.nextElementSibling
+    } else {
+      container.insertBefore(target, cursor)
+    }
+  }
 }
 
 export function createArmoryView({ store, transport }) {
@@ -36,25 +78,274 @@ export function createArmoryView({ store, transport }) {
   heroActs.append(rescanBtn, refreshBtn)
   hero.append(heroLeft, heroActs)
 
+  // esmRev >= 32 热载内存提醒条
+  const esmWarnBar = document.createElement('div')
+  esmWarnBar.className = 'al-armory-warn-bar'
+  esmWarnBar.style.display = 'none'
+  const esmWarnTxt = el('span', {}, '')
+  esmWarnBar.append(esmWarnTxt)
+
+  // 持久 KPI 槽（零重建）
   const kpiRow = document.createElement('div')
   kpiRow.className = 'al-armory-kpis'
+  const kpiRefs = new Map()
+  for (const def of KPI_DEFS) {
+    const valEl = el('b', { class: `al-mono al-armory-kpi-val ${def.tone}` }, '--')
+    const box = el('div', { class: 'al-armory-kpi', dataset: { kpiKey: def.key } },
+      el('span', { class: 'al-armory-kpi-lbl' }, def.label),
+      valEl,
+    )
+    kpiRow.append(box)
+    kpiRefs.set(def.key, valEl)
+  }
 
+  // 持久分组容器（零重建）
   const sectionsBox = document.createElement('div')
   sectionsBox.className = 'al-armory-sections'
+  const sectionRefs = new Map()
+  for (const cat of CATEGORY_META) {
+    const emptyEl = el('div', { class: 'al-armory-empty' }, '该槽位当前无已注册插件')
+    const gridEl = el('div', { class: 'al-armory-grid' })
+    const secEl = el('div', { class: 'al-card al-armory-group', dataset: { catKey: cat.key } },
+      el('div', { class: 'al-armory-group-hd' },
+        el('strong', {}, cat.title),
+        el('span', { class: 'al-muted' }, cat.sub),
+      ),
+      emptyEl,
+      gridEl,
+    )
+    sectionsBox.append(secEl)
+    sectionRefs.set(cat.key, { secEl, emptyEl, gridEl })
+  }
 
+  // 实时编译轨道矩阵（Keyed 复用）
   const tracksCard = document.createElement('div')
   tracksCard.className = 'al-card'
   const tracksTitle = el('h4', { class: 'al-card-title' }, '光之剑·穿甲弹 · 实时编译轨道矩阵')
   const tracksGrid = document.createElement('div')
   tracksGrid.className = 'al-armory-tracks'
+  const tracksEmpty = el('span', { class: 'al-muted' }, '「光之剑·穿甲弹」当前未激活，代理运行在纯透明直通模式。')
+  tracksGrid.append(tracksEmpty)
   tracksCard.append(tracksTitle, tracksGrid)
 
+  // 声明式卡片区（Keyed 复用）
   const cardsBox = document.createElement('div')
   cardsBox.className = 'al-armory-ext-cards'
 
-  root.append(hero, kpiRow, sectionsBox, tracksCard, cardsBox)
+  root.append(hero, esmWarnBar, kpiRow, sectionsBox, tracksCard, cardsBox)
 
-  rescanBtn.addEventListener('click', async () => {
+  // 稳定节点缓存 & UI 临时状态
+  const pluginNodeMap = new Map() // pluginId -> refs
+  const trackNodeMap = new Map()  // trackId -> refs
+  const cardNodeMap = new Map()   // cardId -> refs
+  const confirmStopIds = new Set()
+  const busyIds = new Set()
+  let lastPluginsById = new Map()
+  let lastAllPlugins = []
+  let lastCardsById = new Map()
+  let lastRenderedRev = -1
+  let lastSnapRef = null
+
+  const createPluginRefs = (pluginId) => {
+    const titleEl = el('strong', {}, '')
+    const idEl = el('code', { class: 'al-mono al-armory-id' }, '')
+    const badgeEl = el('span', { class: 'al-armory-badge' }, '')
+    const top = el('div', { class: 'al-armory-item-top' },
+      el('div', { class: 'al-armory-item-title' }, titleEl, idEl),
+      badgeEl,
+    )
+    const descEl = el('p', { class: 'al-armory-desc' }, '')
+    const tagsEl = el('div', { class: 'al-armory-tags' })
+    const metricsEl = el('div', { class: 'al-armory-metrics' })
+    const errEl = el('div', { class: 'al-armory-err' })
+    const rootCauseEl = el('div', { class: 'al-armory-rootcause al-mono' })
+
+    const confirmBox = el('div', { class: 'al-armory-confirm' })
+    const confirmText = el('div', {}, '')
+    const confirmCmd = el('code', { class: 'al-mono al-armory-confirm-cmd' }, CONSOLE_RECOVERY_CMD)
+    const copyCmdBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-sm',
+      dataset: { act: 'copy-cmd', pluginId },
+    }, '复制恢复命令')
+    const confirmOkBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-danger al-btn-sm',
+      dataset: { act: 'confirm-stop', pluginId },
+    }, '确认停用')
+    const confirmCancelBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-ghost al-btn-sm',
+      dataset: { act: 'cancel-stop', pluginId },
+    }, '取消')
+    const confirmActs = el('div', { class: 'al-armory-confirm-acts' }, confirmOkBtn, copyCmdBtn, confirmCancelBtn)
+    confirmBox.append(confirmText, confirmCmd, confirmActs)
+    confirmBox.style.display = 'none'
+
+    const toggleBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-sm',
+      dataset: { act: 'toggle', pluginId },
+    }, '启用')
+    const reloadBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-sm',
+      dataset: { act: 'reload', pluginId },
+    }, '热重载')
+    const acts = el('div', { class: 'al-armory-item-acts' }, toggleBtn, reloadBtn)
+
+    const card = el('div', { class: 'al-armory-item', dataset: { alKey: pluginId, pluginId } },
+      top, descEl, tagsEl, metricsEl, errEl, rootCauseEl, confirmBox, acts,
+    )
+    return {
+      card, titleEl, idEl, badgeEl, descEl, tagsEl, metricsEl,
+      errEl, rootCauseEl, confirmBox, confirmText, confirmCmd, copyCmdBtn,
+      confirmOkBtn, toggleBtn, reloadBtn,
+      tagMap: new Map(),
+      metricMap: new Map(),
+      lastTagsSig: '',
+      lastMetricsSig: '',
+    }
+  }
+
+  const updatePluginRefs = (refs, p, allPlugins) => {
+    const isBusy = busyIds.has(p.id)
+    const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
+    const wantConfirm = confirmStopIds.has(p.id) && isRunning
+
+    const nextCardCls = `al-armory-item is-${p.runtimeState}`
+    if (refs.card.className !== nextCardCls) refs.card.className = nextCardCls
+
+    setText(refs.titleEl, p.displayName || p.id)
+    setText(refs.idEl, `${p.id} v${p.version || '?'}${Number(p.esmRev || 0) > 0 ? ` · rev#${p.esmRev}` : ''}`)
+    const [stLabel, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState || 'unknown', '']
+    const nextBadgeCls = `al-armory-badge ${stCls}`
+    if (refs.badgeEl.className !== nextBadgeCls) refs.badgeEl.className = nextBadgeCls
+    setText(refs.badgeEl, stLabel)
+    setText(refs.descEl, p.description || '')
+
+    // 标签 Keyed 更新
+    const provs = Array.isArray(p.provides) ? p.provides : []
+    const deps = Array.isArray(p.deps) ? p.deps : []
+    const missSet = new Set(Array.isArray(p.missingDeps) ? p.missingDeps : [])
+    const tagsSig = `${provs.join(',')}|${deps.map((d) => (missSet.has(d) ? '!' : '') + d).join(',')}`
+    if (tagsSig !== refs.lastTagsSig) {
+      refs.lastTagsSig = tagsSig
+      const tagItems = []
+      for (const prov of provs) tagItems.push({ k: `p:${prov}`, cls: 'al-armory-tag is-prov', txt: `提供 ${prov}` })
+      for (const dep of deps) {
+        const miss = missSet.has(dep)
+        tagItems.push({ k: `d:${dep}`, cls: `al-armory-tag ${miss ? 'is-miss' : ''}`, txt: `${miss ? '缺少 ' : '依赖 '}${dep}` })
+      }
+      const nextKeys = new Set()
+      const nodes = []
+      for (const it of tagItems) {
+        nextKeys.add(it.k)
+        let n = refs.tagMap.get(it.k)
+        if (!n) {
+          n = el('span', { class: it.cls }, it.txt)
+          refs.tagMap.set(it.k, n)
+        } else {
+          if (n.className !== it.cls) n.className = it.cls
+          setText(n, it.txt)
+        }
+        nodes.push(n)
+      }
+      for (const [k, n] of refs.tagMap) {
+        if (!nextKeys.has(k)) { n.remove(); refs.tagMap.delete(k) }
+      }
+      reconcileOrder(refs.tagsEl, nodes)
+      refs.tagsEl.style.display = nodes.length ? '' : 'none'
+    }
+
+    // 通用 metrics KV 渲染（不硬编码仅读 totalTracks）
+    const mEntries = p.metrics && typeof p.metrics === 'object'
+      ? Object.entries(p.metrics).filter(([, v]) => v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
+      : []
+    const mSig = mEntries.map(([k, v]) => `${k}=${v}`).join('|')
+    if (mSig !== refs.lastMetricsSig) {
+      refs.lastMetricsSig = mSig
+      const nextKeys = new Set()
+      const nodes = []
+      for (const [k, v] of mEntries) {
+        nextKeys.add(k)
+        let entry = refs.metricMap.get(k)
+        if (!entry) {
+          const valB = el('b', { class: 'al-mono' }, String(v))
+          const node = el('span', { class: 'al-armory-metric-kv' }, el('span', {}, k), valB)
+          entry = { node, valB }
+          refs.metricMap.set(k, entry)
+        } else {
+          setText(entry.valB, String(v))
+        }
+        nodes.push(entry.node)
+      }
+      for (const [k, entry] of refs.metricMap) {
+        if (!nextKeys.has(k)) { entry.node.remove(); refs.metricMap.delete(k) }
+      }
+      reconcileOrder(refs.metricsEl, nodes)
+      refs.metricsEl.style.display = nodes.length ? '' : 'none'
+    }
+
+    // 故障 / 熔断隔离完整根因块
+    const isQuar = p.runtimeState === 'quarantined'
+    const errText = p.lastError ? String(p.lastError) : ''
+    const rootReason = [
+      p.quarantineReason ? `熔断原因：${p.quarantineReason}` : '',
+      errText ? `错误详情：${errText}` : '',
+      p.errorStack ? `堆栈：\n${p.errorStack}` : '',
+    ].filter(Boolean).join('\n')
+
+    if (isQuar && rootReason) {
+      refs.errEl.style.display = 'none'
+      refs.rootCauseEl.style.display = ''
+      setText(refs.rootCauseEl, rootReason)
+    } else if (errText) {
+      refs.rootCauseEl.style.display = 'none'
+      refs.errEl.style.display = ''
+      setText(refs.errEl, `故障/阻塞：${errText}`)
+    } else {
+      refs.errEl.style.display = 'none'
+      refs.rootCauseEl.style.display = 'none'
+    }
+
+    // 内联双步确认框（console 停用恢复命令 + 下游依赖提示）
+    if (wantConfirm) {
+      const dependents = getDownstreamDependents(p, allPlugins)
+      const msgs = []
+      if (p.id === 'console') {
+        msgs.push('停用 console 将切换至 Headless 模式，也可通过 /__alice/safe-boot 紧急恢复。')
+      }
+      if (dependents.length) {
+        msgs.push(`将影响依赖方：${dependents.join('、')}`)
+      }
+      setText(refs.confirmText, msgs.join(' ') || `确认停用 ${p.displayName || p.id}？`)
+      refs.confirmCmd.style.display = p.id === 'console' ? '' : 'none'
+      refs.copyCmdBtn.style.display = p.id === 'console' ? '' : 'none'
+      refs.confirmOkBtn.disabled = isBusy
+      refs.confirmBox.style.display = ''
+    } else {
+      refs.confirmBox.style.display = 'none'
+    }
+
+    const nextToggleCls = `al-btn al-btn-sm ${isRunning ? '' : 'al-btn-primary'}`
+    if (refs.toggleBtn.className !== nextToggleCls) refs.toggleBtn.className = nextToggleCls
+    setText(refs.toggleBtn, isRunning ? '停用' : (isQuar ? '解除隔离并启动' : '启用'))
+    refs.toggleBtn.disabled = isBusy
+    refs.reloadBtn.disabled = isBusy
+  }
+
+  const doStopStart = async (p, isRunning) => {
+    busyIds.add(p.id)
+    confirmStopIds.delete(p.id)
+    render(true)
+    const r = await transport.postAction(`/__alice/plugins/${encodeURIComponent(p.id)}/${isRunning ? 'stop' : 'start'}`, {})
+    await transport.refreshPlugins(true)
+    busyIds.delete(p.id)
+    render(true)
+    if (r?.ok) {
+      store.showToast(`${p.displayName || p.id} 已${isRunning ? '停用' : '启用'}`)
+    } else {
+      store.showToast(fmtErrorToast('操作失败', r?.error || '未知错误'))
+    }
+  }
+
+  const onRescan = async () => {
     rescanBtn.disabled = true
     rescanBtn.textContent = '扫描中...'
     const r = await transport.postAction('/__alice/plugins/rescan', {})
@@ -64,201 +355,328 @@ export function createArmoryView({ store, transport }) {
     if (r?.ok) {
       store.showToast(`外部扫描完成：+${(r.added || []).length} / ~${(r.updated || []).length} / -${(r.removed || []).length}`)
     } else {
-      store.showToast(`扫描异常：${r?.errors?.[0]?.error || r?.error || '未知错误'}`)
+      store.showToast(fmtErrorToast('扫描异常', r?.errors?.[0]?.error || r?.error || '未知错误'))
     }
-  })
-
-  refreshBtn.addEventListener('click', () => {
-    transport.refreshPlugins(true)
-  })
-
-  let lastRenderedRev = -1
-
-  const makeKpi = (label, value, tone = '') => {
-    const box = el('div', { class: 'al-armory-kpi' })
-    box.append(
-      el('span', { class: 'al-armory-kpi-lbl' }, label),
-      el('b', { class: `al-mono al-armory-kpi-val ${tone}` }, String(value)),
-    )
-    return box
   }
 
-  const render = () => {
+  const onRefresh = () => {
+    transport.refreshPlugins(true)
+  }
+
+  // 事件委托：零重建绑定，绝不丢失按钮焦点
+  const onSectionsClick = async (e) => {
+    const btn = e.target.closest('button[data-act]')
+    if (!btn) return
+    const pluginId = btn.dataset.pluginId
+    const act = btn.dataset.act
+    const p = lastPluginsById.get(pluginId)
+    if (!p) return
+
+    if (act === 'copy-cmd') {
+      const ok = await copyTextSafe(CONSOLE_RECOVERY_CMD)
+      store.showToast(ok ? '已复制恢复命令：POST /__alice/plugins/console/start' : fmtErrorToast('复制失败', '剪贴板不可用'))
+      return
+    }
+    if (act === 'cancel-stop') {
+      confirmStopIds.delete(pluginId)
+      render(true)
+      pluginNodeMap.get(pluginId)?.toggleBtn?.focus()
+      return
+    }
+    if (act === 'confirm-stop') {
+      await doStopStart(p, true)
+      pluginNodeMap.get(pluginId)?.toggleBtn?.focus()
+      return
+    }
+    if (act === 'toggle') {
+      const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
+      if (isRunning) {
+        const dependents = getDownstreamDependents(p, lastAllPlugins)
+        if (p.id === 'console' || dependents.length > 0) {
+          confirmStopIds.add(pluginId)
+          render(true)
+          pluginNodeMap.get(pluginId)?.confirmOkBtn?.focus()
+          return
+        }
+      }
+      await doStopStart(p, isRunning)
+      return
+    }
+    if (act === 'reload') {
+      busyIds.add(pluginId)
+      render(true)
+      const r = await transport.postAction(`/__alice/plugins/${encodeURIComponent(pluginId)}/reload`, {})
+      await transport.refreshPlugins(true)
+      busyIds.delete(pluginId)
+      render(true)
+      if (r?.ok) {
+        store.showToast(`${p.displayName || pluginId} 热重载完成（在途流 0 断连）`)
+      } else {
+        store.showToast(fmtErrorToast('重载失败', r?.error || '未知错误'))
+      }
+    }
+  }
+
+  const onCardsClick = async (e) => {
+    const btn = e.target.closest('button[data-card-id]')
+    if (!btn) return
+    const card = lastCardsById.get(btn.dataset.cardId)
+    const idx = Number(btn.dataset.actIdx)
+    const act = card?.actions?.[idx]
+    if (!act) return
+    btn.disabled = true
+    const r = act.method === 'POST'
+      ? await transport.postAction(act.endpoint, {})
+      : await transport.fetchJson(act.endpoint)
+    btn.disabled = false
+    if (r?.ok) {
+      store.showToast(`${act.label}完成${r.summary ? '：' + r.summary : ''}`)
+    } else {
+      store.showToast(fmtErrorToast(`${act.label}失败`, r?.error || '请求未成功'))
+    }
+  }
+
+  rescanBtn.addEventListener('click', onRescan)
+  refreshBtn.addEventListener('click', onRefresh)
+  sectionsBox.addEventListener('click', onSectionsClick)
+  cardsBox.addEventListener('click', onCardsClick)
+
+  const render = (force = false) => {
     const snap = store.state.pluginsSnap
     if (!snap || !snap.ok) {
       setText(heroSub, '正在连接 AL-1S 微内核插件控制面...')
       return
     }
     const rev = Number(snap.revision || 0)
-    if (rev === lastRenderedRev && sectionsBox.childElementCount > 0) return
+    if (!force && rev === lastRenderedRev && snap === lastSnapRef) return
     lastRenderedRev = rev
+    lastSnapRef = snap
 
     const plugins = Array.isArray(snap.plugins) ? snap.plugins : []
-    const activeCnt = plugins.filter((p) => p.runtimeState === 'active').length
-    const quarCnt = plugins.filter((p) => p.runtimeState === 'quarantined').length
-    const pipe = snap.pipeline || {}
+    lastAllPlugins = plugins
+    lastPluginsById = new Map(plugins.map((p) => [p.id, p]))
 
+    let activeCnt = 0
+    let quarCnt = 0
+    let maxEsmRev = Number(snap.esmRev || 0)
+    const byCat = new Map()
+    for (const cat of CATEGORY_META) byCat.set(cat.key, [])
+
+    for (const p of plugins) {
+      if (p.runtimeState === 'active') activeCnt++
+      if (p.runtimeState === 'quarantined') quarCnt++
+      const er = Number(p.esmRev || 0)
+      if (er > maxEsmRev) maxEsmRev = er
+      const bucket = byCat.get(p.category)
+      if (bucket) bucket.push(p)
+    }
+
+    const pipe = snap.pipeline || {}
+    const verText = snap.version ? `v${snap.version}` : '版本未知'
     setText(
       heroSub,
-      `Kernel v${snap.version || '19.0.0'} · 修订 rev #${rev} · RCU 快照 v${pipe.version || 0} (在途锁定 ${pipe.activeRefs || 0}) · 外部目录: ${snap.extDir || '未启用'}`,
+      `Kernel ${verText} · 修订 rev #${rev} · RCU 快照 v${pipe.version || 0} (在途锁定 ${pipe.activeRefs || 0}) · 外部目录: ${snap.extDir || '未启用'}`,
     )
 
-    kpiRow.replaceChildren(
-      makeKpi('已激活插件', `${activeCnt} / ${plugins.length}`, 'is-ok'),
-      makeKpi('RCU 快照版本', `v${pipe.version || 0}`, 'is-accent'),
-      makeKpi('穿甲弹轨道数', `${(snap.swordTracks || []).length} 轨`, 'is-ok'),
-      makeKpi('GUI 宿主面', `${snap.surfaces?.console ? 'Console' : 'Headless'} · ${snap.surfaces?.pet ? 'Pet' : 'No-Pet'}`, ''),
-      makeKpi('熔断隔离', `${quarCnt}`, quarCnt > 0 ? 'is-danger' : ''),
-    )
-
-    // 1. 分组插件列表
-    const secFrag = document.createDocumentFragment()
-    for (const cat of CATEGORY_META) {
-      const list = plugins.filter((p) => p.category === cat.key)
-      const sec = el('div', { class: 'al-card al-armory-group' })
-      const gh = el('div', { class: 'al-armory-group-hd' })
-      gh.append(
-        el('strong', {}, cat.title),
-        el('span', { class: 'al-muted' }, cat.sub),
+    if (maxEsmRev >= 32) {
+      esmWarnBar.style.display = ''
+      setText(
+        esmWarnBar.firstElementChild,
+        `热重载修订已达 esmRev #${maxEsmRev}（>= 32）。V8 ESM 模块缓存会随动态 ?rev 重载累计滞留内存，建议在空闲时重启内核彻底回收。`,
       )
-      sec.append(gh)
+    } else {
+      esmWarnBar.style.display = 'none'
+    }
 
+    // 持久 KPI 节点原地更新
+    setText(kpiRefs.get('active'), `${activeCnt} / ${plugins.length}`)
+    setText(kpiRefs.get('pipe'), `v${pipe.version || 0}`)
+    setText(kpiRefs.get('tracks'), `${(snap.swordTracks || []).length} 轨`)
+    setText(kpiRefs.get('surfaces'), `${snap.surfaces?.console ? 'Console' : 'Headless'} · ${snap.surfaces?.pet ? 'Pet' : 'No-Pet'}`)
+    const quarEl = kpiRefs.get('quar')
+    setText(quarEl, String(quarCnt))
+    quarEl.className = `al-mono al-armory-kpi-val ${quarCnt > 0 ? 'is-danger' : ''}`
+
+    // 1. 分组插件卡片 Keyed Reconciliation（零 destroy / 零焦点丢失）
+    const activePluginIds = new Set()
+    for (const cat of CATEGORY_META) {
+      const sRef = sectionRefs.get(cat.key)
+      const list = byCat.get(cat.key) || []
       if (list.length === 0) {
         const emptyHint = cat.key === 'external'
           ? `暂无外部插件。将 *.mjs 或 <name>/index.mjs 放入 ${snap.extDir || '~/.thzh-alice/plugins'} 后点击「重扫外部插件」即可免重启热加载。`
           : '该槽位当前无已注册插件'
-        sec.append(el('div', { class: 'al-armory-empty' }, emptyHint))
-        secFrag.append(sec)
+        setText(sRef.emptyEl, emptyHint)
+        sRef.emptyEl.style.display = ''
+        sRef.gridEl.style.display = 'none'
         continue
       }
-
-      const grid = el('div', { class: 'al-armory-grid' })
+      sRef.emptyEl.style.display = 'none'
+      sRef.gridEl.style.display = ''
+      const ordered = []
       for (const p of list) {
-        const card = el('div', { class: `al-armory-item is-${p.runtimeState}` })
-        const top = el('div', { class: 'al-armory-item-top' })
-        const titleWrap = el('div', { class: 'al-armory-item-title' })
-        titleWrap.append(
-          el('strong', {}, p.displayName || p.id),
-          el('code', { class: 'al-mono al-armory-id' }, `${p.id} v${p.version}`),
-        )
-        const [stLabel, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState, '']
-        top.append(titleWrap, el('span', { class: `al-armory-badge ${stCls}` }, stLabel))
-
-        const desc = el('p', { class: 'al-armory-desc' }, p.description || '')
-
-        const meta = el('div', { class: 'al-armory-tags' })
-        for (const prov of (p.provides || [])) {
-          meta.append(el('span', { class: 'al-armory-tag is-prov' }, `提供 ${prov}`))
+        activePluginIds.add(p.id)
+        let refs = pluginNodeMap.get(p.id)
+        if (!refs) {
+          refs = createPluginRefs(p.id)
+          pluginNodeMap.set(p.id, refs)
         }
-        for (const dep of (p.deps || [])) {
-          const miss = (p.missingDeps || []).includes(dep)
-          meta.append(el('span', { class: `al-armory-tag ${miss ? 'is-miss' : ''}` }, `${miss ? '缺少 ' : '依赖 '}${dep}`))
-        }
-        if (p.metrics && typeof p.metrics.totalTracks === 'number') {
-          meta.append(el('span', { class: 'al-armory-tag is-prov' }, `${p.metrics.totalTracks} 轨活跃`))
-        }
-
-        const errEl = p.lastError
-          ? el('div', { class: 'al-armory-err' }, `故障/阻塞：${p.lastError}`)
-          : null
-
-        const acts = el('div', { class: 'al-armory-item-acts' })
-        const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
-        const toggleBtn = el(
-          'button',
-          { type: 'button', class: `al-btn al-btn-sm ${isRunning ? '' : 'al-btn-primary'}` },
-          isRunning ? '停用' : (p.runtimeState === 'quarantined' ? '解除隔离并启动' : '启用'),
-        )
-        const reloadBtn = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, '热重载')
-
-        toggleBtn.addEventListener('click', async () => {
-          if (p.id === 'console' && isRunning) {
-            store.showToast('停用 console 将切换至 Headless 模式，恢复命令: POST /__alice/plugins/console/start', 4500)
-          }
-          toggleBtn.disabled = true
-          const r = await transport.postAction(`/__alice/plugins/${encodeURIComponent(p.id)}/${isRunning ? 'stop' : 'start'}`, {})
-          await transport.refreshPlugins(true)
-          toggleBtn.disabled = false
-          store.showToast(r?.ok ? `${p.displayName} 已${isRunning ? '停用' : '启用'}` : `操作失败：${r?.error || '未知错误'}`)
-        })
-
-        reloadBtn.addEventListener('click', async () => {
-          reloadBtn.disabled = true
-          const r = await transport.postAction(`/__alice/plugins/${encodeURIComponent(p.id)}/reload`, {})
-          await transport.refreshPlugins(true)
-          reloadBtn.disabled = false
-          store.showToast(r?.ok ? `${p.displayName} 热重载完成（在途流 0 断连）` : `重载失败：${r?.error || '未知错误'}`)
-        })
-
-        acts.append(toggleBtn, reloadBtn)
-        card.append(top, desc, meta)
-        if (errEl) card.append(errEl)
-        card.append(acts)
-        grid.append(card)
+        updatePluginRefs(refs, p, plugins)
+        ordered.push(refs.card)
       }
-      sec.append(grid)
-      secFrag.append(sec)
+      reconcileOrder(sRef.gridEl, ordered)
     }
-    sectionsBox.replaceChildren(secFrag)
+    for (const [id, refs] of pluginNodeMap) {
+      if (!activePluginIds.has(id)) {
+        refs.card.remove()
+        pluginNodeMap.delete(id)
+        confirmStopIds.delete(id)
+        busyIds.delete(id)
+      }
+    }
 
-    // 2. 光之剑·穿甲弹实时轨道矩阵
+    // 2. 光之剑·穿甲弹实时轨道矩阵 Keyed 复用
     const tracks = Array.isArray(snap.swordTracks) ? snap.swordTracks : []
-    const tFrag = document.createDocumentFragment()
+    const activeTrackIds = new Set()
     if (tracks.length === 0) {
-      tFrag.append(el('span', { class: 'al-muted' }, '「光之剑·穿甲弹」当前未激活，代理运行在纯透明直通模式。'))
+      tracksEmpty.style.display = ''
+      for (const [id, refs] of trackNodeMap) {
+        refs.pill.remove()
+        trackNodeMap.delete(id)
+      }
     } else {
-      for (const t of tracks) {
-        const pill = el('div', { class: `al-armory-track-pill ${t.builtin ? '' : 'is-ext'}` })
-        pill.append(
-          el('code', { class: 'al-mono' }, t.kind || t.id),
-          el('span', {}, t.label || t.id),
-        )
-        tFrag.append(pill)
+      tracksEmpty.style.display = 'none'
+      const ordered = []
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i]
+        const key = String(t.id || t.kind || i)
+        activeTrackIds.add(key)
+        let refs = trackNodeMap.get(key)
+        if (!refs) {
+          const codeEl = el('code', { class: 'al-mono' }, '')
+          const lblEl = el('span', {}, '')
+          const pill = el('div', { class: 'al-armory-track-pill', dataset: { alKey: key } }, codeEl, lblEl)
+          refs = { pill, codeEl, lblEl }
+          trackNodeMap.set(key, refs)
+        }
+        const cls = `al-armory-track-pill ${t.builtin ? '' : 'is-ext'}`
+        if (refs.pill.className !== cls) refs.pill.className = cls
+        setText(refs.codeEl, t.kind || t.id || key)
+        setText(refs.lblEl, t.label || t.id || key)
+        ordered.push(refs.pill)
       }
+      for (const [id, refs] of trackNodeMap) {
+        if (!activeTrackIds.has(id)) {
+          refs.pill.remove()
+          trackNodeMap.delete(id)
+        }
+      }
+      reconcileOrder(tracksGrid, ordered)
     }
-    tracksGrid.replaceChildren(tFrag)
 
-    // 3. 声明式插件卡片区（外部插件安全渲染槽）
+    // 3. 声明式插件卡片区 Keyed 复用
     const extCards = Array.isArray(snap.manifest?.cards) ? snap.manifest.cards : []
-    const cFrag = document.createDocumentFragment()
-    for (const c of extCards) {
-      const box = el('div', { class: 'al-card al-armory-decl-card' })
-      const head = el('div', { class: 'al-armory-item-top' })
-      head.append(
-        el('strong', {}, c.title || c.id),
-        el('span', { class: `al-armory-badge is-${c.badgeTone || 'accent'}` }, c.badge || c.owner),
-      )
-      box.append(head)
-      if (c.subtitle) box.append(el('p', { class: 'al-armory-desc' }, c.subtitle))
-      if (Array.isArray(c.fields) && c.fields.length) {
-        const fl = el('div', { class: 'al-armory-fields' })
-        for (const f of c.fields) {
-          const row = el('div', { class: 'al-armory-field' })
-          row.append(el('span', { class: 'al-muted' }, f.label), el('b', { class: `al-mono is-${f.tone || 'muted'}` }, f.value))
-          fl.append(row)
-        }
-        box.append(fl)
+    lastCardsById = new Map()
+    const activeCardIds = new Set()
+    const orderedCards = []
+    for (let i = 0; i < extCards.length; i++) {
+      const c = extCards[i]
+      const key = String(c.id || c.title || i)
+      lastCardsById.set(key, c)
+      activeCardIds.add(key)
+      let refs = cardNodeMap.get(key)
+      if (!refs) {
+        const titleEl = el('strong', {}, '')
+        const badgeEl = el('span', { class: 'al-armory-badge' }, '')
+        const subEl = el('p', { class: 'al-armory-desc' }, '')
+        const fieldsEl = el('div', { class: 'al-armory-fields' })
+        const actsEl = el('div', { class: 'al-armory-item-acts' })
+        const box = el('div', { class: 'al-card al-armory-decl-card', dataset: { alKey: key } },
+          el('div', { class: 'al-armory-item-top' }, titleEl, badgeEl),
+          subEl, fieldsEl, actsEl,
+        )
+        refs = { box, titleEl, badgeEl, subEl, fieldsEl, actsEl, fieldMap: new Map(), actMap: new Map() }
+        cardNodeMap.set(key, refs)
       }
-      if (Array.isArray(c.actions) && c.actions.length) {
-        const actRow = el('div', { class: 'al-armory-item-acts' })
-        for (const a of c.actions) {
-          const b = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, a.label)
-          b.addEventListener('click', async () => {
-            b.disabled = true
-            const r = a.method === 'POST'
-              ? await transport.postAction(a.endpoint, {})
-              : await transport.fetchJson(a.endpoint)
-            b.disabled = false
-            store.showToast(r?.ok ? `${a.label}完成${r.summary ? '：' + r.summary : ''}` : `${a.label}失败`)
-          })
-          actRow.append(b)
+      setText(refs.titleEl, c.title || c.id || key)
+      const bCls = `al-armory-badge is-${c.badgeTone || 'accent'}`
+      if (refs.badgeEl.className !== bCls) refs.badgeEl.className = bCls
+      setText(refs.badgeEl, c.badge || c.owner || '')
+      setText(refs.subEl, c.subtitle || '')
+      refs.subEl.style.display = c.subtitle ? '' : 'none'
+
+      const fields = Array.isArray(c.fields) ? c.fields : []
+      const fKeys = new Set()
+      const fNodes = []
+      for (let fi = 0; fi < fields.length; fi++) {
+        const f = fields[fi]
+        const fk = String(f.label || fi)
+        fKeys.add(fk)
+        let fRef = refs.fieldMap.get(fk)
+        if (!fRef) {
+          const lbl = el('span', { class: 'al-muted' }, '')
+          const val = el('b', { class: 'al-mono' }, '')
+          const row = el('div', { class: 'al-armory-field' }, lbl, val)
+          fRef = { row, lbl, val }
+          refs.fieldMap.set(fk, fRef)
         }
-        box.append(actRow)
+        setText(fRef.lbl, f.label || '')
+        const vCls = `al-mono is-${f.tone || 'muted'}`
+        if (fRef.val.className !== vCls) fRef.val.className = vCls
+        setText(fRef.val, f.value ?? '')
+        fNodes.push(fRef.row)
       }
-      cFrag.append(box)
+      for (const [fk, fRef] of refs.fieldMap) {
+        if (!fKeys.has(fk)) { fRef.row.remove(); refs.fieldMap.delete(fk) }
+      }
+      reconcileOrder(refs.fieldsEl, fNodes)
+      refs.fieldsEl.style.display = fNodes.length ? '' : 'none'
+
+      const actions = Array.isArray(c.actions) ? c.actions : []
+      const aKeys = new Set()
+      const aNodes = []
+      for (let ai = 0; ai < actions.length; ai++) {
+        const a = actions[ai]
+        const ak = String(a.endpoint || a.label || ai)
+        aKeys.add(ak)
+        let aBtn = refs.actMap.get(ak)
+        if (!aBtn) {
+          aBtn = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, '')
+          refs.actMap.set(ak, aBtn)
+        }
+        aBtn.dataset.cardId = key
+        aBtn.dataset.actIdx = String(ai)
+        setText(aBtn, a.label || '执行')
+        aNodes.push(aBtn)
+      }
+      for (const [ak, aBtn] of refs.actMap) {
+        if (!aKeys.has(ak)) { aBtn.remove(); refs.actMap.delete(ak) }
+      }
+      reconcileOrder(refs.actsEl, aNodes)
+      refs.actsEl.style.display = aNodes.length ? '' : 'none'
+
+      orderedCards.push(refs.box)
     }
-    cardsBox.replaceChildren(cFrag)
+    for (const [id, refs] of cardNodeMap) {
+      if (!activeCardIds.has(id)) {
+        refs.box.remove()
+        cardNodeMap.delete(id)
+      }
+    }
+    reconcileOrder(cardsBox, orderedCards)
   }
 
-  return { el: root, render }
+  const dispose = () => {
+    rescanBtn.removeEventListener('click', onRescan)
+    refreshBtn.removeEventListener('click', onRefresh)
+    sectionsBox.removeEventListener('click', onSectionsClick)
+    cardsBox.removeEventListener('click', onCardsClick)
+    pluginNodeMap.clear()
+    trackNodeMap.clear()
+    cardNodeMap.clear()
+    confirmStopIds.clear()
+    busyIds.clear()
+  }
+
+  return { el: root, render, dispose }
 }

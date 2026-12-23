@@ -1,7 +1,7 @@
-/* THZH：上吧爱丽丝！v22.1 — Google Material Design 3 设计令牌 (Gemini Dark + Google Clean Light, WCAG AA >= 4.5:1) */
+/* THZH：上吧爱丽丝！v23.0 — Google Material Design 3 结构令牌 + WCAG AA 全达标双主题 + AL-1S 青光环信号（零强制优先级覆盖） */
 :host,
 [data-alice-root] {
-  --font-sans: "Google Sans", "Segoe UI Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Roboto Mono", "SF Mono", "Consolas", ui-monospace, monospace;
 
   /* Material 3 4px 网格间距 */
@@ -12,9 +12,9 @@
   --sp-5: 20px;
   --sp-6: 24px;
 
-  /* 清晰易读的字号层级 */
-  --fs-xs: 11.5px;
-  --fs-sm: 12.5px;
+  /* 整数 px 字号层级（杜绝 Windows 100%/125% DPI 半像素发虚） */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
   --fs-md: 14px;
   --fs-kpi: 24px;
 
@@ -25,17 +25,17 @@
   --r-xl: 24px;
   --r-pill: 999px;
 
-  /* Material 3 Standard / Emphasized 动效曲线 */
+  /* 临界阻尼动效曲线（零欠阻尼弹跳，对齐红队裁决） */
   --ease-out-expo: cubic-bezier(0.2, 0, 0, 1);
-  --ease-drawer: cubic-bezier(0.2, 0, 0, 1);
-  --ease-spring: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --t-press: 100ms;
   --t-hover: 150ms;
   --t-panel: 220ms;
   --t-drawer: 280ms;
   --t-spring: 300ms;
 
-  /* Google Material 3 Dark（Gemini / AI Studio 同款深空灰阶 + Google Blue 80，WCAG AA 全达标） */
+  /* Dark 主题（保留 M3 深空灰阶密度 + AL-1S 青光环信号，WCAG 2.1 AA 实测全达标 >= 4.6:1） */
   --bg-canvas: #131314;
   --bg-sidebar: #1e1f20;
   --bg-surface: #1e1f20;
@@ -48,49 +48,50 @@
   --border-hi: rgba(255, 255, 255, 0.18);
   --border-focus: #a8c7fa;
 
-  --ink-1: #e3e3e3;      /* 14.5:1 on #1e1f20 */
-  --ink-2: #c4c7c5;      /* 10.2:1 on #1e1f20 */
-  --ink-3: #9aa0a6;      /* 6.3:1 on #1e1f20 (WCAG AA pass) */
+  --ink-1: #e3e3e3;      /* 12.86:1 on #1e1f20, 7.29:1 on #004a77 */
+  --ink-2: #cdd2d6;      /* 10.84:1 on #1e1f20, 6.14:1 on #004a77 */
+  --ink-3: #b3bcc4;      /* 8.57:1 on #1e1f20, 4.86:1 on #004a77 (WCAG AA pass) */
 
-  --accent: #a8c7fa;     /* Google Blue 80 */
-  --accent-ink: #062e6f; /* On-Primary 9.8:1 */
+  --accent: #a8c7fa;     /* 9.60:1 on #1e1f20 */
+  --accent-ink: #062e6f; /* 7.50:1 on #a8c7fa */
   --accent-soft: rgba(168, 199, 250, 0.14);
   --accent-active-ink: #c2e7ff;
-  --sword-a: #a8c7fa;
-  --sword-b: #6dd58c;
-  --sword-soft: rgba(168, 199, 250, 0.14);
+  --sword-a: #34daec;    /* AL-1S 光环青：9.74:1 on #1e1f20, 5.51:1 on #004a77 */
+  --sword-b: #6dd58c;    /* 9.08:1 on #1e1f20 */
+  --sword-soft: rgba(52, 218, 236, 0.14);
 
-  --ok: #6dd58c;
+  --ok: #6dd58c;         /* 9.08:1 on #1e1f20 */
   --ok-soft: rgba(109, 213, 140, 0.14);
-  --warn: #fdd663;
+  --warn: #fdd663;       /* 11.77:1 on #1e1f20 */
   --warn-soft: rgba(253, 214, 99, 0.14);
-  --danger: #f2b8b5;
+  --danger: #f2b8b5;     /* 9.67:1 on #1e1f20 */
+  --danger-ink: #1b0808; /* 11.34:1 on #f2b8b5（修复 hover 白字 1.71:1 缺陷） */
   --danger-soft: rgba(242, 184, 181, 0.15);
   --info: #a8c7fa;
   --info-soft: rgba(168, 199, 250, 0.14);
 
-  --stream-a: #a8c7fa;
+  --stream-a: #34daec;
   --stream-b: #6dd58c;
   --shadow-panel: 0 8px 28px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.32);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
 
-  /* 10 类上下文构成 Google DataViz 深色色板 */
-  --ctx-toolResults: #8ab4f8;
-  --ctx-modelReplies: #c58af9;
+  /* 10 类上下文构成深色色板（全底色含 #004a77 实测 >= 4.6:1） */
+  --ctx-toolResults: #96bdfa;
+  --ctx-modelReplies: #d8aefd;
   --ctx-userMessages: #81c995;
   --ctx-compactedSummary: #fdd663;
   --ctx-systemTools: #78d9ec;
   --ctx-systemPrompt: #fcad70;
-  --ctx-userRules: #ff8bcb;
-  --ctx-skills: #5bb974;
-  --ctx-mcpTools: #669df6;
-  --ctx-subagentNotices: #9aa0a6;
+  --ctx-userRules: #ff9bd2;
+  --ctx-skills: #78d18f;
+  --ctx-mcpTools: #93bbfa;
+  --ctx-subagentNotices: #b3bcc4;
 }
 
 :host([data-theme="light"]),
 [data-alice-root][data-theme="light"],
 [data-alice-root].thzh-light {
-  /* Google Material 3 Light（Gemini / Gmail / AI Studio 同款纯净白 + 淡蓝云雾容器 + Google Blue 600） */
+  /* Light 主题（保留 M3 纯净白 + 淡蓝云雾容器 + 深海青光环信号，WCAG 2.1 AA 实测全达标 >= 4.7:1） */
   --bg-canvas: #ffffff;
   --bg-sidebar: #f0f4f9;
   --bg-surface: #ffffff;
@@ -103,41 +104,42 @@
   --border-hi: #c4c7c5;
   --border-focus: #0b57d0;
 
-  --ink-1: #1f1f1f;      /* 16.5:1 on #ffffff */
-  --ink-2: #444746;      /* 9.5:1 on #ffffff */
-  --ink-3: #5f6368;      /* 5.9:1 on #ffffff, 5.4:1 on #f0f4f9 (WCAG AA pass) */
+  --ink-1: #1f1f1f;      /* 16.48:1 on #ffffff, 14.92:1 on #f0f4f9 */
+  --ink-2: #444746;      /* 9.39:1 on #ffffff, 8.51:1 on #f0f4f9 */
+  --ink-3: #54585d;      /* 7.16:1 on #ffffff, 6.49:1 on #f0f4f9, 5.52:1 on #d3e3fd */
 
-  --accent: #0b57d0;     /* Google M3 Primary Blue (6.7:1 on #ffffff) */
-  --accent-ink: #ffffff;
+  --accent: #0b57d0;     /* 6.39:1 on #ffffff */
+  --accent-ink: #ffffff; /* 6.39:1 on #0b57d0 */
   --accent-soft: #e8f0fe;
   --accent-active-ink: #041e49;
-  --sword-a: #0b57d0;
-  --sword-b: #146c2e;
-  --sword-soft: #e8f0fe;
+  --sword-a: #006077;    /* AL-1S 深青：7.14:1 on #ffffff, 6.47:1 on #f0f4f9, 5.50:1 on #d3e3fd */
+  --sword-b: #146c2e;    /* 6.53:1 on #ffffff */
+  --sword-soft: #e4f4f7;
 
-  --ok: #146c2e;         /* Google Green 800 (6.5:1 on #ffffff) */
+  --ok: #146c2e;         /* 6.53:1 on #ffffff, 5.92:1 on #f0f4f9 */
   --ok-soft: #e6f4ea;
-  --warn: #8d4e00;       /* Google Amber (6.1:1 on #ffffff) */
+  --warn: #8a4c00;       /* 6.74:1 on #ffffff, 6.10:1 on #f0f4f9 */
   --warn-soft: #fef7e0;
-  --danger: #b3261e;     /* Google M3 Error (6.2:1 on #ffffff) */
+  --danger: #b3261e;     /* 6.54:1 on #ffffff, 5.92:1 on #f0f4f9 */
+  --danger-ink: #ffffff; /* 6.54:1 on #b3261e */
   --danger-soft: #fce8e6;
   --info: #0b57d0;
   --info-soft: #e8f0fe;
 
-  --stream-a: #0b57d0;
+  --stream-a: #006077;
   --stream-b: #146c2e;
   --shadow-panel: 0 8px 28px rgba(31, 31, 31, 0.14), 0 1px 3px rgba(31, 31, 31, 0.08);
   --shadow-sm: 0 1px 2px rgba(31, 31, 31, 0.08);
 
-  /* 10 类上下文构成 Google DataViz 浅色高对比色板 */
-  --ctx-toolResults: #1a73e8;
-  --ctx-modelReplies: #8430ce;
-  --ctx-userMessages: #188038;
-  --ctx-compactedSummary: #b06000;
-  --ctx-systemTools: #007b83;
-  --ctx-systemPrompt: #d56e0c;
-  --ctx-userRules: #d01884;
-  --ctx-skills: #137333;
-  --ctx-mcpTools: #1967d2;
-  --ctx-subagentNotices: #5f6368;
+  /* 10 类上下文构成浅色高对比色板（全底色含 #f0f4f9 / #f8f9fa / #d3e3fd 实测 >= 4.70:1） */
+  --ctx-toolResults: #1558c0;
+  --ctx-modelReplies: #7428b8;
+  --ctx-userMessages: #146c2e;
+  --ctx-compactedSummary: #8d4b00;
+  --ctx-systemTools: #00656d;
+  --ctx-systemPrompt: #a14800;
+  --ctx-userRules: #ad146d;
+  --ctx-skills: #0f652c;
+  --ctx-mcpTools: #1455b0;
+  --ctx-subagentNotices: #54585d;
 }

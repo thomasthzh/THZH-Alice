@@ -13,7 +13,49 @@
 import { StringDecoder } from 'node:string_decoder'
 
 const BLUEPRINT_CACHE = new Map()
+const BLUEPRINT_CACHE_MAX = 128
+const MACRO_FN_IDS = new WeakMap()
+let nextMacroFnId = 1
 const MAX_MACRO_RAW_LEN = 256
+
+function getMacroFnId(fn) {
+  let id = MACRO_FN_IDS.get(fn)
+  if (id === undefined) {
+    id = nextMacroFnId++
+    MACRO_FN_IDS.set(fn, id)
+  }
+  return id
+}
+
+function canonicalizeValue(val) {
+  if (val === null || typeof val !== 'object') {
+    return typeof val === 'function' ? `__fn:${getMacroFnId(val)}` : val
+  }
+  if (Array.isArray(val)) return val.map(canonicalizeValue)
+  const out = {}
+  for (const k of Object.keys(val).sort()) {
+    out[k] = canonicalizeValue(val[k])
+  }
+  return out
+}
+
+function lruGet(key) {
+  if (!BLUEPRINT_CACHE.has(key)) return undefined
+  const val = BLUEPRINT_CACHE.get(key)
+  BLUEPRINT_CACHE.delete(key)
+  BLUEPRINT_CACHE.set(key, val)
+  return val
+}
+
+function lruSet(key, val) {
+  if (BLUEPRINT_CACHE.has(key)) BLUEPRINT_CACHE.delete(key)
+  while (BLUEPRINT_CACHE.size >= BLUEPRINT_CACHE_MAX) {
+    const oldest = BLUEPRINT_CACHE.keys().next().value
+    if (oldest === undefined) break
+    BLUEPRINT_CACHE.delete(oldest)
+  }
+  BLUEPRINT_CACHE.set(key, val)
+}
 
 /**
  * 切分顶层逗号分隔的宏实参列表（尊重嵌套括号与引号，如 buf.data(), sizeof(Foo), oldProt）
@@ -66,86 +108,214 @@ export function splitMacroArgs(argStr) {
  * @param {{ requireSemicolon?: Record<string, boolean>, cleanCjkSpaces?: boolean }} opts
  */
 export function compileFstBlueprint(literalPairs = [], macros = {}, opts = {}) {
-  const cacheKey = JSON.stringify([literalPairs, Object.keys(macros).sort(), opts])
-  if (BLUEPRINT_CACHE.has(cacheKey)) return BLUEPRINT_CACHE.get(cacheKey)
+  const macroEntries = Object.entries(macros || {})
+    .filter(([name, fn]) => name && typeof fn === 'function')
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const macroSig = macroEntries.map(([name, fn]) => [name, getMacroFnId(fn)])
+  const normPairs = (literalPairs || []).map(([k, v]) => [k, v === undefined ? '' : String(v)])
+  const cacheKey = JSON.stringify([normPairs, macroSig, canonicalizeValue(opts || {})])
+  const cached = lruGet(cacheKey)
+  if (cached) return cached
 
   const dict = new Map()
   for (const [k, v] of literalPairs) {
     if (k && !dict.has(k)) dict.set(k, String(v ?? ''))
   }
   const heads = new Map()
-  for (const [name, fn] of Object.entries(macros || {})) {
-    if (name && typeof fn === 'function') {
-      heads.set(name + '(', {
-        name,
-        fn,
-        requireSemicolon: Boolean(opts.requireSemicolon?.[name]),
-      })
-    }
+  for (const [name, fn] of macroEntries) {
+    heads.set(name + '(', {
+      name,
+      fn,
+      requireSemicolon: Boolean(opts.requireSemicolon?.[name]),
+    })
   }
 
-  const prefix = new Map([['', 0]])
-  const alphabet = new Set()
+  // 构建 Trie（节点 0 为空串根）+ 按 BFS 计算 Aho-Corasick failure link
+  // 每个 proper prefix 节点分配连续 prefixId (0..stateCount-1)
+  const trieChildren = [new Map()]
+  const trieDictVal = [undefined]
+  const trieHead = [null]
+  const triePrefixId = [0]
+  const prefixStrings = ['']
+  const prefixMap = new Map([['', 0]])
 
-  for (const k of [...dict.keys(), ...heads.keys()]) {
+  const ensureChild = (nid, ch) => {
+    let next = trieChildren[nid].get(ch)
+    if (next === undefined) {
+      next = trieChildren.length
+      trieChildren[nid].set(ch, next)
+      trieChildren.push(new Map())
+      trieDictVal.push(undefined)
+      trieHead.push(null)
+      triePrefixId.push(-1)
+    }
+    return next
+  }
+
+  const insertKey = (k, kind, val) => {
+    let nid = 0
     let p = ''
     for (const c of k) {
-      alphabet.add(c)
+      nid = ensureChild(nid, c)
       p += c
-      if (p !== k && !prefix.has(p)) {
-        prefix.set(p, prefix.size)
+      if (p !== k && triePrefixId[nid] === -1) {
+        const pid = prefixStrings.length
+        triePrefixId[nid] = pid
+        prefixStrings.push(p)
+        prefixMap.set(p, pid)
       }
     }
+    if (kind === 'dict') trieDictVal[nid] = val
+    else trieHead[nid] = val
   }
 
-  // 编译期确定性最长匹配 + 失败回退压缩
+  for (const [k, v] of dict) insertKey(k, 'dict', v)
+  for (const [k, h] of heads) insertKey(k, 'head', h)
+
+  // Trie 加速的确定性左端最长匹配归约（与原 compileState 语义 100% 等价）
   const compileState = (s, eof = false) => {
     let out = ''
-    while (s.length > 0) {
-      if (!eof && prefix.has(s)) {
-        return [prefix.get(s), out, null, '']
+    let pos = 0
+    const sLen = s.length
+    while (pos < sLen) {
+      const rem = pos === 0 ? s : s.slice(pos)
+      if (!eof) {
+        const pid = prefixMap.get(rem)
+        if (pid !== undefined) return [pid, out, null, '']
       }
-      if (heads.has(s)) {
-        return [0, out, heads.get(s), s]
-      }
-      let best = ''
-      let p = ''
-      for (const c of s) {
-        p += c
-        if (dict.has(p)) best = p
-      }
-      if (best) {
-        out += dict.get(best)
-        s = s.slice(best.length)
-      } else {
-        const cp = s.codePointAt(0)
+      const headSpec = heads.get(rem)
+      if (headSpec) return [0, out, headSpec, rem]
+
+      // 沿 Trie 一次走完定位从 pos 出发的最长字面匹配
+      let nid = 0
+      let cur = pos
+      let bestVal = undefined
+      let bestEnd = -1
+      while (cur < sLen) {
+        const cp = s.codePointAt(cur)
         const step = cp > 0xFFFF ? 2 : 1
-        out += s.slice(0, step)
-        s = s.slice(step)
+        const ch = step === 2 ? s.slice(cur, cur + 2) : s[cur]
+        const next = trieChildren[nid].get(ch)
+        if (next === undefined) break
+        nid = next
+        cur += step
+        if (trieDictVal[nid] !== undefined) {
+          bestVal = trieDictVal[nid]
+          bestEnd = cur
+        }
+      }
+      if (bestEnd >= 0) {
+        out += bestVal
+        pos = bestEnd
+      } else {
+        const cp = s.codePointAt(pos)
+        const step = cp > 0xFFFF ? 2 : 1
+        out += step === 2 ? s.slice(pos, pos + 2) : s[pos]
+        pos += step
       }
     }
     return [0, out, null, '']
   }
 
-  const table = new Array(prefix.size)
-  const flush = new Array(prefix.size)
-  for (const [p, id] of prefix) {
-    const row = new Map()
-    for (const c of alphabet) {
-      row.set(c, compileState(p + c, false))
-    }
-    table[id] = row
-    flush[id] = compileState(p, true)[1]
+  const stateCount = prefixStrings.length
+  const prefixTrieNodes = new Array(stateCount)
+  prefixTrieNodes[0] = 0
+  for (let nid = 1; nid < trieChildren.length; nid++) {
+    const pid = triePrefixId[nid]
+    if (pid >= 0) prefixTrieNodes[pid] = nid
   }
 
-  // 快路径首字符集合 + v18.0 128-ASCII 稠密扁平状态转移表（消除热路径 Map.get 哈希开销，吞吐突破 >80 MB/s！）
+  // BFS 计算 Aho-Corasick failure link（仅覆盖 proper prefix 状态）
+  const failPid = new Int32Array(stateCount)
+  const queue = []
+  for (const [ch, childNid] of trieChildren[0]) {
+    const childPid = triePrefixId[childNid]
+    if (childPid >= 0) {
+      failPid[childPid] = 0
+      queue.push(childPid)
+    }
+  }
+  for (let qi = 0; qi < queue.length; qi++) {
+    const uPid = queue[qi]
+    const uNid = prefixTrieNodes[uPid]
+    const uFailPid = failPid[uPid]
+    for (const [ch, childNid] of trieChildren[uNid]) {
+      const childPid = triePrefixId[childNid]
+      if (childPid < 0) continue
+      let fPid = uFailPid
+      while (fPid !== 0) {
+        const fNext = trieChildren[prefixTrieNodes[fPid]].get(ch)
+        if (fNext !== undefined && triePrefixId[fNext] >= 0) {
+          fPid = triePrefixId[fNext]
+          break
+        }
+        fPid = failPid[fPid]
+      }
+      if (fPid === 0) {
+        const rNext = trieChildren[0].get(ch)
+        if (rNext !== undefined && triePrefixId[rNext] >= 0) {
+          fPid = triePrefixId[rNext]
+        }
+      }
+      failPid[childPid] = fPid
+      queue.push(childPid)
+    }
+  }
+
+  // 仅对沿 failure 链可达的活动字符构建转移（数学等价于全字母表，彻底消除 S * |Σ| * L^2 爆炸）
+  const table = new Array(stateCount)
+  const flush = new Array(stateCount)
+  const activeCharSets = new Array(stateCount)
+  // 根状态 0 的活动字符即为首字符集
+  activeCharSets[0] = new Set(trieChildren[0].keys())
+  const bfsOrder = [0, ...queue]
+  for (const pid of bfsOrder) {
+    const nid = prefixTrieNodes[pid]
+    const p = prefixStrings[pid]
+    const children = trieChildren[nid]
+    const row = new Map()
+
+    let active = activeCharSets[pid]
+    if (!active) {
+      active = new Set(activeCharSets[failPid[pid]])
+      for (const ch of children.keys()) active.add(ch)
+      activeCharSets[pid] = active
+    }
+
+    const flushOut = pid === 0 ? '' : compileState(p, true)[1]
+    flush[pid] = flushOut
+
+    for (const ch of active) {
+      const childNid = children.get(ch)
+      if (childNid !== undefined) {
+        const childPid = triePrefixId[childNid]
+        if (childPid >= 0) {
+          row.set(ch, [childPid, '', null, ''])
+          continue
+        }
+        const hSpec = trieHead[childNid]
+        if (hSpec) {
+          row.set(ch, [0, '', hSpec, p + ch])
+          continue
+        }
+      }
+      const trans = compileState(p + ch, false)
+      // 与默认失配行为 [0, flushOut + ch, null, ''] 相同的边可安全省略
+      if (pid !== 0 && trans[0] === 0 && !trans[2] && trans[1] === flushOut + ch) {
+        continue
+      }
+      row.set(ch, trans)
+    }
+    table[pid] = row
+  }
+
+  // 快路径首字符集合 + v18.0 128-ASCII 稠密扁平状态转移表（仅包含真实首字符，命中率更高！）
   const startChars = new Set(table[0] ? table[0].keys() : [])
   const asciiStartMask = new Uint8Array(128)
   for (const ch of startChars) {
     const code = ch.charCodeAt(0)
     if (code < 128) asciiStartMask[code] = 1
   }
-  const stateCount = prefix.size
   // flatAsciiNext: -1 表示无转移（回退 flush[state] + c），>=0 表示转移索引到 asciiTransPool
   const flatAsciiNext = new Int32Array(stateCount * 128).fill(-1)
   const asciiTransPool = []
@@ -174,7 +344,7 @@ export function compileFstBlueprint(literalPairs = [], macros = {}, opts = {}) {
     ruleCount: dict.size + heads.size,
     stateCount,
   })
-  if (BLUEPRINT_CACHE.size < 128) BLUEPRINT_CACHE.set(cacheKey, blueprint)
+  lruSet(cacheKey, blueprint)
   return blueprint
 }
 

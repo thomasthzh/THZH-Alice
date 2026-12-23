@@ -1,13 +1,23 @@
-/* THZH：上吧爱丽丝！v15.2 — 唯一 (epoch, seq) SSE 传输层 + 序号缺口自愈 + 零周期轮询架构 */
+/* THZH：上吧爱丽丝！v23.0 — 唯一 (epoch, seq) SSE 传输层 + stream-ticket 鉴权 + 零周期轮询架构 */
+import { humanizeError } from './dom-patch.mjs'
 
 export function createAliceTransport({ apiBase = '', token = '', store }) {
   let disposed = false
   let es = null
+  let sseGen = 0
   let reconnectTimer = null
   let fallbackTimer = null
   let reconnectDelay = 1000
   let bc = null
   const inflightControllers = new Map()
+
+  const formatError = (raw) => humanizeError(raw)
+  const toastError = (raw, prefix = '') => {
+    const info = humanizeError(raw)
+    const msg = prefix ? `${prefix}：${info.title}（${info.actionLabel}）` : `${info.title}：${info.cause}`
+    if (typeof store.showToast === 'function') store.showToast(msg)
+    return info
+  }
 
   const authHeaders = (json = false) => {
     const h = {}
@@ -509,10 +519,42 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return true
   }
 
-  const connectSse = () => {
+  const refreshUiManifest = async () => {
+    const d = await fetchJson('/__alice/ui-manifest', { cancelKey: 'ui-manifest' })
+    if (d?.aborted || !d || d.ok === false || !Array.isArray(d.tabs)) return d
+    const cur = store.state.pluginsSnap
+    if (cur && typeof cur === 'object') {
+      store.state.pluginsSnap = { ...cur, manifest: d }
+      store.notify('plugins')
+    }
+    return d
+  }
+
+  const acquireStreamTicket = async () => {
+    try {
+      const res = await fetch(apiBase + '/__alice/stream-ticket', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: '{}',
+      })
+      if (!res.ok) return ''
+      const d = await res.json().catch(() => null)
+      return d?.ok && typeof d.ticket === 'string' && d.ticket ? d.ticket : ''
+    } catch {
+      return ''
+    }
+  }
+
+  const connectSse = async () => {
     if (disposed) return
+    const myGen = ++sseGen
     if (es) { try { es.close() } catch {} ; es = null }
-    const url = `${apiBase}/__alice/stream${token ? ('?token=' + encodeURIComponent(token)) : ''}`
+    const ticket = await acquireStreamTicket()
+    if (disposed || myGen !== sseGen) return
+    const qs = ticket
+      ? ('?ticket=' + encodeURIComponent(ticket))
+      : (token ? ('?token=' + encodeURIComponent(token)) : '')
+    const url = `${apiBase}/__alice/stream${qs}`
     try {
       es = new EventSource(url)
     } catch {
@@ -683,8 +725,13 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose() } catch {}
           return
         }
-        if (store.state.ui.open && (store.state.ui.tab === 'armory' || store.state.pluginsSnap)) {
+        if (d.manifest && store.state.pluginsSnap) {
+          store.state.pluginsSnap = { ...store.state.pluginsSnap, manifest: d.manifest }
+          store.notify('plugins')
+        }
+        if (store.state.ui.open || store.state.pluginsSnap) {
           refreshPlugins(false)
+          if (!d.manifest) refreshUiManifest()
         }
       } catch {}
     })
@@ -775,6 +822,9 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshAgents,
     refreshLiveAgents,
     refreshPlugins,
+    refreshUiManifest,
+    formatError,
+    toastError,
     refreshLocalModels,
     refreshMcpHub,
     refreshLogs,
@@ -786,6 +836,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     },
     dispose() {
       disposed = true
+      sseGen++
       stopFallbackPolling()
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
       if (es) { try { es.close() } catch {} ; es = null }

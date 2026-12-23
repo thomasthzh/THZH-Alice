@@ -30,9 +30,13 @@ export function extractNormalizedUsage(j, dialectHint = '') {
     }
   }
 
-  // 2. OpenAI Responses / Chat Completions：output_tokens / completion_tokens 已包含 reasoning_tokens 子集！
-  const oaiU = j?.response?.usage || j?.usage
-  if (oaiU && typeof oaiU === 'object' && (oaiU.input_tokens !== undefined || oaiU.prompt_tokens !== undefined)) {
+  // 2. OpenAI Responses / Chat Completions / Anthropic message_start & message_delta：output_tokens 已包含 reasoning/thinking 子集！
+  const oaiU = j?.response?.usage || j?.message?.usage || j?.usage
+  if (oaiU && typeof oaiU === 'object' && (
+    oaiU.input_tokens !== undefined ||
+    oaiU.prompt_tokens !== undefined ||
+    (dialectHint === 'anthropic' && (oaiU.output_tokens !== undefined || oaiU.cache_read_input_tokens !== undefined || oaiU.cache_creation_input_tokens !== undefined))
+  )) {
     // 区分 Anthropic Messages（也是 input_tokens/output_tokens，但有 cache_read_input_tokens 字段）
     const isAnthropicShape = dialectHint === 'anthropic' ||
       oaiU.cache_read_input_tokens !== undefined ||
@@ -94,6 +98,7 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
   let policyErrorCode = ''
   let servedModel = ''
   let lastUsage = null
+  let anthropicUsageParts = { baseIn: 0, cacheRead: 0, cacheCreate: 0, out: 0, thoughts: 0 }
   let lastPhase = 'init'
 
   const feedSseData = (payloadStr) => {
@@ -114,12 +119,31 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
 
     const um = extractNormalizedUsage(j, dialect)
     if (um) {
-      if (dialect === 'anthropic' && lastUsage && j?.type === 'message_delta') {
-        // Anthropic message_delta 只带最终 output_tokens，保留 message_start 的 input/cache
+      if (dialect === 'anthropic' && j?.type === 'message_start') {
+        const rawU = j?.message?.usage || j?.usage || {}
+        anthropicUsageParts = {
+          baseIn: Number(rawU.input_tokens || 0),
+          cacheRead: Number(rawU.cache_read_input_tokens || 0),
+          cacheCreate: Number(rawU.cache_creation_input_tokens || 0),
+          out: um.candidatesTokenCount,
+          thoughts: um.thoughtsTokenCount,
+        }
+        lastUsage = um
+      } else if (dialect === 'anthropic' && lastUsage && j?.type === 'message_delta') {
+        // Anthropic message_delta 只带最终 output_tokens，可能同时携带更新后的 cache_read/cache_creation
+        const rawU = j?.usage || j?.delta?.usage || {}
+        if (rawU.input_tokens !== undefined) anthropicUsageParts.baseIn = Number(rawU.input_tokens || 0)
+        if (rawU.cache_read_input_tokens !== undefined) anthropicUsageParts.cacheRead = Number(rawU.cache_read_input_tokens || 0)
+        if (rawU.cache_creation_input_tokens !== undefined) anthropicUsageParts.cacheCreate = Number(rawU.cache_creation_input_tokens || 0)
+        const totalIn = anthropicUsageParts.baseIn + anthropicUsageParts.cacheRead + anthropicUsageParts.cacheCreate
+        anthropicUsageParts.out = um.candidatesTokenCount
+        if (um.thoughtsTokenCount) anthropicUsageParts.thoughts = um.thoughtsTokenCount
         lastUsage = {
           ...lastUsage,
-          candidatesTokenCount: um.candidatesTokenCount,
-          thoughtsTokenCount: um.thoughtsTokenCount || lastUsage.thoughtsTokenCount,
+          promptTokenCount: totalIn > 0 ? totalIn : lastUsage.promptTokenCount,
+          cachedContentTokenCount: totalIn > 0 ? Math.min(totalIn, anthropicUsageParts.cacheRead) : lastUsage.cachedContentTokenCount,
+          candidatesTokenCount: anthropicUsageParts.out,
+          thoughtsTokenCount: anthropicUsageParts.thoughts,
           rawTotalOutput: um.rawTotalOutput,
         }
       } else {

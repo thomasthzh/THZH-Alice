@@ -329,16 +329,23 @@
   position: relative; background: var(--bg-canvas);
 }
 
-/* 顶部流式进度条（按深浅主题自动变色） */
+/* 顶部流式进度条（按深浅主题自动变色，纯合成器 transform 动画） */
 .al-stream-bar {
   position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5;
-  opacity: 0; pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--stream-a), var(--stream-b), transparent);
-  background-size: 200% 100%;
+  opacity: 0; pointer-events: none; overflow: hidden;
   transition: opacity 200ms ease;
 }
-.al-stream-bar.is-active { opacity: 1; animation: alStreamSlide 1.6s linear infinite; }
-@keyframes alStreamSlide { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.al-stream-bar::after {
+  content: ""; position: absolute; inset: 0; width: 45%;
+  background: linear-gradient(90deg, transparent, var(--stream-a), var(--stream-b), transparent);
+  transform: translate3d(-110%, 0, 0);
+}
+.al-stream-bar.is-active { opacity: 1; }
+.al-stream-bar.is-active::after { animation: alStreamSlide 1.6s linear infinite; }
+@keyframes alStreamSlide {
+  from { transform: translate3d(-110%, 0, 0); }
+  to { transform: translate3d(240%, 0, 0); }
+}
 
 .al-header {
   height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
@@ -401,7 +408,7 @@
 .al-btn-primary { background: var(--accent); border-color: transparent; color: var(--accent-ink); font-weight: 600; }
 .al-btn-primary:hover { filter: brightness(1.06); background: var(--accent); border-color: transparent; }
 .al-btn-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); font-weight: 600; }
-.al-btn-danger:hover { background: var(--danger); color: #fff; }
+.al-btn-danger:hover { background: var(--danger); color: var(--danger-ink); }
 .al-btn-ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .al-btn-ghost:hover { background: var(--bg-hover); color: var(--ink-1); }
 .al-btn-sm { padding: 4px 12px; font-size: var(--fs-xs); }
@@ -578,7 +585,7 @@
 .al-bar-fill.is-rescued { background: var(--ok); }
 
 .al-meter-track { width: 100%; height: 6px; border-radius: var(--r-pill); background: var(--bg-hover); overflow: hidden; }
-.al-meter-fill { height: 100%; border-radius: var(--r-pill); background: var(--ok); transition: width 180ms ease; }
+.al-meter-fill { height: 100%; border-radius: var(--r-pill); background: var(--ok); transform-origin: left center; transition: transform 180ms var(--ease-out-expo, ease); }
 .al-meter-fill.is-warm { background: var(--warn); }
 .al-meter-fill.is-crit { background: var(--danger); }
 
@@ -725,10 +732,6 @@
 [data-layout="compact"] .al-quality-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 [data-layout="compact"] .al-fl-form { grid-template-columns: 1fr; }
 
-[data-theme="light"] .al-agent-ico {
-  filter: contrast(1.12) saturate(1.15);
-}
-
 .al-ctx-stack {
   display: flex; height: 10px; width: 100%; overflow: hidden;
   border-radius: var(--r-pill); background: var(--bg-hover); gap: 1px;
@@ -746,11 +749,19 @@
   border-radius: var(--r-md); background: var(--bg-surface); border: 1px solid var(--border);
 }
 .al-skel-line {
-  height: 12px; border-radius: var(--r-sm);
-  background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-hover) 50%, var(--bg-elevated) 75%);
-  background-size: 200% 100%; animation: alSkelPulse 1.35s ease-in-out infinite;
+  position: relative; height: 12px; border-radius: var(--r-sm);
+  background: var(--bg-elevated); overflow: hidden;
 }
-@keyframes alSkelPulse { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.al-skel-line::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--bg-hover) 50%, transparent 100%);
+  transform: translate3d(-100%, 0, 0);
+  animation: alSkelPulse 1.35s ease-in-out infinite;
+}
+@keyframes alSkelPulse {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(100%, 0, 0); }
+}
 
 .al-details { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-surface); overflow: hidden; }
 .al-details > summary {
@@ -933,6 +944,7 @@
   position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
   background: var(--accent); transform-origin: left center;
   animation: alSonnerDrain linear forwards;
+  animation-duration: var(--toast-dur, 3400ms);
 }
 .al-sonner-item.is-ok .al-sonner-bar { background: var(--ok); }
 .al-sonner-item.is-warn .al-sonner-bar { background: var(--warn); }
@@ -1004,13 +1016,7 @@
   .al-sonner-stack { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  [data-alice-root] *, [data-alice-root] *::before, [data-alice-root] *::after {
-    animation-duration: 0.01ms;
-    animation-iteration-count: 1;
-    transition-duration: 0.01ms;
-  }
-}
+/* (reduced-motion 与后台暂停规则统一收敛至文件末尾以层叠顺序生效) */
 
 /* ==================== v22.1 Google Material 3 × T3 Code 三栏 Agent 会话工作台 ==================== */
 .al-view-radar {
@@ -1392,3 +1398,144 @@
 [data-layout="compact"] .al-t3-sidebar { max-height: 175px; }
 [data-layout="compact"] .al-t3-stage { max-height: none; min-height: 300px; }
 [data-layout="compact"] .al-t3-drawer { max-height: 280px; }
+
+/* ==================== Wave 2: 武装舱确认/指标/熔断块 + Radar 虚拟列表与大 Diff 折叠 ==================== */
+.al-armory-warn-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 14px; border-radius: var(--r-md);
+  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 44%, var(--border));
+  color: var(--ink-1); font-size: var(--fs-xs);
+}
+.al-armory-metrics { display: flex; flex-wrap: wrap; gap: 5px; }
+.al-armory-metric-kv {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--r-sm);
+  background: var(--bg-surface); border: 1px solid var(--border); color: var(--ink-2);
+}
+.al-armory-metric-kv b { color: var(--ink-1); font-weight: 600; }
+.al-armory-rootcause {
+  font-size: var(--fs-xs); padding: 8px 10px; border-radius: var(--r-sm);
+  background: var(--danger-soft); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--ink-1); white-space: pre-wrap; word-break: break-word; line-height: 1.45;
+  max-height: 140px; overflow-y: auto;
+}
+.al-armory-confirm {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; border-radius: var(--r-sm);
+  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  font-size: var(--fs-xs); color: var(--ink-1); line-height: 1.45;
+}
+.al-armory-confirm-cmd {
+  padding: 4px 7px; border-radius: 6px;
+  background: var(--bg-surface); border: 1px solid var(--border);
+  font-size: 11px; color: var(--ink-1); word-break: break-all;
+}
+.al-armory-confirm-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* Radar 虚拟列表与分区容器 */
+.al-t3-vlist-spacer { width: 100%; flex-shrink: 0; pointer-events: none; }
+.al-t3-vlist-row { height: 58px; overflow: hidden; flex-shrink: 0; }
+.al-t3-vlist-group { height: 28px; overflow: hidden; flex-shrink: 0; }
+.al-t3-chat-history, .al-t3-chat-frontier, .al-t3-chat-footer {
+  display: flex; flex-direction: column; gap: 16px; min-width: 0;
+}
+.al-t3-chat-history:empty, .al-t3-chat-frontier:empty, .al-t3-chat-footer:empty { display: none; }
+.al-t3-diff-more {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-top: 1px solid var(--border);
+  background: var(--bg-elevated); font-size: var(--fs-xs); color: var(--ink-2);
+}
+.al-t3-mobile-nav { display: none; }
+.al-t3-overlay-close { display: none; }
+
+/* 540×720 紧凑视口防三叠爆屏：单层主视图 + 覆盖滑入 Overlay */
+@media (max-width: 640px) {
+  [data-layout="console"] .al-body { padding: 8px 10px 10px; gap: 8px; overflow-x: hidden; }
+  .al-t3-mobile-nav { display: inline-flex; }
+  .al-t3-overlay-close { display: inline-flex; }
+  .al-t3-workspace,
+  .al-t3-workspace.has-drawer {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 150px);
+    min-height: 360px;
+    overflow: hidden;
+  }
+  .al-t3-stage {
+    flex: 1;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+  }
+  .al-t3-sidebar {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    max-height: none;
+    height: 100%;
+    transform: translate3d(-102%, 0, 0);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 220ms var(--ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)), opacity 160ms ease;
+    box-shadow: var(--shadow-panel);
+  }
+  .al-t3-workspace.is-list-open .al-t3-sidebar {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .al-t3-drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 28;
+    max-height: none;
+    height: 100%;
+    box-shadow: var(--shadow-panel);
+  }
+  .al-t3-chat { padding: 12px 12px; gap: 12px; }
+  .al-t3-composer { margin: 0 8px 8px; padding: 8px 10px; }
+  .al-t3-head { padding: 10px 12px; }
+  .al-t3-side-hd { padding: 10px 10px 8px; }
+  .al-t3-side-opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .al-t3-side-opts::-webkit-scrollbar { display: none; }
+}
+
+/* ==================== 后台隐藏暂停 & Reduced Motion（文件末尾，层叠顺序优先） ==================== */
+[data-alice-root].is-hidden .al-sword-pill.is-charging .al-sword-dot,
+[data-alice-root].is-hidden .al-charge-rail.is-charging .al-charge-beam,
+[data-alice-root].is-hidden .al-hud-dot.charging,
+[data-alice-root].is-hidden .al-stream-bar.is-active::after,
+[data-alice-root].is-hidden .al-skel-line::after,
+[data-alice-root].is-hidden .al-wave-bars i,
+[data-alice-root].is-hidden .al-sonner-bar {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-alice-root],
+  [data-alice-root] *,
+  [data-alice-root] *::before,
+  [data-alice-root] *::after,
+  [data-alice-root] .al-stream-bar.is-active::after,
+  [data-alice-root] .al-skel-line::after,
+  [data-alice-root] .al-sword-pill.is-charging .al-sword-dot,
+  [data-alice-root] .al-charge-rail.is-charging .al-charge-beam,
+  [data-alice-root] .al-hud-dot.charging,
+  [data-alice-root] .al-wave-bars i,
+  [data-alice-root] .al-sonner-bar,
+  [data-alice-root] .al-palette-mask:not(.is-hidden),
+  [data-alice-root] .al-palette-mask:not(.is-hidden) .al-palette-dlg {
+    animation-name: none;
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+  [data-alice-root] .al-btn:active:not(:disabled),
+  [data-alice-root] .al-chip:active:not(:disabled),
+  [data-alice-root] .al-deck-act:active:not(:disabled),
+  [data-alice-root] .al-lamp:active:not(:disabled) {
+    transform: none;
+  }
+}

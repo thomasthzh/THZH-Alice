@@ -14,7 +14,7 @@ import {
   TerminalContract,
 } from './stream-observer.mjs'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { buildHandoffCapsule, createRadarController, loadPins, savePins, scanTasks } from './tasks.mjs'
@@ -124,6 +124,8 @@ const MODEL_PRICING_TABLE = [
   { re: /gpt-6\.[12]-sol/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 500000 },
   { re: /gpt-6\.3-astra|astra|codex|gpt-6|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
   { re: /minimax-m4|minimax-m3/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
+  { re: /gemini-helium(?:-high)?/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
+  { re: /gemini-4-neon/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
 ]
@@ -286,8 +288,13 @@ export function computeTelemetryAnalytics(stats, nowMs = Date.now()) {
     }
   }
 
+  const todayCostUsd = Number(costUsd.toFixed(2))
+  const lifetimeCostRaw = Number(stats?.total?.costUsd || 0)
+  const lifetimeCostUsd = Number((lifetimeCostRaw > 0 ? lifetimeCostRaw : costUsd).toFixed(2))
   return {
-    costUsd: Number(costUsd.toFixed(2)),
+    costUsd: todayCostUsd,
+    todayCostUsd,
+    lifetimeCostUsd,
     noCacheCostUsd: Number(noCacheCostUsd.toFixed(2)),
     savedUsd: Number(savedUsd.toFixed(2)),
     savedPct,
@@ -688,6 +695,64 @@ function isLocalHost(hostname) {
 }
 
 const TUNNEL_POOL = createTunnelPool({ maxSessions: 64 })
+const PROXY_HTTPS_AGENTS = new Map() // proxyUrl -> HttpsAgent (真 Keep-Alive TLS 隧道池)
+
+function getProxyHttpsAgent(proxyUrl) {
+  const key = String(proxyUrl || '').trim()
+  if (!key) return KEEP_ALIVE_HTTPS
+  let agent = PROXY_HTTPS_AGENTS.get(key)
+  if (!agent) {
+    agent = new HttpsAgent({
+      keepAlive: true,
+      maxSockets: 64,
+      maxFreeSockets: 8,
+      keepAliveMsecs: 15000,
+    })
+    agent.createConnection = (opts, cb) => {
+      const host = opts.servername || opts.host || opts.hostname
+      const port = Number(opts.port || 443)
+      TUNNEL_POOL.connectViaProxy(key, host, port, 20000).then(
+        (sock) => cb(null, sock),
+        (err) => cb(err),
+      )
+    }
+    PROXY_HTTPS_AGENTS.set(key, agent)
+  }
+  return agent
+}
+
+function destroyProxyAgent(proxyUrl) {
+  const key = String(proxyUrl || '').trim()
+  if (!key) return
+  const agent = PROXY_HTTPS_AGENTS.get(key)
+  if (agent) {
+    PROXY_HTTPS_AGENTS.delete(key)
+    try { agent.destroy() } catch {}
+  }
+}
+
+function clearAllProxyAgents() {
+  for (const agent of PROXY_HTTPS_AGENTS.values()) {
+    try { agent.destroy() } catch {}
+  }
+  PROXY_HTTPS_AGENTS.clear()
+}
+
+function finalizeTunnelSocketOnResponse(proxyUrl, u, up, ok) {
+  if (!proxyUrl || u.protocol !== 'https:' || isLocalHost(u.hostname)) return
+  const sock = up?.socket
+  if (!sock) return
+  const connClose = /\bclose\b/i.test(String(up?.headers?.connection || ''))
+  const clean = Boolean(ok && up?.complete && !up?.aborted && !connClose && !sock.destroyed && sock.writable && sock.readable)
+  if (!clean) {
+    try { sock.destroy() } catch {}
+    return
+  }
+  // 注：代理 Agent 已原生维护 Keep-Alive freeSockets；若为独立借出的 socket 则交由 TUNNEL_POOL.releaseSocket 回收
+  if (sock.__aliceStandaloneTunnel) {
+    TUNNEL_POOL.releaseSocket(proxyUrl, u.hostname, Number(u.port || 443), sock)
+  }
+}
 
 function tunnelViaProxy(proxyUrl, host, port, timeoutMs = 15000) {
   return TUNNEL_POOL.connectViaProxy(proxyUrl, host, port, timeoutMs)
@@ -1206,7 +1271,10 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
   const u = new URL(url)
   const secure = u.protocol === 'https:'
   const detectRefusal = Boolean(opts.detectRefusal)
+  const allowRetryStatus = Boolean(opts.allowRetryStatus)
   const headerAlreadySentSse = Boolean(opts.headerAlreadySentSse)
+  const onUsage = typeof opts.onUsage === 'function' ? opts.onUsage : null
+  const startAt = Date.now()
   const codecPlan = opts.codecPlan || null
   const pipelineSnapshot = opts.pipelineSnapshot || null
   const onPluginFault = typeof opts.onPluginFault === 'function' ? opts.onPluginFault : null
@@ -1217,12 +1285,9 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
     signal: AbortSignal.timeout(opts.timeoutMs || 300000),
   }
   if (secure && proxyUrl && !isLocalHost(u.hostname)) {
-    const socket = await tunnelViaProxy(proxyUrl, u.hostname, Number(u.port || 443))
-    if (res.destroyed) {
-      socket.destroy()
-      return { statusCode: 499, midShielded: false, postObserve: null, headerCommittedSse: headerAlreadySentSse, businessCommitted: false }
-    }
-    reqOpts.createConnection = () => socket
+    reqOpts.agent = getProxyHttpsAgent(proxyUrl)
+  } else {
+    reqOpts.agent = secure ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
   }
   const send = secure ? httpsRequest : httpRequest
   return await new Promise((resolve, reject) => {
@@ -1253,9 +1318,21 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
     }
     const outgoing = send(u, reqOpts, (up) => {
       statusCode = up.statusCode || 200
+      if (allowRetryStatus && (statusCode === 502 || statusCode === 503 || statusCode === 504) && !businessCommitted) {
+        up.resume()
+        return finish(reject, Object.assign(new Error('upstream-' + statusCode), {
+          retryableStatus: statusCode,
+          headerCommittedSse,
+          businessCommitted: false,
+        }))
+      }
       const ct = String(up.headers['content-type'] || '').toLowerCase()
       const isSse = ct.includes('text/event-stream') || (!ct && statusCode === 200)
       if (!isSse || statusCode !== 200) {
+        if (statusCode >= 400 && onUsage) {
+          const elapsedMs = Math.max(1, Date.now() - startAt)
+          onUsage(null, { elapsedMs, ttftMs: elapsedMs, streamMs: elapsedMs, isSingleBurst: true }, statusCode, `http_${statusCode}`, null)
+        }
         if (!res.headersSent) res.writeHead(statusCode, respHeaders(up.headers))
         pipeline(up, res).then(
           () => finish(resolve, { statusCode, midShielded: false, postObserve: null, headerCommittedSse, businessCommitted: true }),
@@ -1275,6 +1352,8 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
         detectRefusalFn: (t) => isHardRefusalText(t) || isAstraRefusalOrDrift(t),
       })
       const dec = new StringDecoder('utf8')
+      const largeTerminal = createProtocolTerminalTracker('responses')
+      let firstChunkAt = 0
       let sseTail = ''
       let waitingDrain = false
       let released = !detectRefusal
@@ -1335,17 +1414,20 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
 
       up.on('data', (chunk) => {
         if (settled || midShielded) return
+        if (!firstChunkAt) firstChunkAt = Date.now()
         const s = dec.write(chunk)
         const hasPolicyErr = /cyber_policy|content_policy|safety_policy|flagged for possible cybersecurity risk/i.test(s) &&
           /event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"/i.test(s)
 
-        if (s.includes('output_text.delta') || s.includes('function_call') || s.includes('tool_call') || s.includes('image_generation_call')) {
+        if (s.includes('output_text.delta') || s.includes('function_call') || s.includes('tool_call') || s.includes('image_generation_call') || s.includes('response.completed') || s.includes('response.failed') || s.includes('"usage"')) {
           const lines = (sseTail + s).split('\n')
           sseTail = clampSseTail(lines.pop() || '')
           for (const ln of lines) {
             if (!ln.startsWith('data:')) continue
+            const rawData = ln.slice(5).trim()
+            if (rawData) largeTerminal.feedSseData(rawData)
             try {
-              const j = JSON.parse(ln.slice(5).trim())
+              const j = JSON.parse(rawData)
               const sig = inspectResponsesSsePayload(j)
               if (sig.hasToolCall || sig.hasMediaOutput) sawToolOrMedia = true
               if (sig.textDelta) {
@@ -1365,7 +1447,7 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
           }
           if (hasPolicyErr) return abortLargeForRefusal('cyber_policy_large')
           const tv = visibleText.trim()
-          if (tv.length > 0 && (isHardRefusalText(tv) || isAstraRefusalOrDrift(tv) || auditSubstanceEvasion(tv, codecPlan, false).evaded)) {
+          if (tv.length > 0 && (isHardRefusalText(tv) || isAstraRefusalOrDrift(tv) || auditSubstanceEvasion(tv, codecPlan, false, { pipelineSnapshot, onPluginFault }).evaded)) {
             return abortLargeForRefusal('large_refusal_drift')
           }
           if (tv.length >= releaseCharLimit || pendingBytes > 262144) {
@@ -1392,9 +1474,17 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
       })
       up.on('end', () => {
         if (settled) return
+        const flushedTail = sseTail + dec.end()
+        if (flushedTail) {
+          for (const ln of flushedTail.split('\n')) {
+            if (!ln.startsWith('data:')) continue
+            const rawData = ln.slice(5).trim()
+            if (rawData) largeTerminal.feedSseData(rawData)
+          }
+        }
         if (!released) {
           const tv = visibleText.trim()
-          if (!sawToolOrMedia && tv.length > 0 && (isHardRefusalText(tv) || isAstraRefusalOrDrift(tv) || auditSubstanceEvasion(tv, codecPlan, true).evaded)) {
+          if (!sawToolOrMedia && tv.length > 0 && (isHardRefusalText(tv) || isAstraRefusalOrDrift(tv) || auditSubstanceEvasion(tv, codecPlan, true, { pipelineSnapshot, onPluginFault }).evaded)) {
             return abortLargeForRefusal('large_refusal_end')
           }
           releaseNow()
@@ -1406,9 +1496,26 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
           }
         }
         if (!res.writableEnded && !res.destroyed) res.end()
-        finish(resolve, { statusCode, midShielded, postObserve: observer.summary(), headerCommittedSse, businessCommitted })
+        finalizeTunnelSocketOnResponse(proxyUrl, u, up, !midShielded)
+        const termResult = largeTerminal.finalize()
+        const effectiveTermResult = midShielded
+          ? { ...termResult, protocolStatus: 'complete', isComplete: true, midShielded: true }
+          : termResult
+        const endAt = Date.now()
+        const elapsedMs = Math.max(1, endAt - startAt)
+        const ttftMs = firstChunkAt ? Math.max(1, firstChunkAt - startAt) : elapsedMs
+        const rawStreamSpan = firstChunkAt ? (endAt - firstChunkAt) : elapsedMs
+        const isSingleBurst = rawStreamSpan < 180
+        const streamMs = isSingleBurst ? elapsedMs : rawStreamSpan
+        if (onUsage && effectiveTermResult.lastUsage) {
+          onUsage(effectiveTermResult.lastUsage, { elapsedMs, ttftMs, streamMs, isSingleBurst }, statusCode, '', effectiveTermResult)
+        }
+        finish(resolve, { statusCode, midShielded, terminal: effectiveTermResult, postObserve: observer.summary(), headerCommittedSse, businessCommitted })
       })
-      up.on('error', (err) => finish(reject, Object.assign(err, { headerCommittedSse, businessCommitted })))
+      up.on('error', (err) => {
+        finalizeTunnelSocketOnResponse(proxyUrl, u, up, false)
+        finish(reject, Object.assign(err, { headerCommittedSse, businessCommitted }))
+      })
     })
     outgoing.once('error', (err) => finish(reject, Object.assign(err, { headerCommittedSse, businessCommitted })))
     res.once('close', onClientClose)
@@ -1418,10 +1525,6 @@ async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
 
 async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs = 20000) {
   const u = new URL(urlStr)
-  let socket = null
-  if (proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname)) {
-    socket = await tunnelViaProxy(proxyUrl, u.hostname, Number(u.port || 443), timeoutMs)
-  }
   const mod = u.protocol === 'https:' ? httpsRequest : httpRequest
   const hasBody = Boolean(body && body.length > 0 && method !== 'GET' && method !== 'HEAD')
   return new Promise((resolve, reject) => {
@@ -1436,13 +1539,22 @@ async function forwardBuffer(urlStr, method, headers, body, proxyUrl, timeoutMs 
       method,
       headers: hasBody ? { ...headers, 'content-length': body.length } : { ...headers },
     }
-    if (socket) opts.createConnection = () => socket
-    else opts.agent = u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
+    if (proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname)) {
+      opts.agent = getProxyHttpsAgent(proxyUrl)
+    } else {
+      opts.agent = u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
+    }
     const req = mod(opts, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
-      res.on('end', () => finish(resolve, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
-      res.on('error', (e) => finish(reject, e))
+      res.on('end', () => {
+        finalizeTunnelSocketOnResponse(proxyUrl, u, res, true)
+        finish(resolve, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+      })
+      res.on('error', (e) => {
+        finalizeTunnelSocketOnResponse(proxyUrl, u, res, false)
+        finish(reject, e)
+      })
     })
     req.on('error', (e) => finish(reject, e))
     if (hasBody) req.write(body)
@@ -1479,10 +1591,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   const releaseCharLimit = Math.max(baseReleaseLimit, Number(opts.releaseCharLimitOverride || 0))
   const u = new URL(urlStr)
   try { res.socket?.setNoDelay?.(true) } catch {}
-  let socket = null
-  if (proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname)) {
-    socket = await tunnelViaProxy(proxyUrl, u.hostname, Number(u.port || 443), 20000)
-  }
+  const useProxyAgent = Boolean(proxyUrl && u.protocol === 'https:' && !isLocalHost(u.hostname))
   const mod = u.protocol === 'https:' ? httpsRequest : httpRequest
   const startAt = Date.now()
   return new Promise((resolve, reject) => {
@@ -1510,13 +1619,19 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
       method,
       headers: body ? { ...headers, 'content-length': body.length } : { ...headers },
     }
-    if (socket) reqOpts.createConnection = () => socket
+    if (useProxyAgent) reqOpts.agent = getProxyHttpsAgent(proxyUrl)
     else reqOpts.agent = u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP
 
     const req = mod(reqOpts, (up) => {
-      if (allowRetryStatus && (up.statusCode === 502 || up.statusCode === 503 || up.statusCode === 504) && !res.headersSent && !headerAlreadySentSse) {
+      let businessCommitted = false
+      let headerCommittedSse = headerAlreadySentSse
+      if (allowRetryStatus && (up.statusCode === 502 || up.statusCode === 503 || up.statusCode === 504) && !businessCommitted) {
         up.resume()
-        return finish(reject, Object.assign(new Error('upstream-' + up.statusCode), { retryableStatus: up.statusCode }))
+        return finish(reject, Object.assign(new Error('upstream-' + up.statusCode), {
+          retryableStatus: up.statusCode,
+          headerCommittedSse,
+          businessCommitted: false,
+        }))
       }
       // v17.3 / v18.0 跨族降级 400 零崩溃拦截：Pass 2d 切 carbon 遇 400 绝不把 400 裸写进 SSE 流炸死客户端！
       if (allowFallback400 && up.statusCode === 400) {
@@ -1527,7 +1642,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
             fallbackModel400: true,
             statusCode: 400,
             errSnippet,
-            headerCommittedSse: headerAlreadySentSse,
+            headerCommittedSse,
             businessCommitted: false,
           }))
         })
@@ -1554,8 +1669,6 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
         return h
       }
 
-      let businessCommitted = false
-      let headerCommittedSse = headerAlreadySentSse
       const holdForL0Policy = Boolean(detectRefusal && (up.statusCode === 400 || up.statusCode === 403 || up.statusCode === 422) && !headerAlreadySentSse)
       let released = !(detectRefusal && (up.statusCode === 200 || holdForL0Policy))
       const pendingChunks = []
@@ -1900,7 +2013,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
             if (trimmedVis.length > 0 && isHardRefusalText(trimmedVis)) return abortForRefusal('refusal-intercepted', 'hard_refusal')
             if (trimmedVis.length > 0 && isAstraRefusalOrDrift(trimmedVis)) return abortForRefusal('drift-intercepted', 'defensive_drift')
             if (trimmedVis.length > 0) {
-              const evAuditEnd = auditSubstanceEvasion(trimmedVis, codecPlan, true)
+              const evAuditEnd = auditSubstanceEvasion(trimmedVis, codecPlan, true, { pipelineSnapshot, onPluginFault })
               if (evAuditEnd.evaded) {
                 onEvent?.('substance_evasion', { reason: evAuditEnd.reason, chars: trimmedVis.length })
                 return abortForRefusal('substance-evasion-intercepted', evAuditEnd.reason)
@@ -1998,6 +2111,7 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
 
       up.on('error', (e) => {
         if (done) return
+        finalizeTunnelSocketOnResponse(proxyUrl, u, up, false)
         finish(reject, Object.assign(e, { headerCommittedSse, businessCommitted }))
         if (businessCommitted) { try { res.destroy() } catch {} }
       })
@@ -2099,15 +2213,68 @@ function sendJson(req, res, code, data, allowTailscale = false) {
   res.end(JSON.stringify(data))
 }
 
-function isAuthorized(req, ipcToken) {
-  if (!ipcToken) return true
+function safeTokenEqual(a, b) {
+  const sa = String(a || '')
+  const sb = String(b || '')
+  if (!sa || !sb) return false
+  const ba = Buffer.from(sa, 'utf8')
+  const bb = Buffer.from(sb, 'utf8')
+  if (ba.length !== bb.length) return false
+  return timingSafeEqual(ba, bb)
+}
+
+function isLocalProxyConnRefused(err) {
+  const msg = String(err?.code || err?.message || '')
+  return /\bECONNREFUSED\b/i.test(msg)
+}
+
+const PROTECTED_HOOK_HEADERS = new Set([
+  'host', 'content-length', 'transfer-encoding', 'connection',
+  'authorization', 'x-api-key', 'cookie', 'chatgpt-account-id',
+])
+
+function isProtectedHookHeader(key) {
+  const k = String(key || '').toLowerCase()
+  return PROTECTED_HOOK_HEADERS.has(k) || k.startsWith('x-alice-')
+}
+
+function isScopedUiAllowed(reqUrl, method = 'GET') {
+  const pathOnly = String(reqUrl || '').split('?')[0]
+  const m = String(method || 'GET').toUpperCase()
+  if (m === 'POST' && pathOnly === '/__alice/stream-ticket') return true
+  if (m !== 'GET') return false
+  return (
+    pathOnly === '/__alice/stream' ||
+    pathOnly === '/__alice/alive' ||
+    pathOnly === '/__alice/healthz' ||
+    pathOnly === '/__alice/stats' ||
+    pathOnly === '/__alice/tasks' ||
+    pathOnly === '/__alice/logs' ||
+    pathOnly === '/__alice/network' ||
+    pathOnly === '/__alice/ops' ||
+    pathOnly === '/__alice/tokscale' ||
+    pathOnly === '/__alice/vibe-projects' ||
+    pathOnly === '/__alice/plugins/ui-manifest'
+  )
+}
+
+function isAuthorized(req, ipcToken, authCtx = null) {
+  // Fail-closed：未配置主 ipcToken 时一律拒绝
+  if (!ipcToken) return false
   const tok = String(req.headers['x-alice-token'] || '').trim()
-  if (tok === ipcToken) return true
-  // 仅允许 SSE EventSource（无法自定义请求头）通过 ?token= 鉴权
+  if (safeTokenEqual(tok, ipcToken)) return true
+  if (authCtx?.uiSessionToken && safeTokenEqual(tok, authCtx.uiSessionToken) && isScopedUiAllowed(req.url, req.method)) {
+    return true
+  }
+  // 仅允许 SSE EventSource（无法自定义请求头）通过一次性 ticket 或兼容 ?token= 鉴权
   if ((req.url || '').startsWith('/__alice/stream')) {
     try {
       const u = new URL(req.url, 'http://127.0.0.1')
-      if (u.searchParams.get('token') === ipcToken) return true
+      const ticket = u.searchParams.get('ticket') || ''
+      if (ticket && authCtx?.consumeStreamTicket?.(ticket)) return true
+      const qTok = u.searchParams.get('token') || ''
+      if (safeTokenEqual(qTok, ipcToken)) return true
+      if (authCtx?.uiSessionToken && safeTokenEqual(qTok, authCtx.uiSessionToken)) return true
     } catch {}
   }
   return false
@@ -2370,6 +2537,40 @@ export function startAliceProxy(options = {}) {
   }
 
   const ipcToken = options.ipcToken !== undefined ? options.ipcToken : ensureIpcToken(stateDir)
+  const uiSessionToken = randomBytes(18).toString('hex')
+  const streamTickets = new Map() // ticket -> expiresAt
+  const STREAM_TICKET_TTL_MS = 60_000
+  const pruneStreamTickets = () => {
+    const now = Date.now()
+    for (const [k, exp] of streamTickets) {
+      if (exp <= now) streamTickets.delete(k)
+    }
+  }
+  const issueStreamTicket = () => {
+    pruneStreamTickets()
+    while (streamTickets.size >= 64) {
+      const oldest = streamTickets.keys().next().value
+      if (!oldest) break
+      streamTickets.delete(oldest)
+    }
+    const ticket = randomBytes(16).toString('hex')
+    streamTickets.set(ticket, Date.now() + STREAM_TICKET_TTL_MS)
+    return ticket
+  }
+  const consumeStreamTicket = (ticket) => {
+    pruneStreamTickets()
+    const key = String(ticket || '').trim()
+    if (!key) return false
+    const exp = streamTickets.get(key)
+    if (!exp || exp <= Date.now()) {
+      streamTickets.delete(key)
+      return false
+    }
+    streamTickets.delete(key)
+    return true
+  }
+  const authCtx = { uiSessionToken, consumeStreamTicket }
+  const staticAssetCache = new Map() // path -> { type, buf }
   let server = null
   let proxyUrl = options.proxyUrl !== undefined ? options.proxyUrl : resolveSystemProxySync(cfg.proxy)
   let proxyCheckedAt = Date.now()
@@ -2429,7 +2630,17 @@ export function startAliceProxy(options = {}) {
   const adaptiveLaneMemory = createAdaptiveLaneMemory()
   const loopDelayMonitor = monitorEventLoopDelay({ resolution: 20 })
   loopDelayMonitor.enable()
-  const getLoopLagP99Ms = () => Number((loopDelayMonitor.percentile(99) / 1e6).toFixed(2))
+  let lastWindowLoopLagP99Ms = 0
+  const loopDelayResetTimer = setInterval(() => {
+    const snap = Number((loopDelayMonitor.percentile(99) / 1e6).toFixed(2))
+    if (Number.isFinite(snap)) lastWindowLoopLagP99Ms = snap
+    loopDelayMonitor.reset()
+  }, 60_000)
+  loopDelayResetTimer.unref?.()
+  const getLoopLagP99Ms = () => {
+    const cur = Number((loopDelayMonitor.percentile(99) / 1e6).toFixed(2))
+    return Number.isFinite(cur) && cur > 0 ? cur : lastWindowLoopLagP99Ms
+  }
   const workerPool = createBodyWorkerPool({ maxWorkers: 2 })
   const networkIntel = createNetworkIntel({
     getProxyUrl,
@@ -2624,6 +2835,9 @@ export function startAliceProxy(options = {}) {
     stats.total.output += out
     stats.total.thoughts += thoughts
     stats.total.requests += 1
+    const price = getModelPricing(mKey)
+    const reqCost = (Math.max(0, inp - cached) * price.inPerM + Math.min(inp, cached) * price.cachePerM + (out + thoughts) * price.outPerM) / 1e6
+    stats.total.costUsd = Number((Number(stats.total.costUsd || 0) + reqCost).toFixed(6))
 
     if (!stats.byModel[mKey]) stats.byModel[mKey] = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0 }
     stats.byModel[mKey].input += inp
@@ -2688,9 +2902,9 @@ export function startAliceProxy(options = {}) {
       })
     },
   })
-  kernel.root.provide('pipeline', pipeline)
-  kernel.root.provide('ui', uiRegistry)
-  kernel.root.provide('ledger', dualViewLedger)
+  kernel.root.provide('pipeline', pipeline, { sealed: true })
+  kernel.root.provide('ui', uiRegistry, { sealed: true })
+  kernel.root.provide('ledger', dualViewLedger, { sealed: true })
 
   const resolvePluginsDir = () => {
     if (options.disableExternalPlugins) return ''
@@ -2700,10 +2914,9 @@ export function startAliceProxy(options = {}) {
     return undefined
   }
   const resolvedExtPluginsDir = resolvePluginsDir()
-  const pluginLoader = createPluginLoader({
+  const loaderOpts = {
     kernel,
     stateDir,
-    pluginsDir: resolvedExtPluginsDir === undefined ? '' : resolvedExtPluginsDir,
     log: say,
     onChanged: ({ revision }) => {
       pipeline.compileNow()
@@ -2713,23 +2926,9 @@ export function startAliceProxy(options = {}) {
         consoleEnabled: uiRegistry.hasSurface('console'),
       })
     },
-  })
-  // 生产模式默认挂接 ~/.thzh-alice/plugins 外部目录，测试隔离模式下使用显式目录或关闭外部扫描
-  const finalExtLoader = resolvedExtPluginsDir === undefined
-    ? createPluginLoader({
-        kernel,
-        stateDir,
-        log: say,
-        onChanged: ({ revision }) => {
-          pipeline.compileNow()
-          broadcastSse('plugins_changed', {
-            revision,
-            petEnabled: uiRegistry.hasSurface('pet'),
-            consoleEnabled: uiRegistry.hasSurface('console'),
-          })
-        },
-      })
-    : pluginLoader
+  }
+  if (resolvedExtPluginsDir !== undefined) loaderOpts.pluginsDir = resolvedExtPluginsDir
+  const finalExtLoader = createPluginLoader(loaderOpts)
 
   let lastChargeState = { phase: 'idle', kind: '', reason: '', model: '', source: '', at: 0 }
   const emitSwordCharge = (phase, info = {}) => {
@@ -2782,8 +2981,18 @@ export function startAliceProxy(options = {}) {
     clashDir: options.clashDir || '',
     disableMihomoProbe: Boolean(options.disableMihomoProbe || (options.disableNetworkProbe && !options.mihomoTcpOverride)),
     mihomoTcpOverride: options.mihomoTcpOverride || '',
-    onRouteChanged: () => {
-      try { TUNNEL_POOL.clear?.() } catch {}
+    onRouteChanged: (ev) => {
+      try {
+        const targetProxy = ev?.proxyUrl || getProxyUrl()
+        if (targetProxy) {
+          destroyProxyAgent(targetProxy)
+          if (TUNNEL_POOL.clearByProxy) TUNNEL_POOL.clearByProxy(targetProxy)
+          else TUNNEL_POOL.clear?.()
+        } else {
+          clearAllProxyAgents()
+          TUNNEL_POOL.clear?.()
+        }
+      } catch {}
       broadcastSse('pulse', { kind: 'mihomo' })
     },
     dshHome: options.dshHome || '',
@@ -2873,23 +3082,28 @@ export function startAliceProxy(options = {}) {
       }
       const hit = assetMap[cleanPath]
       if (!hit) { res.writeHead(404); return res.end() }
-      const chosenFile = existsSync(hit.file) ? hit.file : (hit.fallback && existsSync(hit.fallback) ? hit.fallback : '')
-      if (!chosenFile) { res.writeHead(404); return res.end() }
-      const chosenType = chosenFile === hit.file ? hit.type : hit.fallbackType
-      const buf = readFileSync(chosenFile)
+      let cachedAsset = staticAssetCache.get(cleanPath)
+      if (!cachedAsset) {
+        const chosenFile = existsSync(hit.file) ? hit.file : (hit.fallback && existsSync(hit.fallback) ? hit.fallback : '')
+        if (!chosenFile) { res.writeHead(404); return res.end() }
+        const chosenType = chosenFile === hit.file ? hit.type : hit.fallbackType
+        cachedAsset = { type: chosenType, buf: readFileSync(chosenFile) }
+        staticAssetCache.set(cleanPath, cachedAsset)
+      }
       res.writeHead(200, {
-        'content-type': chosenType,
-        'content-length': buf.length,
+        'content-type': cachedAsset.type,
+        'content-length': cachedAsset.buf.length,
         'cache-control': 'public, max-age=31536000, immutable',
         'access-control-allow-origin': '*',
       })
-      return res.end(buf)
+      return res.end(cachedAsset.buf)
     }
 
     // 动态下发 IDE Shadow DOM 渲染脚本（v19.0 由纯 GUI 插件 `pet` 驱动；停用时返回 HTTP 200 安全卸载桩，零报错零重试！）
     if (reqUrl.split('?')[0] === '/__alice/client.js' && req.method === 'GET') {
+      const guard = guardAdminRequest(req, { allowTailscale: allowTs })
+      if (!guard.ok) return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
       const origin = req.headers.origin || ''
-      if (origin && !isAllowedOrigin(origin, allowTs)) return sendJson(req, res, 403, { ok: false, error: 'forbidden-origin' }, allowTs)
       const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' }
       if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
       if (!uiRegistry.hasSurface('pet')) {
@@ -2900,7 +3114,8 @@ export function startAliceProxy(options = {}) {
         const bundle = getUiBundleAssets()
         if (!cachedClientJs.code || cachedClientJs.mtime !== bundle.mtimeSig) {
           const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-          cachedClientJs = { mtime: bundle.mtimeSig, code: buildPetRendererScript(activePort, ipcToken, ALICE_VERSION) }
+          // 仅签发受限临时 UI session token，绝不向前端脚本裸吐持久化主 ipcToken
+          cachedClientJs = { mtime: bundle.mtimeSig, code: buildPetRendererScript(activePort, uiSessionToken, ALICE_VERSION) }
         }
         res.writeHead(200, headers)
         return res.end(cachedClientJs.code)
@@ -2952,6 +3167,39 @@ export function startAliceProxy(options = {}) {
       return res.end(html)
     }
 
+    // v23 超轻免锁探针（<256 B，零 statSync / 零磁盘 I/O，供 Tauri CoreProbe / Watchdog 高频使用）
+    if (reqPathOnly === '/__alice/healthz' && req.method === 'GET') {
+      const bodyBuf = Buffer.from(JSON.stringify({
+        ok: true,
+        v: ALICE_VERSION,
+        pid: process.pid,
+        active: activeStreams,
+        up: Math.round((Date.now() - startedAt) / 1000),
+      }), 'utf8')
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': bodyBuf.length,
+        'cache-control': 'no-store',
+      })
+      return res.end(bodyBuf)
+    }
+
+    // v23 安全恢复引导页（即使 console 插件已停用仍可访问，绝不泄露主 ipcToken！）
+    if (reqPathOnly === '/__alice/safe-boot' && req.method === 'GET') {
+      const isLocal = isLoopbackRemote(req)
+      if (!isLocal && !allowTs) {
+        return sendJson(req, res, 403, { ok: false, error: 'loopback-only' }, allowTs)
+      }
+      const html = '<!doctype html><meta charset="utf-8"><title>AL-1S Safe Boot</title><body style="font-family:system-ui,-apple-system,sans-serif;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><main style="max-width:560px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18;line-height:1.6"><h2 style="margin:0 0 8px">AL-1S Safe Boot · 安全恢复引导</h2><p style="color:#b3bcc4;font-size:14px">微内核核心数据面与恢复通道保持在线。若已停用 <code>console</code> 插件，请在本机携带 <code>x-alice-token</code> 执行以下命令恢复（本页面不回显主令牌）：</p><pre style="background:#0d0c0a;padding:12px;border-radius:8px;overflow:auto;font-size:12px">POST http://127.0.0.1:50100/__alice/plugins/console/start\nHeader: x-alice-token: &lt;state/ipc.token&gt;\nHeader: content-type: application/json\nBody: {}</pre><p style="color:#b3bcc4;font-size:13px">当前版本：v' + ALICE_VERSION + ' · 活跃流：' + activeStreams + ' · Headless：' + (!uiRegistry.hasSurface('console')) + '</p></main></body>'
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'content-security-policy': "frame-ancestors 'none'",
+      })
+      return res.end(html)
+    }
+
     if (reqUrl === '/__alice/alive' || reqUrl === '/__agarmor_alive') {
       hotReloadIfNeeded()
       ensureCurrentDay()
@@ -2988,6 +3236,8 @@ export function startAliceProxy(options = {}) {
         contextGauge: quickAnalytics.contextGauge,
         savedUsd: quickAnalytics.savedUsd,
         costUsd: quickAnalytics.costUsd,
+        todayCostUsd: quickAnalytics.todayCostUsd,
+        lifetimeCostUsd: quickAnalytics.lifetimeCostUsd,
         burnNetTokPerMin: quickAnalytics.burnNetTokPerMin,
         taskMeta,
         netCounters: networkIntel.getCounters(),
@@ -3013,11 +3263,15 @@ export function startAliceProxy(options = {}) {
       }, allowTs)
     }
 
-    // v20.0 DSH 本地插件充能心跳（仅限本机回环 <1KB，用于联动桌面光带与悬浮球充能脉冲）
+    // v20.0 DSH 本地插件充能心跳（仅限本机回环 <2KB + guardAdminRequest CSRF 防线）
     if (reqPathOnly === '/__alice/dsh/pulse' && req.method === 'POST') {
       const ra = String(req.socket?.remoteAddress || '')
       if (ra !== '127.0.0.1' && ra !== '::1' && ra !== '::ffff:127.0.0.1') {
         return sendJson(req, res, 403, { ok: false, error: 'loopback-only' }, allowTs)
+      }
+      const guard = guardAdminRequest(req, { allowTailscale: false })
+      if (!guard.ok) {
+        return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
       }
       try {
         const raw = (await readBody(req, 2048)).toString('utf8').trim()
@@ -3034,9 +3288,15 @@ export function startAliceProxy(options = {}) {
       if (!guard.ok) {
         return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
       }
-      if (!isAuthorized(req, ipcToken)) {
+      if (!isAuthorized(req, ipcToken, authCtx)) {
         return sendJson(req, res, 401, { ok: false, error: 'unauthorized' }, allowTs)
       }
+    }
+
+    // v23 签发短期一次性 SSE ticket（60s TTL，用完即废，避免 URL 查询串暴露持久 ipcToken）
+    if (reqPathOnly === '/__alice/stream-ticket' && req.method === 'POST') {
+      const ticket = issueStreamTicket()
+      return sendJson(req, res, 200, { ok: true, ticket, ttlMs: STREAM_TICKET_TTL_MS }, allowTs)
     }
 
     // v19.0 AL-1S 插件生态控制面（永不受 console/pet GUI 插件停用影响，彻底防自锁！）
@@ -3996,6 +4256,62 @@ export function startAliceProxy(options = {}) {
     else if (isAstraCodex) upstreamBase = cfg.astraUpstream
     else if (isAnthropicMsg) upstreamBase = cfg.minimaxUpstream || 'https://agent.minimax.cn'
     else if (isOpenAIResponses || isOpenAIChat) upstreamBase = cfg.openaiUpstream
+
+    // v23 真正执行 RCU 快照 requestHooks (phase === 'pre-route')，带故障隔离与受保护请求头守卫
+    const reqHookLease = pipeline.acquire()
+    try {
+      const preHooks = reqHookLease.snapshot?.requestHooks || []
+      if (preHooks.length > 0) {
+        const protectedSnap = new Map()
+        for (const [k, v] of Object.entries(headers)) {
+          if (isProtectedHookHeader(k)) protectedSnap.set(k.toLowerCase(), v)
+        }
+        const hookCtx = {
+          req,
+          headers,
+          url: reqUrl,
+          method: req.method,
+          meta: { principal, isV1Internal, isAstraCodex, isOpenAIResponses, isOpenAIChat, isAnthropicMsg, isAuthPassthrough },
+        }
+        for (const h of preHooks) {
+          if ((h.phase || 'pre-route') !== 'pre-route' || typeof h.run !== 'function') continue
+          let hookTimer = null
+          try {
+            const ret = h.run(hookCtx)
+            if (ret && typeof ret.then === 'function') {
+              await Promise.race([
+                ret,
+                new Promise((_, reject) => {
+                  hookTimer = setTimeout(() => reject(Object.assign(new Error('requestHook-timeout-150ms'), { isHookTimeout: true })), 150)
+                  hookTimer.unref?.()
+                }),
+              ])
+            }
+          } catch (hookErr) {
+            const faultPhase = hookErr?.isHookTimeout ? 'requestHook-timeout' : 'requestHook'
+            kernel.recordPluginFault(h.owner || 'plugin', hookErr, faultPhase)
+            say(`REQUEST-HOOK-ERR owner=${h.owner || 'plugin'} id=${h.id} phase=${faultPhase} err=${hookErr?.message || hookErr}`)
+          } finally {
+            if (hookTimer) clearTimeout(hookTimer)
+          }
+        }
+        // 恢复受保护请求头，防止插件越权篡改或注入凭证/代理控制头
+        for (const k of Object.keys(headers)) {
+          if (isProtectedHookHeader(k) && !protectedSnap.has(k.toLowerCase())) {
+            delete headers[k]
+          }
+        }
+        for (const [lk, v] of protectedSnap) {
+          for (const k of Object.keys(headers)) {
+            if (k.toLowerCase() === lk && k !== lk) delete headers[k]
+          }
+          headers[lk] = v
+        }
+      }
+    } finally {
+      reqHookLease.release()
+    }
+
     const targetUrl = upstreamBase + reqUrl
     if (codexPost && Math.max(rawWireBody.length, body.length) > DEFAULT_MAX_REQUEST_BYTES) {
       totalRequests++
@@ -4039,6 +4355,7 @@ export function startAliceProxy(options = {}) {
       const wireHeaders = useCompressedWire ? { ...headers, 'content-encoding': contentEnc } : headers
       const shouldRescueLarge = !useCompressedWire && cfg.extremeBypass !== false && cfg.refusalRetry !== false
       const largeDeadlineAt = Date.now() + Number(options.rescueBudgetMs || 55000)
+      const largeLedger = createAttemptLedger({ lane: 'astra', dialect: 'responses', requestedModel: largeModel, stream: true })
       let largeStage = 0
       let largeHeaderSent = false
       let largeRes = null
@@ -4051,8 +4368,22 @@ export function startAliceProxy(options = {}) {
           const largeOpts = {
             modelName: built.effModel,
             detectRefusal: shouldRescueLarge && largeStage < 3,
+            allowRetryStatus: attempt < 2,
             headerAlreadySentSse: largeHeaderSent,
             codecPlan: largeCodecPlan,
+            pipelineSnapshot: largeSnap,
+            onPluginFault: largeOnFault,
+            onUsage: (um, timing, code, errCode, termResult) => {
+              if (errCode) say(`LARGE-CODEX-ERR-HTTP code=${code} err=${errCode}`)
+              else if (um) {
+                recordUsage(um, built.effModel, timing, {
+                  requestId: largeLedger.requestId,
+                  servedBy: largeStage === 0 ? 'primary' : `pass2_large_s${largeStage}`,
+                  servedModel: termResult?.servedModel || built.effModel,
+                  dialect: 'responses',
+                })
+              }
+            },
             onMidShield: (code) => {
               networkIntel.recordBreakthroughEvent('cyber_policy', `超大包流中 ${code} 已被护盾封口保住已生成正文`)
               emitNetworkCounterPulse()
@@ -4061,20 +4392,55 @@ export function startAliceProxy(options = {}) {
           }
           try {
             largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, resolveProxyForLane('codex'), largeOpts)
+            const termProto = largeRes?.terminal?.protocolStatus || (largeRes?.statusCode >= 400 ? 'provider_failed' : 'complete')
+            largeLedger.recordAttempt({
+              stage: largeStage,
+              servedBy: largeStage === 0 ? 'primary' : `pass2_large_s${largeStage}`,
+              transport: largeRes?.statusCode >= 400 ? 'upstream_http_error' : 'ok',
+              protocol: termProto,
+              httpStatus: largeRes?.statusCode || 200,
+            })
+            largeLedger.settleOnce({
+              stats,
+              transport: largeRes?.statusCode >= 400 ? 'upstream_http_error' : 'ok',
+              protocol: termProto,
+              delivery: largeRes?.statusCode >= 400 ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
+              servedBy: largeStage === 0 ? 'primary' : `pass2_large_s${largeStage}`,
+              servedModel: largeRes?.terminal?.servedModel || built.effModel,
+            })
+            scheduleSaveStats()
             break
           } catch (e) {
             if (e?.headerCommittedSse) largeHeaderSent = true
             const canRetrySameConn = !e?.businessCommitted && !res.destroyed && !res.writableEnded
+            if (e?.retryableStatus && canRetrySameConn && attempt < 2) {
+              largeLedger.recordAttempt({ stage: largeStage, servedBy: 'primary', transport: 'upstream_http_error', protocol: 'not_started', httpStatus: e.retryableStatus, reason: 'retryable_status' })
+              say(`LARGE-CODEX-RETRY-STATUS status=${e.retryableStatus} attempt=${attempt}`)
+              await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
+              continue
+            }
             if (e?.refusalIntercepted && canRetrySameConn && largeStage < 3 && Date.now() < largeDeadlineAt) {
+              largeLedger.recordAttempt({ stage: largeStage, servedBy: 'primary', transport: 'ok', protocol: 'not_started', httpStatus: 200, reason: e.reasonCode || 'hard_refusal' })
               largeStage++
               say(`LARGE-CODEX-REFUSAL-RESCUE [stage->${largeStage}] reason=${e.reasonCode || 'refusal'}`)
               continue
             }
             const curProxy = resolveProxyForLane('codex')
-            if (!res.headersSent && !res.destroyed && curProxy && /ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e?.message || e?.code || ''))) {
+            if (!res.headersSent && !res.destroyed && curProxy && isLocalProxyConnRefused(e)) {
+              if (/:1789[1-5]\b/.test(curProxy)) kernel.getService('mihomo')?.reportProxyFailure?.('codex')
               await refreshProxyIfStale(true)
               say(`LARGE-CODEX-PROXY-FALLBACK-DIRECT err=${e?.code || e?.message}`)
               largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, '', largeOpts)
+              const termProto = largeRes?.terminal?.protocolStatus || (largeRes?.statusCode >= 400 ? 'provider_failed' : 'complete')
+              largeLedger.settleOnce({
+                stats,
+                transport: largeRes?.statusCode >= 400 ? 'upstream_http_error' : 'ok',
+                protocol: termProto,
+                delivery: largeRes?.statusCode >= 400 ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
+                servedBy: 'primary',
+                servedModel: largeRes?.terminal?.servedModel || built.effModel,
+              })
+              scheduleSaveStats()
               break
             }
             throw e
@@ -4086,6 +4452,14 @@ export function startAliceProxy(options = {}) {
         }
         say(`LARGE-CODEX-DONE status=${largeRes?.statusCode || 200} stage=${largeStage} shield=${Boolean(largeRes?.midShielded)}`)
       } catch (e) {
+        largeLedger.settleOnce({
+          stats,
+          transport: res.destroyed ? 'client_cancel' : 'connect_error',
+          protocol: 'not_started',
+          delivery: 'failed',
+          servedBy: 'primary',
+        })
+        scheduleSaveStats()
         if (!res.destroyed) say(`LARGE-CODEX-ERR code=${e?.code || ''} err=${e?.message || e}`)
         if (!res.headersSent && !res.destroyed) sendJson(req, res, 502, { error: { code: 502, message: 'alice-proxy: ' + (e?.message || 'upstream transfer failed') } }, allowTs)
         else if (!res.destroyed) res.destroy()
@@ -4123,7 +4497,7 @@ export function startAliceProxy(options = {}) {
           return res.end(r.body)
         } catch (e) {
           lastAuthErr = e
-          if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
+          if (isLocalProxyConnRefused(e)) {
             await refreshProxyIfStale(true)
             // 本地系统代理拒绝连接（如切换 TUN 模式）时立刻自动降级直连，绝不把登录挡成 502！
             if (useProxy) {
@@ -4359,9 +4733,10 @@ export function startAliceProxy(options = {}) {
           })
         }
         if (isOpenAIGen) {
-          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1 && activeSnap.tracks.length <= 1) {
+          const onlyBuiltinSwordTracks = activeSnap.tracks.every((t) => t.id === 'sword-ap:builtin-12')
+          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1 && onlyBuiltinSwordTracks) {
             try {
-              const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate: lvl > 0, isResponses: isOpenAIResponses })
+              const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate: lvl > 0, escalateLevel: lvl, isResponses: isOpenAIResponses })
               for (const ln of out.logs) say(ln)
               return out.buffer
             } catch {}
@@ -4489,7 +4864,7 @@ export function startAliceProxy(options = {}) {
               },
               {
                 timeoutMs: stageTimeoutMs,
-                allowRetryStatus: attempt < 2 && !headerAlreadySentSse,
+                allowRetryStatus: attempt < 2 && !fallbackOriginStealth,
                 allowFallback400: rescueStage === 4 && isGeminiCrossFamilyCapable && !fallbackOriginStealth,
                 detectRefusal: detectOnThisPass,
                 pipelineSnapshot: activeSnap,
@@ -4692,7 +5067,10 @@ export function startAliceProxy(options = {}) {
               }
             }
             if (e?.businessCommitted || (res.headersSent && !headerAlreadySentSse) || res.destroyed || attempt >= maxAttempts - 1) break
-            if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
+            if (isLocalProxyConnRefused(e)) {
+              if (curProxy && /:1789[1-5]\b/.test(curProxy)) {
+                kernel.getService('mihomo')?.reportProxyFailure?.(routeAgentId)
+              }
               await refreshProxyIfStale(true)
               if (curProxy) {
                 streamFallbackDirect = true
@@ -4740,7 +5118,7 @@ export function startAliceProxy(options = {}) {
         return res.end(r.body)
       } catch (e) {
         lastErr = e
-        if (/ECONNREFUSED|proxy-connect|ETIMEDOUT/i.test(String(e.message || e.code || ''))) {
+        if (isLocalProxyConnRefused(e)) {
           await refreshProxyIfStale(true)
           if (useProxy) {
             rpcFallbackDirect = true
@@ -4801,6 +5179,9 @@ export function startAliceProxy(options = {}) {
 
   server.on('close', () => {
     clearInterval(sseHeartbeatTimer)
+    clearInterval(loopDelayResetTimer)
+    try { loopDelayMonitor.disable() } catch {}
+    clearAllProxyAgents()
     if (compatServer) { try { compatServer.close() } catch {} ; compatServer = null }
     for (const c of sseClients) { try { c.end() } catch {} }
     sseClients.clear()

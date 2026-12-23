@@ -22,6 +22,14 @@ export const LIFECYCLE = Object.freeze({
   DEAD: 'DEAD',
 })
 
+export class CapabilityDeniedError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'CapabilityDeniedError'
+    this.code = 'CAPABILITY_DENIED'
+  }
+}
+
 const FAULT_WINDOW_MS = 60_000
 const FAULT_MAX_HITS = 3
 const MAX_RECONCILE_ROUNDS = 16
@@ -175,12 +183,12 @@ export class Context {
     })
   }
 
-  /** 向内核提供命名服务（登记 owner 与单调 version，销毁时校验所有权后自动注销） */
-  provide(name, value) {
+  /** 向内核提供命名服务（登记 owner 与单调 version，支持 sealed 防篡改；销毁时校验所有权后自动注销并恢复下层栈） */
+  provide(name, value, opts = {}) {
     this._assertActive('provide')
     const svcName = String(name || '').trim()
     if (!svcName) throw new Error('provide(name): service name required')
-    const record = this.kernel._registerService(svcName, value, this)
+    const record = this.kernel._registerService(svcName, value, this, opts)
     this._provided.add(svcName)
     return this.onDispose(() => {
       this._provided.delete(svcName)
@@ -200,23 +208,40 @@ export class Context {
   /**
    * 声明式响应式依赖注入：
    *  - 若 deps 全部就绪则调度挂载子 Context，并把解析好的服务对象挂载到子 Context 的代理视图或作为第二参数传入；
-   *  - 若任一依赖被注销或升级版本，自动先 dispose 旧子 Context，依赖全部再次就绪后自动重挂！
+   *  - 若任一 required 依赖被注销或升级版本，自动先 dispose 旧子 Context，依赖全部再次就绪后自动重挂；
+   *  - optional 依赖不阻塞激活，变更时仅原地更新代理视图而不销毁主 Fiber。
    */
-  inject(deps, callback) {
+  inject(deps, callback, opts = {}) {
     this._assertActive('inject')
-    const depList = Array.isArray(deps) ? deps.filter(Boolean).map(String) : [String(deps)].filter(Boolean)
-    const fiber = new Fiber(this.kernel, this, depList, callback)
+    let depList = []
+    let optionalList = Array.isArray(opts.optional) ? opts.optional.filter(Boolean).map(String) : []
+    if (Array.isArray(deps)) {
+      depList = deps.filter(Boolean).map(String)
+    } else if (deps && typeof deps === 'object') {
+      depList = Array.isArray(deps.required) ? deps.required.filter(Boolean).map(String) : []
+      if (Array.isArray(deps.optional)) {
+        optionalList = [...new Set([...optionalList, ...deps.optional.filter(Boolean).map(String)])]
+      }
+    } else if (deps) {
+      depList = [String(deps)].filter(Boolean)
+    }
+    const fiber = new Fiber(this.kernel, this, depList, callback, {
+      optional: optionalList,
+      onOptionalChange: typeof opts.onOptionalChange === 'function' ? opts.onOptionalChange : null,
+    })
     this.kernel._registerFiber(fiber)
     this.onDispose(() => fiber.dispose())
     return fiber
   }
 
-  /** 在当前作用域挂载一个子插件，返回 Fork 句柄（支持 dispose / update） */
+  /** 在当前作用域挂载一个子插件，返回 Fork 句柄（支持 dispose / update / meta.autoStart） */
   plugin(pluginDef, config = {}, meta = {}) {
     this._assertActive('plugin')
     const fork = new Fork(this.kernel, this, pluginDef, config, meta)
     this.onDispose(() => fork.dispose())
-    fork.start()
+    if (meta.autoStart !== false) {
+      fork.start()
+    }
     return fork
   }
 
@@ -255,15 +280,24 @@ export class Context {
 }
 
 export class Fiber {
-  constructor(kernel, parentCtx, deps, callback) {
+  constructor(kernel, parentCtx, deps, callback, opts = {}) {
     this.kernel = kernel
     this.parentCtx = parentCtx
     this.pluginId = parentCtx.pluginId
     this.deps = deps
+    const depSet = new Set(deps)
+    this.optionalDeps = Array.isArray(opts.optional)
+      ? [...new Set(opts.optional.filter(Boolean).map(String))].filter((d) => !depSet.has(d))
+      : []
+    this._trackedDeps = [...this.deps, ...this.optionalDeps]
+    this._onOptionalChange = typeof opts.onOptionalChange === 'function' ? opts.onOptionalChange : null
     this.callback = callback
     this.state = LIFECYCLE.PENDING
     this.subCtx = null
+    this.subCtxProxy = null
+    this._liveServices = null
     this.boundVersions = null
+    this.boundOptVersions = null
     this.generation = 0
     this.missingDeps = [...deps]
   }
@@ -271,9 +305,10 @@ export class Fiber {
   _collectDepSnapshot() {
     const missing = []
     const versions = []
+    const optVersions = []
     const services = Object.create(null)
     for (const name of this.deps) {
-      const rec = this.kernel._services.get(name)
+      const rec = this.kernel._getActiveServiceRec(name)
       if (!rec) {
         missing.push(name)
       } else {
@@ -281,15 +316,38 @@ export class Fiber {
         services[name] = rec.value
       }
     }
-    return { ready: missing.length === 0, missing, versions, services }
+    for (const name of this.optionalDeps) {
+      const rec = this.kernel._getActiveServiceRec(name)
+      if (rec) {
+        optVersions.push(rec.version)
+        services[name] = rec.value
+      } else {
+        optVersions.push(0)
+      }
+    }
+    return { ready: missing.length === 0, missing, versions, optVersions, services }
+  }
+
+  _sameArray(prev, next) {
+    if (!prev || prev.length !== next.length) return false
+    for (let i = 0; i < next.length; i++) {
+      if (prev[i] !== next[i]) return false
+    }
+    return true
   }
 
   _sameVersions(nextVersions) {
-    if (!this.boundVersions || this.boundVersions.length !== nextVersions.length) return false
-    for (let i = 0; i < nextVersions.length; i++) {
-      if (this.boundVersions[i] !== nextVersions[i]) return false
+    return this._sameArray(this.boundVersions, nextVersions)
+  }
+
+  _syncLiveServices(nextServices) {
+    if (!this._liveServices) return
+    for (const k of Object.keys(this._liveServices)) {
+      if (!(k in nextServices)) delete this._liveServices[k]
     }
-    return true
+    for (const [k, v] of Object.entries(nextServices)) {
+      this._liveServices[k] = v
+    }
   }
 
   reconcile() {
@@ -307,7 +365,19 @@ export class Fiber {
       this.state = LIFECYCLE.PENDING
       return
     }
-    if (this.subCtx && this._sameVersions(snap.versions)) return
+    if (this.subCtx && this._sameVersions(snap.versions)) {
+      if (!this._sameArray(this.boundOptVersions, snap.optVersions)) {
+        // 可选依赖变更：仅原地更新快照/代理，不销毁主 Fiber！
+        this._syncLiveServices(snap.services)
+        this.boundOptVersions = snap.optVersions
+        if (this._onOptionalChange) {
+          try { this._onOptionalChange(this.subCtxProxy, this._liveServices) } catch (err) {
+            this.kernel.recordPluginFault(this.pluginId, err, 'fiber:optional-change')
+          }
+        }
+      }
+      return
+    }
 
     // 先完整销毁旧子作用域，再按最新依赖版本重建
     this._teardownSub()
@@ -317,18 +387,23 @@ export class Fiber {
       pluginId: this.pluginId,
       id: `${this.pluginId}:fiber:${gen}`,
     })
-    // 把声明的依赖直接投影到子 Context 方便 Cordis 习惯写法 ctx.swordAp / ctx.ui / ctx.gateway
+    const liveServices = Object.create(null)
+    Object.assign(liveServices, snap.services)
+    // 把声明的 required 与 optional 依赖投影到子 Context，支持可选服务原地热同步
     const ctxProxy = new Proxy(child, {
       get(target, prop, receiver) {
-        if (typeof prop === 'string' && prop in snap.services) return snap.services[prop]
+        if (typeof prop === 'string' && prop in liveServices) return liveServices[prop]
         return Reflect.get(target, prop, receiver)
       },
     })
     this.subCtx = child
+    this.subCtxProxy = ctxProxy
+    this._liveServices = liveServices
     this.boundVersions = snap.versions
+    this.boundOptVersions = snap.optVersions
     this.state = LIFECYCLE.ACTIVE
     try {
-      const ret = this.callback(ctxProxy, snap.services)
+      const ret = this.callback(ctxProxy, liveServices)
       if (ret && typeof ret.then === 'function') {
         ret.then(
           () => {
@@ -353,7 +428,10 @@ export class Fiber {
     if (this.subCtx) {
       const old = this.subCtx
       this.subCtx = null
+      this.subCtxProxy = null
+      this._liveServices = null
       this.boundVersions = null
+      this.boundOptVersions = null
       old.dispose()
     }
   }
@@ -388,7 +466,16 @@ export class Fork {
     const raw = this.pluginDef?.inject
     if (Array.isArray(raw)) return raw.filter(Boolean).map(String)
     if (raw && typeof raw === 'object') {
-      return [...(raw.required || []), ...(raw.optional ? [] : [])].filter(Boolean).map(String)
+      return Array.isArray(raw.required) ? raw.required.filter(Boolean).map(String) : []
+    }
+    return []
+  }
+
+  get injectOptionalDeps() {
+    const raw = this.pluginDef?.inject
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.optional)) {
+      const reqSet = new Set(this.injectDeps)
+      return [...new Set(raw.optional.filter(Boolean).map(String))].filter((d) => !reqSet.has(d))
     }
     return []
   }
@@ -415,25 +502,42 @@ export class Fork {
       return false
     }
 
+    const deps = this.injectDeps
+    const optionalDeps = this.injectOptionalDeps
+    const provides = Array.isArray(this.pluginDef?.provides) ? this.pluginDef.provides : []
+
+    // 挂载前对全量已跟踪 Fork 跑依赖环检测（涵盖自环与多节点传递环）
+    const graphEntries = []
+    let seenSelf = false
+    for (const f of this.kernel._forks.values()) {
+      if (f.pluginId === this.pluginId) {
+        seenSelf = true
+        graphEntries.push({ id: this.pluginId, provides, deps })
+      } else {
+        graphEntries.push({
+          id: f.pluginId,
+          provides: Array.isArray(f.pluginDef?.provides) ? f.pluginDef.provides : [],
+          deps: f.injectDeps,
+        })
+      }
+    }
+    if (!seenSelf) graphEntries.push({ id: this.pluginId, provides, deps })
+    const cyc = this.kernel.detectDependencyCycle(graphEntries)
+    if (cyc && cyc.includes(this.pluginId)) {
+      this.lastError = `circular dependency detected for ${this.pluginId}: ${cyc.join(' -> ')}`
+      this.runtimeState = 'blocked'
+      return false
+    }
+
     const ctx = new Context(this.kernel, {
       parent: this.parentCtx,
       pluginId: this.pluginId,
       id: `fork:${this.pluginId}`,
     })
     this.ctx = ctx
-    const deps = this.injectDeps
 
-    if (deps.length > 0) {
-      // 检查潜在依赖环（若本插件声称提供的服务正好被其依赖链反指，则拒绝并保持 blocked）
-      const provides = Array.isArray(this.pluginDef?.provides) ? this.pluginDef.provides : []
-      if (provides.some((p) => deps.includes(p))) {
-        ctx.dispose()
-        this.ctx = null
-        this.lastError = `circular dependency detected for ${this.pluginId}`
-        this.runtimeState = 'blocked'
-        return false
-      }
-      this.fiber = ctx.inject(deps, (injectedCtx) => applyFn(injectedCtx, this.config))
+    if (deps.length > 0 || optionalDeps.length > 0) {
+      this.fiber = ctx.inject(deps, (injectedCtx) => applyFn(injectedCtx, this.config), { optional: optionalDeps })
       this.startedAt = Date.now()
       this._syncStateFromFiber()
       return true
@@ -480,9 +584,34 @@ export class Fork {
     }
   }
 
-  /** 配置变更热重建：不重新 import ESM 模块，仅销毁旧 Fork 上下文并以新配置重建 */
+  /** 配置变更热更新：若插件实现 onConfigUpdate 则原地更新不拆下游 Fiber；否则销毁旧上下文重建 */
   update(nextConfig = {}) {
+    const prevConfig = { ...this.config }
     this.config = { ...this.config, ...(nextConfig || {}) }
+    if (
+      this.desiredEnabled
+      && this.ctx
+      && this.ctx.state === LIFECYCLE.ACTIVE
+      && this.runtimeState === 'active'
+      && typeof this.pluginDef?.onConfigUpdate === 'function'
+    ) {
+      try {
+        const ret = this.pluginDef.onConfigUpdate(this.config, prevConfig, this.fiber?.subCtxProxy || this.ctx)
+        if (ret && typeof ret.then === 'function') {
+          ret.catch((err) => {
+            this.lastError = String(err?.message || err)
+            this.kernel.recordPluginFault(this.pluginId, err, 'fork:async-config-update')
+          })
+        }
+        this.lastError = ''
+        this.kernel.bumpRevision(`plugin:config:${this.pluginId}`)
+        return true
+      } catch (err) {
+        this.lastError = String(err?.message || err)
+        this.kernel.recordPluginFault(this.pluginId, err, 'fork:config-update')
+        return false
+      }
+    }
     const wasDesired = this.desiredEnabled
     this.stop({ keepDesired: true })
     if (wasDesired) return this.start()
@@ -518,10 +647,11 @@ export class Kernel {
     this._ctxSeq = 0
     this._svcVersionSeq = 0
     this._revision = 0
-    this._services = new Map()      // name -> { owner, value, version }
+    this._services = new Map()      // name -> Array<{ owner, value, version, sealed }> (stack, top = active)
     this._depIndex = new Map()      // name -> Set<Fiber>
     this._dirtyFibers = new Set()
     this._reconcileScheduled = false
+    this._reconcileMutations = null
     this._forks = new Map()         // pluginId -> Fork
     this._faults = new Map()        // pluginId -> { timestamps: number[], count: number, lastError: string, lastPhase: string, quarantined: boolean, quarantinedAt: number }
     this._onLog = typeof opts.log === 'function' ? opts.log : () => {}
@@ -539,41 +669,75 @@ export class Kernel {
     return this._revision
   }
 
+  _getActiveServiceRec(name) {
+    const stack = this._services.get(name)
+    if (!stack || stack.length === 0) return null
+    return stack[stack.length - 1]
+  }
+
   getService(name) {
-    return this._services.get(name)?.value
+    return this._getActiveServiceRec(name)?.value
   }
 
   hasService(name) {
-    return this._services.has(name)
+    const stack = this._services.get(name)
+    return Boolean(stack && stack.length > 0)
   }
 
   listServices() {
     const out = []
-    for (const [name, rec] of this._services) {
-      out.push({ name, owner: rec.owner.pluginId, version: rec.version })
+    for (const [name, stack] of this._services) {
+      if (!stack || stack.length === 0) continue
+      const rec = stack[stack.length - 1]
+      out.push({ name, owner: rec.owner.pluginId, version: rec.version, sealed: Boolean(rec.sealed), depth: stack.length })
     }
     return out
   }
 
-  _registerService(name, value, ownerCtx) {
+  _registerService(name, value, ownerCtx, opts = {}) {
+    let stack = this._services.get(name)
+    const cur = stack && stack.length > 0 ? stack[stack.length - 1] : null
+    if (cur && cur.sealed && ownerCtx.pluginId !== 'kernel' && cur.owner !== ownerCtx) {
+      throw new CapabilityDeniedError(
+        `Cannot override sealed service "${name}" owned by "${cur.owner.pluginId}" from plugin "${ownerCtx.pluginId}"`,
+      )
+    }
     const version = ++this._svcVersionSeq
-    const rec = { owner: ownerCtx, value, version }
-    this._services.set(name, rec)
+    const rec = { owner: ownerCtx, value, version, sealed: Boolean(opts.sealed) }
+    if (!stack) {
+      stack = []
+      this._services.set(name, stack)
+    }
+    stack.push(rec)
+    if (this._reconcileMutations && ownerCtx.pluginId && ownerCtx.pluginId !== 'kernel') {
+      this._reconcileMutations.set(ownerCtx.pluginId, (this._reconcileMutations.get(ownerCtx.pluginId) || 0) + 1)
+    }
     this._markDepDirty(name)
     this.bumpRevision(`service:provide:${name}`)
     return rec
   }
 
   _unregisterService(name, ownerCtx, version) {
-    const cur = this._services.get(name)
-    if (!cur || cur.owner !== ownerCtx || cur.version !== version) return
-    this._services.delete(name)
-    this._markDepDirty(name)
-    this.bumpRevision(`service:revoke:${name}`)
+    const stack = this._services.get(name)
+    if (!stack || stack.length === 0) return
+    const idx = stack.findIndex((r) => r.owner === ownerCtx && r.version === version)
+    if (idx < 0) return
+    const wasTop = idx === stack.length - 1
+    stack.splice(idx, 1)
+    if (stack.length === 0) {
+      this._services.delete(name)
+    }
+    if (wasTop) {
+      if (this._reconcileMutations && ownerCtx.pluginId && ownerCtx.pluginId !== 'kernel') {
+        this._reconcileMutations.set(ownerCtx.pluginId, (this._reconcileMutations.get(ownerCtx.pluginId) || 0) + 1)
+      }
+      this._markDepDirty(name)
+      this.bumpRevision(stack.length > 0 ? `service:restore:${name}` : `service:revoke:${name}`)
+    }
   }
 
   _registerFiber(fiber) {
-    for (const d of fiber.deps) {
+    for (const d of fiber._trackedDeps) {
       let set = this._depIndex.get(d)
       if (!set) {
         set = new Set()
@@ -586,7 +750,7 @@ export class Kernel {
   }
 
   _unregisterFiber(fiber) {
-    for (const d of fiber.deps) {
+    for (const d of fiber._trackedDeps) {
       const set = this._depIndex.get(d)
       if (set) {
         set.delete(fiber)
@@ -614,23 +778,121 @@ export class Kernel {
     })
   }
 
-  /** 同步冲刷全部待协调 Fiber（限制最大轮次防止循环震荡死循环） */
-  flush() {
-    let rounds = 0
-    while (this._dirtyFibers.size > 0 && rounds < MAX_RECONCILE_ROUNDS) {
-      rounds++
-      const batch = [...this._dirtyFibers]
-      this._dirtyFibers.clear()
-      for (const fiber of batch) {
-        fiber.reconcile()
-      }
-      for (const fork of this._forks.values()) {
-        fork._syncStateFromFiber()
+  /** 统计断开某插件服务对非自身订阅者的影响半径（用于震荡环最小爆破半径破环） */
+  _estimateBlastRadius(pluginId) {
+    const affected = new Set()
+    for (const [svcName, stack] of this._services) {
+      if (!stack || stack.length === 0) continue
+      const top = stack[stack.length - 1]
+      if (top.owner.pluginId !== pluginId) continue
+      const waiters = this._depIndex.get(svcName)
+      if (!waiters) continue
+      for (const f of waiters) {
+        if (f.pluginId && f.pluginId !== pluginId) affected.add(f.pluginId)
       }
     }
-    if (this._dirtyFibers.size > 0) {
-      this._onLog(`KERNEL-RECONCILE-LIMIT exceeded rounds=${MAX_RECONCILE_ROUNDS} pending=${this._dirtyFibers.size}`)
-      this._dirtyFibers.clear()
+    return affected.size
+  }
+
+  /** 将指定插件以 reconcile oscillation cycle 定向熔断隔离 */
+  _quarantineOscillator(pid) {
+    const err = new Error('reconcile oscillation cycle')
+    const rec = this.recordPluginFault(pid, err, 'reconcile:oscillation')
+    if (!rec.quarantined) {
+      rec.quarantined = true
+      rec.quarantinedAt = Date.now()
+      this._onLog(`KERNEL-QUARANTINE plugin=${pid} reason=reconcile-oscillation`)
+      const fork = this._forks.get(pid)
+      if (fork) {
+        fork.runtimeState = 'quarantined'
+        fork.lastError = err.message
+        fork.stop({ keepDesired: true })
+        fork.runtimeState = 'quarantined'
+      }
+      this.bumpRevision(`plugin:quarantine:${pid}`)
+    }
+    for (const fiber of [...this._dirtyFibers]) {
+      if (fiber.pluginId === pid) {
+        try { fiber.dispose() } catch {}
+      }
+    }
+  }
+
+  /** 同步冲刷全部待协调 Fiber；若超过最大轮次则仅按变异计数定向熔断震荡源，保护无辜只读订阅者干净收敛 */
+  flush() {
+    const prevMutations = this._reconcileMutations
+    const mutations = prevMutations || new Map()
+    this._reconcileMutations = mutations
+    try {
+      let rounds = 0
+      while (this._dirtyFibers.size > 0 && rounds < MAX_RECONCILE_ROUNDS) {
+        rounds++
+        const batch = [...this._dirtyFibers]
+        this._dirtyFibers.clear()
+        for (const fiber of batch) {
+          fiber.reconcile()
+        }
+        for (const fork of this._forks.values()) {
+          fork._syncStateFromFiber()
+        }
+      }
+      if (this._dirtyFibers.size > 0) {
+        // 仅筛选本次调和周期内高频变异服务（count >= 2）的震荡源，绝不误伤只读 bystander
+        const candidates = [...mutations.entries()]
+          .filter(([pid, count]) => pid && pid !== 'kernel' && count >= 2 && !this.isQuarantined(pid))
+        candidates.sort((a, b) => {
+          const blastDiff = this._estimateBlastRadius(a[0]) - this._estimateBlastRadius(b[0])
+          if (blastDiff !== 0) return blastDiff
+          return b[1] - a[1]
+        })
+
+        this._onLog(
+          `KERNEL-RECONCILE-LIMIT exceeded rounds=${MAX_RECONCILE_ROUNDS} pending=${this._dirtyFibers.size} candidates=${candidates.map(([p, c]) => `${p}:${c}`).join(',') || 'none'}`,
+        )
+
+        if (candidates.length === 0) {
+          // 兜底：无高频服务变异记录时仅摘除残留 dirty fiber 防止死循环，绝不误隔离未变异插件
+          for (const fiber of [...this._dirtyFibers]) {
+            try { fiber.dispose() } catch {}
+          }
+          return
+        }
+
+        const quarantined = new Set()
+        // 按最小爆破半径逐个破环并尝试有界收尾协调（最多 4 轮），直到系统收敛或候选用尽
+        for (const [pid] of candidates) {
+          if (this._dirtyFibers.size === 0) break
+          if (quarantined.has(pid)) continue
+          quarantined.add(pid)
+          this._quarantineOscillator(pid)
+          let settleRounds = 0
+          while (this._dirtyFibers.size > 0 && settleRounds < 4) {
+            settleRounds++
+            const settleBatch = [...this._dirtyFibers]
+            this._dirtyFibers.clear()
+            for (const fiber of settleBatch) {
+              if (quarantined.has(fiber.pluginId)) continue
+              fiber.reconcile()
+            }
+            for (const fork of this._forks.values()) {
+              fork._syncStateFromFiber()
+            }
+          }
+          if (this._dirtyFibers.size === 0) break
+        }
+
+        if (this._dirtyFibers.size > 0) {
+          for (const fiber of [...this._dirtyFibers]) {
+            if (quarantined.has(fiber.pluginId)) {
+              try { fiber.dispose() } catch {}
+            } else {
+              this._dirtyFibers.delete(fiber)
+            }
+          }
+        }
+      }
+    } finally {
+      this._reconcileMutations = prevMutations
     }
   }
 

@@ -34,13 +34,28 @@ export function createBodyWorkerPool({
   taskTimeoutMs = 15000,
   maxPending = 8,
   maxQueueBytes = 48 * 1024 * 1024,
+  maxTasksPerWorker = 500,
 } = {}) {
   const workers = []
   const pending = new Map() // id -> { resolve, reject, timer, worker, bytes }
+  const workerTasks = new WeakMap()
+  const retiringWorkers = new WeakSet()
   let pendingBytes = 0
   let rr = 0
   let seq = 0
   let closed = false
+
+  const removeWorker = (w) => {
+    const idx = workers.indexOf(w)
+    if (idx !== -1) workers.splice(idx, 1)
+  }
+
+  const hasPendingForWorker = (w) => {
+    for (const slot of pending.values()) {
+      if (slot.worker === w) return true
+    }
+    return false
+  }
 
   const settleWorkerTasks = (w, reason) => {
     for (const [id, slot] of pending) {
@@ -52,11 +67,19 @@ export function createBodyWorkerPool({
     }
   }
 
+  const maybeTerminateRetiring = (w) => {
+    if (retiringWorkers.has(w) && !hasPendingForWorker(w)) {
+      removeWorker(w)
+      w.terminate().catch(() => {})
+    }
+  }
+
   const spawnWorker = () => {
     const scriptPath = resolveWorkerScript()
     if (!scriptPath) throw new Error('worker-script-unavailable')
     const w = new Worker(scriptPath)
     w.unref()
+    workerTasks.set(w, 0)
     w.on('message', (msg) => {
       const slot = pending.get(msg.id)
       if (!slot) return
@@ -65,15 +88,20 @@ export function createBodyWorkerPool({
       clearTimeout(slot.timer)
       if (msg.ok) slot.resolve(msg)
       else slot.reject(new Error(msg.error || 'worker-task-failed'))
+      const count = (workerTasks.get(w) || 0) + 1
+      workerTasks.set(w, count)
+      if (maxTasksPerWorker > 0 && count >= maxTasksPerWorker) {
+        retiringWorkers.add(w)
+        removeWorker(w)
+      }
+      maybeTerminateRetiring(w)
     })
     w.on('error', (err) => {
-      const idx = workers.indexOf(w)
-      if (idx !== -1) workers.splice(idx, 1)
+      removeWorker(w)
       settleWorkerTasks(w, `worker-error:${err?.message || 'unknown'}`)
     })
     w.on('exit', (code) => {
-      const idx = workers.indexOf(w)
-      if (idx !== -1) workers.splice(idx, 1)
+      removeWorker(w)
       settleWorkerTasks(w, `worker-exit:${code}`)
     })
     workers.push(w)
@@ -94,17 +122,34 @@ export function createBodyWorkerPool({
     }
     return new Promise((resolve, reject) => {
       const id = ++seq
-      const w = pickWorker()
+      let w
+      try {
+        w = pickWorker()
+      } catch (err) {
+        reject(err)
+        return
+      }
       pendingBytes += bytes
       const timer = setTimeout(() => {
         if (!pending.has(id)) return
-        pending.delete(id)
-        pendingBytes = Math.max(0, pendingBytes - bytes)
-        reject(new Error('worker-timeout'))
+        // 超时必须立即强杀并摘除卡死 Worker，结算其全部在途任务，防死循环占槽挂死！
+        removeWorker(w)
+        retiringWorkers.add(w)
+        settleWorkerTasks(w, 'worker-timeout')
+        w.terminate().catch(() => {})
       }, taskTimeoutMs)
       timer.unref?.()
       pending.set(id, { resolve, reject, timer, worker: w, bytes })
-      w.postMessage({ id, ...payload }, transfers)
+      try {
+        w.postMessage({ id, ...payload }, transfers)
+      } catch (err) {
+        if (pending.delete(id)) {
+          pendingBytes = Math.max(0, pendingBytes - bytes)
+        }
+        clearTimeout(timer)
+        maybeTerminateRetiring(w)
+        reject(err)
+      }
     })
   }
 

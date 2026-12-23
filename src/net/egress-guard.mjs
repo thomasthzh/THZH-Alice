@@ -11,7 +11,68 @@
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0', '::ffff:127.0.0.1'])
 
 export function normalizeHost(rawHost = '') {
-  return String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+}
+
+function canonicalizeHostViaUrl(rawHost = '') {
+  const h = normalizeHost(rawHost)
+  if (!h) return ''
+  try {
+    const candidate = h.includes(':') ? `[${h}]` : h
+    const u = new URL(`http://${candidate}`)
+    return normalizeHost(u.hostname)
+  } catch {
+    return h
+  }
+}
+
+function parseIpv4Octets(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!m) return null
+  const o = m.slice(1).map((n) => Number(n))
+  if (o.some((n) => n < 0 || n > 255)) return null
+  return o
+}
+
+function parseMappedIpv4FromIpv6(host) {
+  const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+  if (!m) {
+    const mDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(host)
+    return mDotted ? parseIpv4Octets(mDotted[1]) : null
+  }
+  const hi = parseInt(m[1], 16)
+  const lo = parseInt(m[2], 16)
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]
+}
+
+function isLoopbackOrUnspecifiedHost(rawHost = '') {
+  const host = canonicalizeHostViaUrl(rawHost)
+  if (!host) return false
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::') {
+    return true
+  }
+  if (LOOPBACK_HOSTS.has(host)) return true
+  const v4 = parseIpv4Octets(host) || parseMappedIpv4FromIpv6(host)
+  if (!v4) return false
+  return v4[0] === 127 || v4[0] === 0
+}
+
+/**
+ * 判定主机名/IP 是否属于危险出站目标（防环回 SSRF / 云元数据窃取 / DNS Rebinding）：
+ * 完整覆盖 localhost / 127.0.0.0/8 / 0.0.0.0/8 / ::1 / :: / ::ffff:127.0.0.0/104 / 169.254.0.0/16
+ * 以及经 WHATWG URL 规范化的整数 / 十六进制 / 八进制 / 简写 IPv4 变形。
+ */
+export function isUnsafeEgressHost(rawHost = '') {
+  const host = canonicalizeHostViaUrl(rawHost)
+  if (!host) return false
+  if (isLoopbackOrUnspecifiedHost(host)) return true
+  if (host === '169.254.169.254') return true
+  const v4 = parseIpv4Octets(host) || parseMappedIpv4FromIpv6(host)
+  if (v4) {
+    if (v4[0] === 127 || v4[0] === 0) return true
+    if (v4[0] === 169 && v4[1] === 254) return true
+  }
+  return false
 }
 
 export function sanitizeProxyUrl(rawUrl = '') {
@@ -30,14 +91,13 @@ export function sanitizeProxyUrl(rawUrl = '') {
 }
 
 /**
- * 判断代理 URL 是否指向爱丽丝自身监听端口（涵盖 IPv4 / localhost / ::1 / IPv4-mapped IPv6 与兼容端口）
+ * 判断代理 URL 是否指向爱丽丝自身监听端口（涵盖 127.0.0.0/8 / localhost / ::1 / IPv4-mapped IPv6 / 整数与十六进制 IPv4）
  */
 export function isSelfProxyUrl(proxyUrl, listenPorts = [50100, 18899]) {
   if (!proxyUrl) return false
   try {
     const u = new URL(String(proxyUrl).trim())
-    const host = normalizeHost(u.hostname)
-    if (!LOOPBACK_HOSTS.has(host)) return false
+    if (!isLoopbackOrUnspecifiedHost(u.hostname)) return false
     const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80))
     const ports = Array.isArray(listenPorts) ? listenPorts : [listenPorts]
     return ports.some((p) => Number(p) > 0 && Number(p) === port)

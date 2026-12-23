@@ -7,7 +7,7 @@
  *     支持动态选择模型、推理强度 (`low|medium|high|xhigh|ultra|max`)、单轮速度与审批权限 (`read|ask|strict|auto`)；
  *  2. Antigravity / DSH / MiniMax 线程：支持待办反馈草稿排队（`queue`）与一键交接胶囊，绝不破坏宿主数据库。
  */
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
@@ -128,9 +128,24 @@ export function createThreadActionBridge({ stateDir = '', onWorkChanged, onThrea
     emit(taskId)
 
     let child = null
+    let rl = null
     let settled = false
     let approvalTimer = null
     let turnTimer = null
+    const stderrBuf = []
+    let stderrBytes = 0
+    const MAX_STDERR_BYTES = 4096
+
+    const killChildTree = (proc) => {
+      if (!proc) return
+      if (process.platform === 'win32' && Number.isInteger(proc.pid) && proc.pid > 0) {
+        try {
+          execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 }, () => {})
+          return
+        } catch {}
+      }
+      try { proc.kill() } catch {}
+    }
 
     const finish = (state, note) => {
       if (settled) return
@@ -145,8 +160,9 @@ export function createThreadActionBridge({ stateDir = '', onWorkChanged, onThrea
       rec.stopFn = null
       rec.answerFn = null
       rec.updatedAt = Date.now()
+      try { rl?.close() } catch {}
       try { child?.stdin?.end() } catch {}
-      try { child?.kill() } catch {}
+      killChildTree(child)
       emit(taskId)
     }
 
@@ -157,6 +173,16 @@ export function createThreadActionBridge({ stateDir = '', onWorkChanged, onThrea
         windowsHide: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       })
+      if (child?.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', (chunk) => {
+          const text = String(chunk || '')
+          stderrBuf.push(text)
+          stderrBytes += text.length
+          while (stderrBytes > MAX_STDERR_BYTES && stderrBuf.length > 0) {
+            stderrBytes -= stderrBuf.shift().length
+          }
+        })
+      }
     } catch (e) {
       finish('error', `无法拉起 codex CLI：${e?.message || '请确认已安装 codex 并登录'}`)
       return { ok: false, error: rec.note, work: publicWork(taskId) }
@@ -187,7 +213,7 @@ export function createThreadActionBridge({ stateDir = '', onWorkChanged, onThrea
 
     let step = 1
     let resolvedThreadId = threadId
-    const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
 
     rl.on('line', (line) => {
       if (settled || !line.trim()) return

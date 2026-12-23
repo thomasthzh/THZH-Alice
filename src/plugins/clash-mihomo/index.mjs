@@ -45,6 +45,8 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
   let activeEndpoint = null
   let activeMeta = null
   let delayCache = new Map() // nodeName -> ms
+  const deadDedicatedAgents = new Set()
+  let lastFailReprobeAt = 0
 
   const loadPersistedRoutes = () => {
     if (!routeFile || !existsSync(routeFile)) return
@@ -137,6 +139,7 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
 
         groups.sort((a, b) => (b.isAliceDedicated - a.isAliceDedicated) || (a.name === 'GLOBAL' ? 1 : b.name === 'GLOBAL' ? -1 : 0))
         const dedicatedReady = ALICE_AGENT_LISTENERS.every((s) => groups.some((g) => g.name === s.group))
+        if (dedicatedReady) deadDedicatedAgents.clear()
         const defaultGroup = pickPreferredSelectorGroup(groups)
 
         lastSnapshot = {
@@ -208,10 +211,24 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
       return { proxyUrl: '', mode: 'direct', node: 'DIRECT' }
     }
     const mixedPort = lastSnapshot?.mixedPort || activeMeta?.mixedPort || 7897
-    if (lastSnapshot?.dedicatedListenersReady) {
+    if (lastSnapshot?.dedicatedListenersReady && !deadDedicatedAgents.has(id)) {
       return { proxyUrl: `http://127.0.0.1:${spec.port}`, mode: 'dedicated-listener', node: saved.node, group: spec.group }
     }
-    return { proxyUrl: `http://127.0.0.1:${mixedPort}`, mode: 'shared-selector', node: saved.node, group: saved.group }
+    return { proxyUrl: `http://127.0.0.1:${mixedPort}`, mode: deadDedicatedAgents.has(id) ? 'fallback-mixed' : 'shared-selector', node: saved.node, group: saved.group }
+  }
+
+  /** 专用监听器遇 ECONNREFUSED 等故障时标记失活，立即回退 mixedPort 并触发限频异步重探 */
+  function reportProxyFailure(agentId) {
+    const id = String(agentId || '').toLowerCase()
+    if (!id) return false
+    const wasDead = deadDedicatedAgents.has(id)
+    deadDedicatedAgents.add(id)
+    const now = Date.now()
+    if (now - lastFailReprobeAt >= 5000) {
+      lastFailReprobeAt = now
+      refreshTopology(true).catch(() => {})
+    }
+    return !wasDead
   }
 
   async function setAgentRoute({ agent, mode = 'clash-default', group = '', node = '' } = {}) {
@@ -293,6 +310,7 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
     version: '21.0.0',
     inject: ['ui'],
     provides: ['mihomo'],
+    reportProxyFailure,
     getMetrics() {
       return {
         connected: Boolean(lastSnapshot?.connected),
@@ -304,6 +322,7 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
       const api = Object.freeze({
         getStatus: (force = false) => refreshTopology(force),
         resolveProxyForAgent,
+        reportProxyFailure,
         setAgentRoute,
         pingNodes,
         installListeners: () => {

@@ -7,6 +7,7 @@
  *    原子备份并更新 ~/.dsh/profiles/desktop/cordis.patch.yml（安全停用冲突旧 dsh-pojia 条目 + 注入 alice-sword :50100/v1 Provider）；
  *  - 一键回滚 (uninstallDshBridge)：无损恢复备份配置，彻底移除 alice-sword-dsh 挂载。
  */
+import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,7 +24,7 @@ const BLOCK_END = '# <<< THZH-ALICE-SWORD-DSH END <<<'
 
 function atomicWriteText(filePath, content) {
   mkdirSync(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`
   writeFileSync(tmp, content, 'utf8')
   renameSync(tmp, filePath)
 }

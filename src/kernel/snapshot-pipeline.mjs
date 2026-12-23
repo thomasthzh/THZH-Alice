@@ -87,7 +87,7 @@ export function createSnapshotPipeline(opts = {}) {
     try {
       const data = buildSnapshotData()
       const prev = current
-      current = { data, refs: 0, retired: false, freed: false }
+      current = { data, refs: 0, firstAcquiredAt: 0, retired: false, freed: false }
       if (prev) {
         prev.retired = true
         if (prev.refs > 0) retiredSet.add(prev)
@@ -196,41 +196,60 @@ export function createSnapshotPipeline(opts = {}) {
     }
   }
 
-  /** 数据面热路径借出当前不可变快照（必须在 finally 中调用 release() 以支持旧快照零泄漏排空！） */
+  /** 数据面热路径借出当前不可变快照（严格 O(1) 无阻塞读取，必须在 finally 中调用 release() 以支持旧快照零泄漏排空！） */
   const acquire = () => {
-    if (dirtyQueued) compileNow()
     const holder = current
+    if (!holder) {
+      return { snapshot: null, acquiredAt: Date.now(), release() {} }
+    }
+    const acquiredAt = Date.now()
+    if (holder.refs === 0 || holder.firstAcquiredAt === 0) {
+      holder.firstAcquiredAt = acquiredAt
+    }
     holder.refs++
     let released = false
     return {
       snapshot: holder.data,
+      acquiredAt,
       release() {
         if (released) return
         released = true
         holder.refs = Math.max(0, holder.refs - 1)
+        if (holder.refs === 0) holder.firstAcquiredAt = 0
         collect(holder)
       },
     }
   }
 
-  /** 同步零分配读取当前最新冻结快照（适用于不跨 await 的短周期同步调用） */
-  const peek = () => {
-    if (dirtyQueued) compileNow()
-    return current.data
-  }
+  /** 同步零分配读取当前最新冻结快照（严格 O(1) 无阻塞，适用于不跨 await 的短周期同步调用） */
+  const peek = () => (current ? current.data : null)
 
-  const getStats = () => ({
-    version: current?.data?.version || 0,
-    registrySeq,
-    activeRefs: current?.refs || 0,
-    retiredPending: retiredSet.size,
-    compileCount,
-    compileErrors,
-    lastCompileError,
-    trackCount: tracks.size,
-    detectorCount: detectors.size,
-    hookCount: requestHooks.size,
-  })
+  const getStats = () => {
+    const now = Date.now()
+    let oldestRefAgeMs = 0
+    if (current && current.refs > 0 && current.firstAcquiredAt > 0) {
+      oldestRefAgeMs = Math.max(0, now - current.firstAcquiredAt)
+    }
+    for (const h of retiredSet) {
+      if (h.refs > 0 && h.firstAcquiredAt > 0) {
+        const age = now - h.firstAcquiredAt
+        if (age > oldestRefAgeMs) oldestRefAgeMs = age
+      }
+    }
+    return {
+      version: current?.data?.version || 0,
+      registrySeq,
+      activeRefs: current?.refs || 0,
+      retiredPending: retiredSet.size,
+      oldestRefAgeMs,
+      compileCount,
+      compileErrors,
+      lastCompileError,
+      trackCount: tracks.size,
+      detectorCount: detectors.size,
+      hookCount: requestHooks.size,
+    }
+  }
 
   return {
     registerTrack,
@@ -243,6 +262,7 @@ export function createSnapshotPipeline(opts = {}) {
     dispose() {
       disposed = true
       dirtyQueued = false
+      current = null
       tracks.clear()
       detectors.clear()
       requestHooks.clear()

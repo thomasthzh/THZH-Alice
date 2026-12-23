@@ -1,5 +1,10 @@
-/* THZH：上吧爱丽丝！v15.1 — 独立全局 Command Palette Modal（全 5 Tab + Vibe 看板 + 网络测速 + 端口直达 + 事件委托） */
-import { copyTextSafe, escHtml } from '../dom-patch.mjs'
+/* THZH：上吧爱丽丝！v23.0 — 独立全局 Command Palette Modal（全 6 Tab + 动态插件命令 + 两步 kill 确认 + 焦点归还 + aria-activedescendant + IME 守卫） */
+import { copyTextSafe, escHtml, humanizeError } from '../dom-patch.mjs'
+
+function formatPaletteErr(raw) {
+  const h = humanizeError(raw)
+  return `${h.title}：${h.cause}`
+}
 
 export function createCommandPalette({ store, transport }) {
   const mask = document.createElement('div')
@@ -14,11 +19,17 @@ export function createCommandPalette({ store, transport }) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'al-palette-in'
-  input.placeholder = '输入端口号 (如 5173) 直接打开/复制/停止，或输入 实弹自检 / 战报 / 切页...'
+  input.placeholder = '输入端口号 (如 5173) 直接打开/复制/停止，或输入 插件 / 自检 / 战报 / 切页...'
   input.setAttribute('aria-label', '搜索命令')
+  input.setAttribute('role', 'combobox')
+  input.setAttribute('aria-autocomplete', 'list')
+  input.setAttribute('aria-expanded', 'false')
+  input.setAttribute('aria-controls', 'al-palette-list')
 
   const list = document.createElement('div')
   list.className = 'al-palette-list'
+  list.id = 'al-palette-list'
+  list.setAttribute('role', 'listbox')
 
   dlg.append(input, list)
   mask.appendChild(dlg)
@@ -28,6 +39,9 @@ export function createCommandPalette({ store, transport }) {
     store.setTab(id)
     transport.refreshActiveTab(false)
   }
+
+  let confirmKillKey = ''
+  let prevFocusEl = null
 
   const buildCommands = (state) => {
     const port = state.agentsSnap?.port || 50100
@@ -44,7 +58,7 @@ export function createCommandPalette({ store, transport }) {
           transport.refreshAgents()
           transport.refreshNetwork(false)
           if (r?.ok) store.showToast(`自检完成：${r.summary || '全链路就绪'}`)
-          else store.showToast('自检失败：' + (r?.error || '内核不可达'))
+          else store.showToast(`自检失败 — ${formatPaletteErr(r?.error)}`)
         },
       },
       {
@@ -53,8 +67,8 @@ export function createCommandPalette({ store, transport }) {
         hint: '战报 ↗',
         run: async () => {
           const url = `http://127.0.0.1:${port}/__alice/report`
-          await transport.postAction('/__alice/open', { kind: 'url', value: url })
-          store.showToast('已在浏览器打开穿甲实弹战报')
+          const r = await transport.postAction('/__alice/open', { kind: 'url', value: url })
+          store.showToast(r?.ok !== false ? '已在浏览器打开穿甲实弹战报' : `打开失败 — ${formatPaletteErr(r?.error)}`)
         },
       },
       { id: 'tab-tasks', label: '前往 01 · 会话与工作看板', hint: 'Alt+1', run: () => goTab('tasks') },
@@ -70,10 +84,11 @@ export function createCommandPalette({ store, transport }) {
           transport.refreshActiveTab(false)
         },
       },
-      { id: 'tab-ops', label: '前往 02 · Vibe 端口与服务栈', hint: 'Alt+2', run: () => goTab('ops') },
-      { id: 'tab-network', label: '前往 03 · 网络一体化与绕过', hint: 'Alt+3', run: () => goTab('network') },
-      { id: 'tab-tokens', label: '前往 04 · Token 遥测与品质账本', hint: 'Alt+4', run: () => goTab('tokens') },
-      { id: 'tab-settings', label: '前往 05 · 引擎矩阵与控制', hint: 'Alt+5', run: () => goTab('settings') },
+      { id: 'tab-ops', label: '前往 02 · 端口与服务', hint: 'Alt+2', run: () => goTab('ops') },
+      { id: 'tab-network', label: '前往 03 · 网络与分流', hint: 'Alt+3', run: () => goTab('network') },
+      { id: 'tab-tokens', label: '前往 04 · 用量统计与遥测', hint: 'Alt+4', run: () => goTab('tokens') },
+      { id: 'tab-armory', label: '前往 05 · 武装舱·插件', hint: 'Alt+5', run: () => goTab('armory') },
+      { id: 'tab-settings', label: '前往 06 · 引擎与控制', hint: 'Alt+6', run: () => goTab('settings') },
       {
         id: 'probe-network',
         label: '立即执行全链路网络测速与出口地域诊断',
@@ -116,7 +131,7 @@ export function createCommandPalette({ store, transport }) {
           store.setTab('settings')
           const r = await transport.postAction('/__alice/agents/l5-patch', { apply: false })
           store.setUi({ l5Preview: r }, 'agents')
-          store.showToast(r?.ok ? `L5 自检完成：待清理 ${r.plannedEdits || 0} 处` : (r?.error || 'L5 自检完成'))
+          store.showToast(r?.ok ? `L5 自检完成：待清理 ${r.plannedEdits || 0} 处` : `L5 自检异常 — ${formatPaletteErr(r?.error)}`)
         },
       },
       {
@@ -130,10 +145,18 @@ export function createCommandPalette({ store, transport }) {
           store.showToast('正在扫描本机 Codex / Antigravity MCP 配置...')
         },
       },
-      { id: 'theme-light', label: '切换主题：暖纸松烟墨 (Archive Paper)', hint: '外观', run: () => { store.setThemeMode('light'); transport.broadcastTheme('light') } },
-      { id: 'theme-dark', label: '切换主题：深空石板 (Obsidian Dark)', hint: '外观', run: () => { store.setThemeMode('dark'); transport.broadcastTheme('dark') } },
-      { id: 'theme-auto', label: '切换主题：跟随系统明暗 (Auto)', hint: '外观', run: () => { store.setThemeMode('auto'); transport.broadcastTheme('auto') } },
-      { id: 'reload', label: '热重载代理配置与低熵内核帧', hint: '内核', run: async () => { const r = await transport.postAction('/__alice/reload', {}); store.showToast(r?.ok ? '已完成热重载' : '热重载失败') } },
+      { id: 'theme-light', label: '切换主题：浅色模式', hint: '外观', run: () => { store.setThemeMode('light'); transport.broadcastTheme('light') } },
+      { id: 'theme-dark', label: '切换主题：深色模式', hint: '外观', run: () => { store.setThemeMode('dark'); transport.broadcastTheme('dark') } },
+      { id: 'theme-auto', label: '切换主题：跟随系统明暗', hint: '外观', run: () => { store.setThemeMode('auto'); transport.broadcastTheme('auto') } },
+      {
+        id: 'reload',
+        label: '热重载代理配置与低熵内核帧',
+        hint: '内核',
+        run: async () => {
+          const r = await transport.postAction('/__alice/reload', {})
+          store.showToast(r?.ok ? '已完成热重载' : `热重载失败 — ${formatPaletteErr(r?.error)}`)
+        },
+      },
       {
         id: 'copy-codex',
         label: `复制 Codex / Astra 6.2 统一接入配置 (:${port})`,
@@ -146,6 +169,29 @@ export function createCommandPalette({ store, transport }) {
       },
     ]
 
+    // 动态消费插件 UIRegistry 注册的命令（manifest.commands）
+    const extCommands = Array.isArray(state.pluginsSnap?.manifest?.commands)
+      ? state.pluginsSnap.manifest.commands
+      : []
+    for (const ec of extCommands) {
+      if (!ec || !ec.id || !ec.title) continue
+      cmds.push({
+        id: `ext-cmd-${ec.id}`,
+        label: ec.title,
+        hint: ec.subtitle || (ec.owner ? `插件 · ${ec.owner}` : '插件命令'),
+        run: async () => {
+          if (ec.tab) {
+            goTab(ec.tab)
+          }
+          if (ec.action && ec.action.startsWith('/__alice/')) {
+            const r = await transport.postAction(ec.action, {})
+            if (r?.ok) store.showToast(`${ec.title} 完成${r.summary ? '：' + r.summary : ''}`)
+            else store.showToast(`${ec.title} 失败 — ${formatPaletteErr(r?.error)}`)
+          }
+        },
+      })
+    }
+
     for (const s of (state.opsSnap?.services || []).slice(0, 10)) {
       const url = s.url || `http://127.0.0.1:${s.port}`
       cmds.push({
@@ -153,8 +199,8 @@ export function createCommandPalette({ store, transport }) {
         label: `打开端口 :${s.port} · ${s.title || s.name}`,
         hint: `${s.stack || '端口'} · 打开 ↗`,
         run: async () => {
-          await transport.postAction('/__alice/open', { kind: 'url', value: url })
-          store.showToast('已在浏览器打开 ' + url)
+          const r = await transport.postAction('/__alice/open', { kind: 'url', value: url })
+          store.showToast(r?.ok !== false ? '已在浏览器打开 ' + url : `打开失败 — ${formatPaletteErr(r?.error)}`)
         },
       })
       cmds.push({
@@ -167,13 +213,33 @@ export function createCommandPalette({ store, transport }) {
         },
       })
       if (!s.self && !s.protected && s.pid) {
+        const killId = 'port-stop-' + s.port + '-' + s.pid
+        const isArmed = confirmKillKey === killId
         cmds.push({
-          id: 'port-stop-' + s.port + '-' + s.pid,
-          label: `停止进程 :${s.port} · ${s.title || s.name} (PID ${s.pid})`,
-          hint: '停止',
+          id: killId,
+          label: isArmed
+            ? `确认终止？ :${s.port} · ${s.title || s.name} (PID ${s.pid})`
+            : `停止进程 :${s.port} · ${s.title || s.name} (PID ${s.pid})`,
+          hint: isArmed ? '再按 Enter 执行' : '两步确认',
+          keepOpen: !isArmed,
+          danger: isArmed,
           run: async () => {
-            const r = await transport.postAction('/__alice/kill', { pid: s.pid })
-            store.showToast(r?.ok ? `已停止 PID ${s.pid} (:${s.port})` : `停止失败：${r?.error || '受保护'}`)
+            if (confirmKillKey !== killId) {
+              confirmKillKey = killId
+              store.showToast(`危险操作：再次点击或按 Enter 确认终止 PID ${s.pid} (:${s.port})`)
+              store.notify('palette')
+              return
+            }
+            confirmKillKey = ''
+            const r = await transport.postAction('/__alice/ops/kill', {
+              pid: s.pid,
+              startTime: s.startTime || '',
+            })
+            store.showToast(
+              r?.ok
+                ? `已优雅终止 PID ${s.pid} (:${s.port})`
+                : `停止失败 — ${formatPaletteErr(r?.error)}`,
+            )
             transport.refreshOps(true)
           },
         })
@@ -198,11 +264,30 @@ export function createCommandPalette({ store, transport }) {
   let currentMatches = []
   let lastRenderSig = ''
 
-  const close = () => store.setUi({ paletteOpen: false, paletteQuery: '', paletteActiveIdx: 0 }, 'palette')
+  const restoreFocus = () => {
+    const target = prevFocusEl
+    prevFocusEl = null
+    if (target && target !== input && typeof target.focus === 'function') {
+      try {
+        if (target.isConnected !== false) target.focus()
+      } catch {}
+    }
+  }
+
+  const close = () => {
+    confirmKillKey = ''
+    store.setUi({ paletteOpen: false, paletteQuery: '', paletteActiveIdx: 0 }, 'palette')
+    restoreFocus()
+  }
 
   const execCommand = (cmd) => {
+    if (!cmd || typeof cmd.run !== 'function') return
+    if (cmd.keepOpen) {
+      cmd.run()
+      return
+    }
     close()
-    if (cmd && typeof cmd.run === 'function') cmd.run()
+    cmd.run()
   }
 
   mask.addEventListener('mousedown', (e) => {
@@ -216,17 +301,30 @@ export function createCommandPalette({ store, transport }) {
   })
 
   input.addEventListener('input', (e) => {
+    confirmKillKey = ''
     store.setUi({ paletteQuery: e.target.value, paletteActiveIdx: 0 }, 'palette')
   })
 
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); close(); return }
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      if (confirmKillKey) {
+        confirmKillKey = ''
+        store.notify('palette')
+        return
+      }
+      close()
+      return
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
+      confirmKillKey = ''
       const next = (store.state.ui.paletteActiveIdx + 1) % Math.max(1, currentMatches.length)
       store.setUi({ paletteActiveIdx: next }, 'palette')
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
+      confirmKillKey = ''
       const len = Math.max(1, currentMatches.length)
       const next = (store.state.ui.paletteActiveIdx - 1 + len) % len
       store.setUi({ paletteActiveIdx: next }, 'palette')
@@ -245,12 +343,23 @@ export function createCommandPalette({ store, transport }) {
     render(state) {
       const open = Boolean(state.ui.paletteOpen)
       mask.classList.toggle('is-hidden', !open)
-      if (!open) { wasOpen = false; lastRenderSig = ''; return }
+      input.setAttribute('aria-expanded', open ? 'true' : 'false')
+      if (!open) {
+        if (wasOpen) {
+          wasOpen = false
+          confirmKillKey = ''
+          lastRenderSig = ''
+          input.removeAttribute('aria-activedescendant')
+          restoreFocus()
+        }
+        return
+      }
 
       if (!wasOpen) {
         wasOpen = true
+        prevFocusEl = document.activeElement
         input.value = state.ui.paletteQuery || ''
-        requestAnimationFrame(() => input.focus())
+        try { input.focus() } catch {}
       }
 
       const q = String(state.ui.paletteQuery || '').trim().toLowerCase()
@@ -258,13 +367,17 @@ export function createCommandPalette({ store, transport }) {
       currentMatches = q ? all.filter((c) => (c.label + ' ' + c.hint).toLowerCase().includes(q)) : all
       const activeIdx = Math.min(state.ui.paletteActiveIdx || 0, Math.max(0, currentMatches.length - 1))
 
-      const sig = JSON.stringify([q, activeIdx, currentMatches.map((c) => c.id + ':' + c.label)])
+      const activeOptId = currentMatches[activeIdx] ? `al-pal-opt-${activeIdx}` : ''
+      if (activeOptId) input.setAttribute('aria-activedescendant', activeOptId)
+      else input.removeAttribute('aria-activedescendant')
+
+      const sig = JSON.stringify([q, activeIdx, confirmKillKey, currentMatches.map((c) => c.id + ':' + c.label + ':' + (c.danger ? 1 : 0))])
       if (sig === lastRenderSig) return
       lastRenderSig = sig
 
       list.innerHTML = currentMatches.length
         ? currentMatches.map((c, idx) => `
-            <button type="button" class="al-palette-item ${idx === activeIdx ? 'is-active' : ''}" data-pidx="${idx}">
+            <button type="button" id="al-pal-opt-${idx}" role="option" aria-selected="${idx === activeIdx ? 'true' : 'false'}" class="al-palette-item ${idx === activeIdx ? 'is-active' : ''} ${c.danger ? 'is-danger' : ''}" data-pidx="${idx}">
               <span>${escHtml(c.label)}</span>
               <small>${escHtml(c.hint)}</small>
             </button>

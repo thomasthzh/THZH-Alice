@@ -47,35 +47,57 @@ export function isSafeRepoRelPath(rel = '') {
   return true
 }
 
-function runGit(rootPath, args, timeoutMs = 5500) {
-  return new Promise((resolve) => {
-    if (!rootPath || !existsSync(rootPath)) {
-      resolve({ ok: false, stdout: '', error: '工作区目录不存在' })
-      return
-    }
-    const baseArgs = [
-      '--no-optional-locks',
-      '--literal-pathspecs',
-      '-c', 'core.fsmonitor=false',
-      '-c', 'color.ui=false',
-      '-c', 'core.quotePath=false',
-      '-c', 'diff.renames=false',
-      ...args,
-    ]
-    execFile('git', baseArgs, {
-      cwd: rootPath,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      windowsHide: true,
-      maxBuffer: MAX_GIT_STDOUT,
-    }, (err, stdout) => {
-      if (err) {
-        resolve({ ok: false, stdout: String(stdout || ''), error: err.code === 'ENOENT' ? '未检测到 Git' : '非 Git 仓库或无权限' })
-        return
-      }
-      resolve({ ok: true, stdout: String(stdout || ''), error: '' })
+const MAX_CONCURRENT_GIT = 2
+let gitRunning = 0
+const gitWaiters = []
+
+function acquireGitSlot() {
+  if (gitRunning < MAX_CONCURRENT_GIT) {
+    gitRunning++
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => gitWaiters.push(resolve))
+}
+
+function releaseGitSlot() {
+  const next = gitWaiters.shift()
+  if (next) next()
+  else gitRunning = Math.max(0, gitRunning - 1)
+}
+
+async function runGit(rootPath, args, timeoutMs = 5500) {
+  if (!rootPath || !existsSync(rootPath)) {
+    return { ok: false, stdout: '', error: '工作区目录不存在' }
+  }
+  await acquireGitSlot()
+  try {
+    return await new Promise((resolve) => {
+      const baseArgs = [
+        '--no-optional-locks',
+        '--literal-pathspecs',
+        '-c', 'core.fsmonitor=false',
+        '-c', 'color.ui=false',
+        '-c', 'core.quotePath=false',
+        '-c', 'diff.renames=false',
+        ...args,
+      ]
+      execFile('git', baseArgs, {
+        cwd: rootPath,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: MAX_GIT_STDOUT,
+      }, (err, stdout) => {
+        if (err) {
+          resolve({ ok: false, stdout: String(stdout || ''), error: err.code === 'ENOENT' ? '未检测到 Git' : '非 Git 仓库或无权限' })
+          return
+        }
+        resolve({ ok: true, stdout: String(stdout || ''), error: '' })
+      })
     })
-  })
+  } finally {
+    releaseGitSlot()
+  }
 }
 
 function parseNumstat(raw) {

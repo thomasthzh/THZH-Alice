@@ -134,11 +134,23 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     },
   }
 
+  const BUILTIN_TABS = ['tasks', 'ops', 'network', 'tokens', 'armory', 'settings']
   const listeners = new Set()
   const notify = (slice = 'all') => {
-    for (const fn of listeners) {
-      try { fn(state, slice) } catch {}
+    for (const entry of listeners) {
+      if (entry.slices && slice !== 'all' && !entry.slices.has(slice)) continue
+      try { entry.fn(state, slice) } catch {}
     }
+  }
+
+  const isAllowedTab = (tab) => {
+    if (!tab || typeof tab !== 'string') return false
+    if (BUILTIN_TABS.includes(tab)) return true
+    const extraTabs = state.pluginsSnap?.manifest?.tabs
+    if (Array.isArray(extraTabs)) {
+      return extraTabs.some((t) => t && t.id === tab)
+    }
+    return false
   }
 
   const setUi = (patch, slice = 'ui') => {
@@ -186,16 +198,20 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
 
   return {
     state,
-    subscribe(fn) {
-      listeners.add(fn)
-      return () => listeners.delete(fn)
+    subscribe(fn, slices = null) {
+      const sliceSet = Array.isArray(slices) && slices.length > 0
+        ? new Set(slices)
+        : (typeof slices === 'string' && slices && slices !== 'all' ? new Set([slices]) : null)
+      const entry = { fn, slices: sliceSet }
+      listeners.add(entry)
+      return () => listeners.delete(entry)
     },
     notify,
     setUi,
     setThemeMode,
     showToast,
     setTab(tab) {
-      if (!['tasks', 'ops', 'network', 'tokens', 'armory', 'settings'].includes(tab)) return
+      if (!isAllowedTab(tab)) return
       if (state.ui.tab !== tab) {
         state.ui.tab = tab
         if (state.ui.layout === 'console') {

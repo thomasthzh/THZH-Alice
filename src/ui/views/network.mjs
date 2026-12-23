@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v21.0 — 视图 03: Clash Verge/Mihomo 单 Agent 独立节点路由 + 网络一体化诊断与地域绕过 */
-import { escHtml, fmtAge } from '../dom-patch.mjs'
+import { escHtml, fmtAge, humanizeError } from '../dom-patch.mjs'
 import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function modeLabel(mode) {
@@ -17,6 +17,30 @@ function delayTone(ms) {
 }
 
 export function createNetworkView({ store, transport }) {
+  const formatNetErr = (raw) => {
+    const h = humanizeError(raw)
+    return `${h.title}：${h.cause}`
+  }
+  const routeSwitchSeq = new Map()
+  const clashSwitchSeq = new Map()
+  const routeAbortMap = new Map()
+  const clashAbortMap = new Map()
+  const postWithAbort = async (path, body, cancelKey, abortMap) => {
+    const prev = abortMap.get(cancelKey)
+    if (prev) {
+      try { prev.abort() } catch {}
+    }
+    const ac = typeof AbortController === 'function' ? new AbortController() : null
+    if (ac) abortMap.set(cancelKey, ac)
+    try {
+      if (typeof transport.fetchJson === 'function') {
+        return await transport.fetchJson(path, { method: 'POST', body, cancelKey })
+      }
+      return await transport.postAction(path, body)
+    } finally {
+      if (ac && abortMap.get(cancelKey) === ac) abortMap.delete(cancelKey)
+    }
+  }
   const root = document.createElement('div')
   root.className = 'al-view-network'
   root.style.display = 'flex'
@@ -63,7 +87,7 @@ export function createNetworkView({ store, transport }) {
       }
       store.notify('mihomo')
       const okCnt = r?.delays ? Object.values(r.delays).filter((v) => typeof v === 'number' && v > 0).length : 0
-      store.showToast(r?.ok ? `Mihomo 节点测速完成（${okCnt} 个节点可用）` : `测速失败：${r?.error || 'Mihomo 未在线'}`)
+      store.showToast(r?.ok ? `Mihomo 节点测速完成（${okCnt} 个节点可用）` : `测速失败 — ${formatNetErr(r?.error || 'Mihomo 未在线')}`)
       return
     }
     const refreshBtn = e.target.closest('[data-act="mihomo-refresh"]')
@@ -78,7 +102,7 @@ export function createNetworkView({ store, transport }) {
       const r = await transport.postAction('/__alice/mihomo/install-listeners', {})
       installBtn.disabled = false
       await transport.refreshMihomo(true)
-      store.showToast(r?.ok ? (r.message || '已写入 5 端并发独立分流脚本，请在 Clash Verge 刷新配置生效') : `写入失败：${r?.error || 'unknown'}`)
+      store.showToast(r?.ok ? (r.message || '已写入 5 端并发独立分流脚本，请在 Clash Verge 刷新配置生效') : `写入失败 — ${formatNetErr(r?.error)}`)
       return
     }
     const uninstallBtn = e.target.closest('[data-act="mihomo-uninstall-listeners"]')
@@ -87,7 +111,7 @@ export function createNetworkView({ store, transport }) {
       const r = await transport.postAction('/__alice/mihomo/uninstall-listeners', {})
       uninstallBtn.disabled = false
       await transport.refreshMihomo(true)
-      store.showToast(r?.ok ? (r.message || '已恢复 Clash Verge 原始扩展脚本') : `卸载失败：${r?.error || 'unknown'}`)
+      store.showToast(r?.ok ? (r.message || '已恢复 Clash Verge 原始扩展脚本') : `卸载失败 — ${formatNetErr(r?.error)}`)
     }
   })
 
@@ -103,9 +127,10 @@ export function createNetworkView({ store, transport }) {
     } else if (rawVal.startsWith('node:')) {
       payload = { agent, mode: 'node', node: rawVal.slice(5) }
     }
-    sel.disabled = true
-    const r = await transport.postAction('/__alice/mihomo/route', payload)
-    sel.disabled = false
+    const seq = (routeSwitchSeq.get(agent) || 0) + 1
+    routeSwitchSeq.set(agent, seq)
+    const r = await postWithAbort('/__alice/mihomo/route', payload, `mihomo-route:${agent}`, routeAbortMap)
+    if (r?.aborted || routeSwitchSeq.get(agent) !== seq) return
     if (r?.ok) {
       sel.dataset.prevVal = rawVal
       if (r.status?.ok) {
@@ -118,7 +143,7 @@ export function createNetworkView({ store, transport }) {
       store.showToast(`已将 ${agent.toUpperCase()} 出口切至「${desc}」（旧连接池已清空）`)
     } else {
       sel.value = prevVal
-      store.showToast(`切换失败：${r?.error || 'unknown'}`)
+      store.showToast(`切换失败 — ${formatNetErr(r?.error)}`)
     }
   })
 
@@ -133,10 +158,13 @@ export function createNetworkView({ store, transport }) {
     if (clashBtn) {
       const group = clashBtn.dataset.clashGroup
       const node = clashBtn.dataset.clashNode
+      const seq = (clashSwitchSeq.get(group) || 0) + 1
+      clashSwitchSeq.set(group, seq)
       clashBtn.disabled = true
-      const r = await transport.postAction('/__alice/network/clash-switch', { group, node })
+      const r = await postWithAbort('/__alice/network/clash-switch', { group, node }, `clash-switch:${group}`, clashAbortMap)
       clashBtn.disabled = false
-      store.showToast(r?.ok ? `已将「${group}」切至「${node}」` : `切换失败：${r?.error || 'unknown'}`)
+      if (r?.aborted || clashSwitchSeq.get(group) !== seq) return
+      store.showToast(r?.ok ? `已将「${group}」切至「${node}」` : `切换失败 — ${formatNetErr(r?.error)}`)
       if (r?.ok) transport.refreshNetwork(true)
       return
     }
@@ -241,7 +269,7 @@ export function createNetworkView({ store, transport }) {
             ${portBadge}
             ${delayPill}
           </div>
-          <select class="al-select al-mihomo-select" data-mihomo-agent="${escHtml(r.agent)}" data-prev-val="${escHtml(selVal)}" aria-label="选择 ${escHtml(r.label)} 专属代理节点"${!connected && r.mode !== 'direct' ? '' : ''}>
+          <select class="al-select al-mihomo-select" data-mihomo-agent="${escHtml(r.agent)}" data-prev-val="${escHtml(selVal)}" aria-label="选择 ${escHtml(r.label)} 专属代理节点">
             ${optsHtml}
           </select>
         </div>
@@ -254,7 +282,7 @@ export function createNetworkView({ store, transport }) {
           <div class="al-mihomo-title-wrap">
             <h3 class="al-section-title">Clash Verge Rev / Mihomo 单 Agent 节点路由插件</h3>
             <div class="al-mihomo-sub-pills">
-              <span class="al-pill ${connected ? 'is-ok' : 'is-warn'}">${connected ? `verge-mihomo ${escHtml(mh.version || '')} · ${transportLabel}` : `未检测到运行中 Mihomo (${escHtml(mh?.error || '离线')})`}</span>
+              <span class="al-pill ${connected ? 'is-ok' : 'is-warn'}">${connected ? `verge-mihomo ${escHtml(mh.version || '')} · ${transportLabel}` : `未检测到运行中 Mihomo（${escHtml(mh?.error ? formatNetErr(mh.error) : '请确认 Clash Verge 已启动')}）`}</span>
               ${connected ? `<span class="al-pill al-mono">${nodes.length} 节点 / ${(mh.groups || []).length} 策略组</span>` : ''}
               ${modeBadge}
             </div>
@@ -334,7 +362,7 @@ export function createNetworkView({ store, transport }) {
               <h3 class="al-section-title">网络诊断暂未就绪</h3>
               <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="retry-net">重试诊断</button>
             </div>
-            <div class="al-section-sub">原因：${escHtml(net.error || '内核未响应')}</div>
+            <div class="al-section-sub">${escHtml(formatNetErr(net.error || '内核未响应'))}</div>
           </div>
         `
         return

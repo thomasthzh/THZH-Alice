@@ -1,7 +1,7 @@
 /* THZH：上吧爱丽丝！v21.0 — cc-switch × DSH Product Shell + Emil Kowalski / Linear 弹簧物理动效引擎 + 光之剑全机甲板 */
 import { copyTextSafe, createRafBatcher, escHtml, fmtK, humanizeError, setText } from './dom-patch.mjs'
 import { getAgentIconHtml } from './agent-icons.mjs'
-import { animateViewEnter, attachMorphPill, attachPointerSpotlight, createSonnerToaster } from './motion.mjs'
+import { animateViewEnter, attachMorphPill, createSonnerToaster } from './motion.mjs'
 import { createAliceStore } from './store.mjs'
 import { createAliceTransport } from './transport.mjs'
 import { createRadarView } from './views/radar.mjs'
@@ -52,6 +52,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   root.setAttribute('data-theme', store.state.ui.resolvedTheme)
   root.classList.toggle('thzh-light', store.state.ui.resolvedTheme === 'light')
 
+  const safeApiBase = escHtml(apiBase)
+  const safeVer = escHtml(version)
+  const safePort = escHtml(port)
+
   // 1. IDE 悬浮球 HUD（仅在 compact 模式挂载，使用 9.7KB 清晰矢量 icon.svg 替代 536KB GIF！）
   let hud = null
   if (layout === 'compact') {
@@ -60,11 +64,11 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     hud.className = 'al-hud'
     hud.setAttribute('aria-label', '打开或收起爱丽丝指挥舱 (Alt+J)')
     hud.innerHTML = `
-      <img class="al-hud-avatar" src="${apiBase}/__alice/assets/icon.svg" alt="爱丽丝" />
+      <img class="al-hud-avatar" src="${safeApiBase}/__alice/assets/icon.svg" alt="爱丽丝" />
       <span class="al-hud-meta">
         <span class="al-hud-top">
           <span class="al-hud-dot" data-hud-dot></span>
-          <span data-hud-state>爱丽丝 v${version}</span>
+          <span data-hud-state>爱丽丝 v${safeVer}</span>
         </span>
         <span class="al-hud-sub">
           <span data-hud-ctx>窗 --</span>
@@ -89,10 +93,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   sidebar.className = 'al-sidebar'
   sidebar.innerHTML = `
     <div class="al-brand">
-      <img src="${apiBase}/__alice/assets/icon.svg" alt="THZH Alice" />
+      <img src="${safeApiBase}/__alice/assets/icon.svg" alt="THZH Alice" />
       <div class="al-brand-text">
         <strong>THZH · 爱丽丝</strong>
-        <small>v${version} · :${port}</small>
+        <small>v${safeVer} · :${safePort}</small>
       </div>
     </div>
     <button type="button" class="al-cmd-trigger" data-act="open-palette">
@@ -104,10 +108,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     </button>
     <nav class="al-nav" aria-label="控制台导航">
       ${NAV_ITEMS.map((n) => `
-        <button type="button" class="al-nav-btn" data-nav="${n.id}" title="${n.label}" aria-controls="al-panel-${n.id}">
+        <button type="button" class="al-nav-btn" data-nav="${escHtml(n.id)}" title="${escHtml(n.label)}" aria-controls="al-panel-${escHtml(n.id)}">
           <svg class="al-nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${n.icon}</svg>
-          <span class="al-nav-label">${n.label}</span>
-          ${n.id !== 'settings' ? `<span class="al-nav-pill" data-pill="${n.id}">--</span>` : ''}
+          <span class="al-nav-label">${escHtml(n.label)}</span>
+          ${n.id !== 'settings' ? `<span class="al-nav-pill" data-pill="${escHtml(n.id)}">--</span>` : ''}
         </button>
       `).join('')}
     </nav>
@@ -160,7 +164,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   compactBar.className = 'al-compact-bar'
   compactBar.innerHTML = `
     <div class="al-tabs" role="tablist" aria-label="功能视图切换">
-      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" id="al-tab-${n.id}" aria-controls="al-panel-${n.id}" data-nav="${n.id}" title="${n.label}">${layout === 'compact' ? n.shortLabel : n.label}</button>`).join('')}
+      ${NAV_ITEMS.map((n) => `<button type="button" class="al-tab-btn" role="tab" id="al-tab-${escHtml(n.id)}" aria-controls="al-panel-${escHtml(n.id)}" data-nav="${escHtml(n.id)}" title="${escHtml(n.label)}">${escHtml(layout === 'compact' ? n.shortLabel : n.label)}</button>`).join('')}
     </div>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="open-palette" title="全局命令面板 (Ctrl+K)">⌘K</button>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-theme" title="切换纸/墨主题">主题</button>
@@ -281,7 +285,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   offlineBanner.className = 'al-alert-banner'
   offlineBanner.style.display = 'none'
   offlineBanner.innerHTML = `
-    <span data-offline-msg>本地统一内核 :${port} 未连接，数据暂不可用</span>
+    <span data-offline-msg>本地统一内核 :${safePort} 未连接，数据暂不可用</span>
     <div style="display:flex;gap:6px;flex-shrink:0">
       <button type="button" class="al-btn al-btn-sm" data-act="goto-net-diag">网络诊断</button>
       <button type="button" class="al-btn al-btn-primary al-btn-sm" data-act="retry-conn">重新连接</button>
@@ -316,7 +320,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const footer = document.createElement('footer')
   footer.className = 'al-footer'
   footer.innerHTML = `
-    <span class="al-mono" data-ft-left>THZH · 爱丽丝 v${version}</span>
+    <span class="al-mono" data-ft-left>THZH · 爱丽丝 v${safeVer}</span>
     <span class="al-mono" data-ft-right>SSE 连接中...</span>
   `
 
@@ -342,11 +346,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   else root.append(shell, palette.el, sonner.el)
   mountTarget.appendChild(root)
 
-  // v21.0 原生弹簧物理交互层（带零崩溃兜底，杜绝跨版本热更黑屏）
+  // v23.0 原生临界阻尼动效层（已移除死代码 attachPointerSpotlight，零开销）
   const noopMorph = { sync() {}, dispose() {} }
   const sideMorph = typeof attachMorphPill === 'function' ? attachMorphPill(sidebar.querySelector('.al-nav'), { itemSelector: '.al-nav-btn' }) : noopMorph
   const tabMorph = typeof attachMorphPill === 'function' ? attachMorphPill(compactBar.querySelector('.al-tabs'), { itemSelector: '.al-tab-btn' }) : noopMorph
-  const disposeSpotlight = typeof attachPointerSpotlight === 'function' ? attachPointerSpotlight(root) : (() => {})
 
   // 统一导航点击绑定（懒创建视图 + 弹簧入场 + 按需拉取数据）
   const activateTab = (tab) => {
@@ -359,9 +362,10 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   root.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => activateTab(btn.dataset.nav))
   })
-  // WAI-ARIA Tab 方向键 + Home/End 键盘导航
+  // WAI-ARIA Tab 方向键 + Home/End 键盘导航（含 IME 守卫）
   const tabListEl = compactBar.querySelector('[role="tablist"]')
   tabListEl?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
     const tabs = [...tabListEl.querySelectorAll('[role="tab"]')]
     const idx = tabs.indexOf(document.activeElement)
     if (idx < 0) return
@@ -403,9 +407,51 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     transport.refreshAlive()
   })
 
-  // 全局物理键码快捷键（Alt+J 跨平台、Ctrl/Cmd/Alt+K 独立命令面板、Alt+1..5 切页、Esc 关闭）
+  // 全局物理键码快捷键（IME 守卫 + Alt+J 跨平台 + Ctrl/Cmd+K 命令面板 + Alt+1..6 切页 + 5 层统一 Esc 取消栈）
+  const handleEscapeStack = () => {
+    const u = store.state.ui
+    // 第 1 层：全局命令面板
+    if (u.paletteOpen) {
+      store.setUi({ paletteOpen: false, paletteQuery: '', paletteActiveIdx: 0 }, 'palette')
+      return true
+    }
+    // 第 2 层：模态表单 / 终止进程二次确认
+    if (u.t3NewThreadOpen) {
+      store.setUi({ t3NewThreadOpen: false }, 'tasks')
+      return true
+    }
+    if (u.confirmKillPid) {
+      store.setUi({ confirmKillPid: 0 }, 'ops')
+      return true
+    }
+    // 第 3 层：侧栏抽屉 / 内联弹层
+    const activeView = views[u.tab]
+    if (typeof activeView?.handleEscape === 'function' && activeView.handleEscape()) {
+      return true
+    }
+    if (u.t3DrawerOpen) {
+      store.setUi({ t3DrawerOpen: false }, 'tasks')
+      return true
+    }
+    // 第 4 层：展开的 Agent 快速接管栏
+    if (deckExpanded) {
+      deckExpanded = false
+      deckAgentsEl.style.display = 'none'
+      deckToggleBtn.setAttribute('aria-expanded', 'false')
+      deckToggleBtn.textContent = 'Agent 状态 ▾'
+      return true
+    }
+    // 第 5 层：IDE 紧凑浮层面板
+    if (layout === 'compact' && u.open) {
+      store.setOpen(false)
+      return true
+    }
+    return false
+  }
+
   const onKeyDown = (e) => {
-    if (e.altKey && e.code === 'KeyJ') {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyJ') {
       e.preventDefault()
       if (layout === 'compact') {
         const next = !store.state.ui.open
@@ -414,29 +460,31 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       }
       return
     }
-    if ((e.ctrlKey || e.metaKey || e.altKey) && e.code === 'KeyK') {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyK') {
       e.preventDefault()
       store.setUi({ paletteOpen: !store.state.ui.paletteOpen, paletteQuery: '', paletteActiveIdx: 0 }, 'palette')
       return
     }
     if (!store.state.ui.open) return
     if (e.key === 'Escape') {
-      if (store.state.ui.paletteOpen) {
-        e.preventDefault()
-        store.setUi({ paletteOpen: false }, 'palette')
-      } else if (layout === 'compact') {
-        e.preventDefault()
-        store.setOpen(false)
-      }
+      if (handleEscapeStack()) e.preventDefault()
       return
     }
-    if (e.altKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].includes(e.code)) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].includes(e.code)) {
       e.preventDefault()
       const idx = Number(e.code.slice(-1)) - 1
       if (NAV_ITEMS[idx]) activateTab(NAV_ITEMS[idx].id)
     }
   }
   window.addEventListener('keydown', onKeyDown, true)
+
+  const onVisibilityChange = () => {
+    root.classList.toggle('is-hidden', Boolean(typeof document !== 'undefined' && document.hidden))
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    onVisibilityChange()
+  }
 
   const onDocMouseDown = (e) => {
     if (layout !== 'compact' || !store.state.ui.open || store.state.ui.paletteOpen) return
@@ -654,10 +702,13 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       store.dispose?.()
       sideMorph.dispose()
       tabMorph.dispose()
-      disposeSpotlight()
       sonner.dispose()
       window.removeEventListener('keydown', onKeyDown, true)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
       if (layout === 'compact') document.removeEventListener('mousedown', onDocMouseDown)
+      for (const v of Object.values(views)) {
+        try { v.dispose?.() } catch {}
+      }
       try { root.remove() } catch {}
     },
   }

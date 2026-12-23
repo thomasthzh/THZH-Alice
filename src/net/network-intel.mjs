@@ -300,10 +300,32 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
     cyberPolicyRescues: 0,
     astra63Fallbacks: 0,
     recentEvents: [],
+    trimEvents: [],
   }
 
   const pushEvent = (kind, detail) => {
-    counters.recentEvents.unshift({ at: Date.now(), kind, detail: String(detail || '').slice(0, 140) })
+    const entry = { at: Date.now(), kind, detail: String(detail || '').slice(0, 140) }
+    if (kind === 'trim') {
+      counters.trimEvents.unshift(entry)
+      if (counters.trimEvents.length > 20) counters.trimEvents.length = 20
+      // 限频：recentEvents 最多保留 2 条最新 trim 汇总，保证 location_400 / direct_fallback / geo_strip 永不被淹没
+      let trimSeen = 0
+      const kept = []
+      for (const ev of counters.recentEvents) {
+        if (ev.kind === 'trim') {
+          if (trimSeen < 1) {
+            kept.push(ev)
+            trimSeen++
+          }
+        } else {
+          kept.push(ev)
+        }
+      }
+      counters.recentEvents = [entry, ...kept]
+      if (counters.recentEvents.length > 20) counters.recentEvents.length = 20
+      return
+    }
+    counters.recentEvents.unshift(entry)
     if (counters.recentEvents.length > 20) counters.recentEvents.length = 20
   }
 
@@ -338,7 +360,7 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
     ...report,
     ...extra,
     advice: buildAdvice(report.topology, report.proxyExit, report.directExit, report.egress),
-    counters: { ...counters, recentEvents: [...counters.recentEvents] },
+    counters: { ...counters, recentEvents: [...counters.recentEvents], trimEvents: [...counters.trimEvents] },
   })
 
   const runProbe = async () => {
@@ -454,7 +476,7 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
       pushEvent(kind, detail)
     },
     getCounters() {
-      return { ...counters, recentEvents: [...counters.recentEvents] }
+      return { ...counters, recentEvents: [...counters.recentEvents], trimEvents: [...counters.trimEvents] }
     },
     async getSnapshot({ force = false } = {}) {
       if (!force && cachedReport && Date.now() - lastProbeAt < 30000) {

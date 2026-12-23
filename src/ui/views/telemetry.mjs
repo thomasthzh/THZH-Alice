@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v14.2 — 视图 03: 双擎 Token 监控（爱丽丝实时流遥测 + Rust Tokscale 全机跨引擎账单全景） */
-import { escHtml, fmtAge, fmtK, fmtTimeShort, patchKeyedList } from '../dom-patch.mjs'
+import { escHtml, fmtAge, fmtK, fmtTimeShort, humanizeError, patchKeyedList } from '../dom-patch.mjs'
 import { getAgentIconHtml } from '../agent-icons.mjs'
 
 const TOK_RANGES = [
@@ -61,7 +61,12 @@ export function createTelemetryView({ store, transport }) {
     store.setUi({ lockedRequestId: '' }, 'stats')
   })
   chartCard.querySelector('[data-act="reset"]').addEventListener('click', async () => {
-    await transport.postAction('/__alice/stats/reset', {})
+    const r = await transport.postAction('/__alice/stats/reset', {})
+    if (r && r.ok === false) {
+      const hErr = humanizeError(r.error)
+      store.showToast(`重置失败 — ${hErr.title}：${hErr.cause}`)
+      return
+    }
     store.setUi({ lockedRequestId: '' }, 'stats')
     store.showToast('已重置今日遥测与品质账本')
     transport.refreshStats()
@@ -393,7 +398,8 @@ export function createTelemetryView({ store, transport }) {
           const nextScroll = tsBody.querySelector('[data-ts-scroll]')
           if (nextScroll && prevScroll > 0) nextScroll.scrollLeft = prevScroll
         } else {
-          tsBody.innerHTML = `<div class="al-section-sub" style="padding:8px 0">账单源未就绪（${escHtml(ts?.error || '未检测到本机 Rust Tokscale')}；可执行 <code class="al-mono">bun add -g tokscale</code> 开启 60+ 客户端离线账单全景，当前实时代理统计仍完整可用）。</div>`
+          const hErr = humanizeError(ts?.error || '未检测到本机 Rust Tokscale')
+          tsBody.innerHTML = `<div class="al-section-sub" style="padding:8px 0">账单源未就绪（${escHtml(hErr.title)}：${escHtml(hErr.cause)}；可执行 <code class="al-mono">bun add -g tokscale</code> 开启 60+ 客户端离线账单全景，当前实时代理统计仍完整可用）。</div>`
         }
       }
     },

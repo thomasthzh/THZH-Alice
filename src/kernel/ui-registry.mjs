@@ -13,9 +13,23 @@ import { createHash } from 'node:crypto'
 function sanitizeText(val, maxLen = 200) {
   return String(val ?? '')
     .replace(/<[^>]*>/g, '')
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+    .replace(/[<>]/g, '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .trim()
     .slice(0, maxLen)
+}
+
+function sanitizeActionEndpoint(raw) {
+  if (typeof raw !== 'string') return ''
+  const ep = raw.trim()
+  if (!ep || ep.includes('..') || /javascript:/i.test(ep) || ep.includes('\\') || ep.startsWith('//')) return ''
+  try {
+    const u = new URL(ep, 'http://localhost')
+    if (u.origin !== 'http://localhost' || !u.pathname.startsWith('/__alice/')) return ''
+    return ep.slice(0, 120)
+  } catch {
+    return ''
+  }
 }
 
 function sanitizeCardDef(card, owner) {
@@ -30,7 +44,7 @@ function sanitizeCardDef(card, owner) {
     ? card.actions.slice(0, 4).map((a) => ({
         id: sanitizeText(a?.id, 40),
         label: sanitizeText(a?.label, 32),
-        endpoint: typeof a?.endpoint === 'string' && a.endpoint.startsWith('/__alice/') ? a.endpoint.slice(0, 120) : '',
+        endpoint: sanitizeActionEndpoint(a?.endpoint),
         method: a?.method === 'POST' ? 'POST' : 'GET',
       })).filter((a) => a.id && a.label && a.endpoint)
     : []
@@ -58,12 +72,18 @@ export function createUiRegistry(opts = {}) {
   const surfaceProviders = new Map() // 'console' | 'pet' -> { owner, provider }
 
   let uiRevision = 0
+  let manifestCache = null
   const touch = (reason) => {
     uiRevision++
+    manifestCache = null
     onChange({ uiRevision, reason })
   }
 
   const registerInMap = (map, key, val, reason) => {
+    const existing = map.get(key)
+    if (existing && existing.owner !== val.owner) {
+      throw new Error(`ui-registry ownership conflict: "${key}" is owned by "${existing.owner}", cannot overwrite from "${val.owner}"`)
+    }
     map.set(key, val)
     touch(reason)
     let disposed = false
@@ -150,10 +170,14 @@ export function createUiRegistry(opts = {}) {
   const hasSurface = (surfaceId) => surfaceProviders.has(surfaceId)
 
   const getManifest = (kernelRevision = 0) => {
+    const kRev = Number(kernelRevision || 0)
+    if (manifestCache && manifestCache.uiRevision === uiRevision && manifestCache.kernelRevision === kRev) {
+      return { ...manifestCache.result }
+    }
     const sortByOrder = (a, b) => (a.order - b.order) || String(a.id).localeCompare(String(b.id))
     const payload = {
       version: 1,
-      revision: Math.max(Number(kernelRevision || 0), uiRevision),
+      revision: Math.max(kRev, uiRevision),
       uiRevision,
       surfaces: {
         console: hasSurface('console'),
@@ -167,7 +191,9 @@ export function createUiRegistry(opts = {}) {
       cards: [...cards.values()].sort(sortByOrder),
     }
     const etag = `W/"ui-${createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 12)}"`
-    return { ...payload, etag }
+    const result = { ...payload, etag }
+    manifestCache = { uiRevision, kernelRevision: kRev, result }
+    return { ...result }
   }
 
   return {

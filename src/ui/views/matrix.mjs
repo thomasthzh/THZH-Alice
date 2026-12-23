@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v15.2 — 视图 05: 引擎矩阵、L5 二进制自检、Heretic 离线槽与逆向 MCP 生态 */
-import { copyTextSafe, escHtml, fmtAge, setText } from '../dom-patch.mjs'
+import { copyTextSafe, escHtml, fmtAge, humanizeError, setText } from '../dom-patch.mjs'
 import { getAgentIconHtml } from '../agent-icons.mjs'
 
 function agentStatusBadge(a) {
@@ -20,6 +20,10 @@ function l5BadgeInfo(bi) {
 }
 
 export function createMatrixView({ store, transport }) {
+  const formatMatrixErr = (raw) => {
+    const h = humanizeError(raw)
+    return `${h.title}：${h.cause}`
+  }
   const root = document.createElement('div')
   root.className = 'al-view-matrix'
   root.style.display = 'flex'
@@ -53,7 +57,7 @@ export function createMatrixView({ store, transport }) {
     if (agRoute) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'antigravity', neonRoute: agRoute.dataset.agRoute })
       if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('Antigravity 路由已切换至 ' + agRoute.dataset.agRoute) }
-      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
+      else store.showToast('切换失败 — ' + formatMatrixErr(r?.error))
       return
     }
     const agRepair = e.target.closest('[data-ag-repair]')
@@ -65,7 +69,7 @@ export function createMatrixView({ store, transport }) {
         store.showToast(`Antigravity v${r.hostVersion || ''} ASAR 补丁已无损续补，重启窗口即生效`)
         transport.refreshAgents()
       } else {
-        store.showToast(r?.status === 'busy' ? 'Antigravity 正在运行被占用，请先关闭 IDE 窗口后再点续补' : ('续补失败：' + (r?.error || 'unknown')))
+        store.showToast(r?.status === 'busy' ? 'Antigravity 正在运行被占用，请先关闭 IDE 窗口后再点续补' : ('续补失败 — ' + formatMatrixErr(r?.error)))
       }
       return
     }
@@ -76,7 +80,7 @@ export function createMatrixView({ store, transport }) {
       const r = await transport.postAction('/__alice/agents/l5-patch', { apply: false, allowForeignResidual: allowRes })
       l5Dry.disabled = false
       store.setUi({ l5Preview: r }, 'agents')
-      store.showToast(r?.ok ? `L5 干跑完成：计划等长清理 ${r.plannedEdits || 0} 处条文` : (r?.error || 'L5 检测完成'))
+      store.showToast(r?.ok ? `L5 干跑完成：计划等长清理 ${r.plannedEdits || 0} 处条文` : ('L5 检测异常 — ' + formatMatrixErr(r?.error)))
       return
     }
     const l5Apply = e.target.closest('[data-l5-apply]')
@@ -90,7 +94,7 @@ export function createMatrixView({ store, transport }) {
         store.showToast(r.status === 'already-clean' ? 'L5 二进制已完全净化，无需修改' : `L5 等长净化成功（${r.applied} 处 / ${r.totalBytes}B），重启 Antigravity 生效`)
         transport.refreshAgents()
       } else {
-        store.showToast(r?.error || 'L5 应用失败')
+        store.showToast('L5 应用失败 — ' + formatMatrixErr(r?.error))
       }
       return
     }
@@ -100,7 +104,7 @@ export function createMatrixView({ store, transport }) {
       const r = await transport.postAction('/__alice/agents/l5-rollback', { apply: true })
       l5Rollback.disabled = false
       store.setUi({ l5Preview: null }, 'agents')
-      store.showToast(r?.ok ? 'L5 二进制已无损还原至备份原件' : (r?.error || '回滚失败'))
+      store.showToast(r?.ok ? 'L5 二进制已无损还原至备份原件' : ('回滚失败 — ' + formatMatrixErr(r?.error)))
       if (r?.ok) transport.refreshAgents()
       return
     }
@@ -108,20 +112,20 @@ export function createMatrixView({ store, transport }) {
     if (cxModel) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', model: cxModel.dataset.cxModel })
       if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 默认模型已切换至 ' + cxModel.dataset.cxModel) }
-      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
+      else store.showToast('切换失败 — ' + formatMatrixErr(r?.error))
       return
     }
     const cxEffort = e.target.closest('[data-cx-effort]')
     if (cxEffort) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', reasoningEffort: cxEffort.dataset.cxEffort })
       if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 推理档位已设为 ' + cxEffort.dataset.cxEffort) }
-      else store.showToast('更新失败：' + (r?.error || '内核不可达'))
+      else store.showToast('更新失败 — ' + formatMatrixErr(r?.error))
       return
     }
     const cxPrev = e.target.closest('[data-cx-preview]')
     if (cxPrev) {
       const r = await transport.postAction('/__alice/agents/preview', { gatewayMode: 'alice-unified' })
-      if (!r?.ok) { store.showToast('预览失败：' + (r?.error || '未找到 Codex 配置文件')); return }
+      if (!r?.ok) { store.showToast('预览失败 — ' + formatMatrixErr(r?.error || '未找到 Codex 配置文件')); return }
       store.setUi({ codexDiff: r }, 'agents')
       store.showToast(r.changed ? `预览到 ${r.diffLines.length} 行变更` : '当前已是统一网关配置，无差异')
       return
@@ -130,14 +134,14 @@ export function createMatrixView({ store, transport }) {
     if (cxGw) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', gatewayMode: 'alice-unified' })
       if (r?.ok) { store.state.agentsSnap = r; store.setUi({ codexDiff: null }, 'agents'); store.showToast('Codex 已切换至爱丽丝统一网关') }
-      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
+      else store.showToast('切换失败 — ' + formatMatrixErr(r?.error))
       return
     }
     const cxClear = e.target.closest('[data-cx-clear-loud]')
     if (cxClear) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'codex', clearLoudInstructions: true })
       if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('已卸载高熵旧指令，切换至低熵内核帧') }
-      else store.showToast('操作失败：' + (r?.error || '内核不可达'))
+      else store.showToast('操作失败 — ' + formatMatrixErr(r?.error))
       return
     }
     if (e.target.closest('[data-cx-copy-red]')) {
@@ -149,7 +153,7 @@ export function createMatrixView({ store, transport }) {
     if (mmModel) {
       const r = await transport.postAction('/__alice/agents/update', { agent: 'minimax', fallbackModel: mmModel.dataset.mmModel })
       if (r?.ok) { store.state.agentsSnap = r; store.notify('agents'); store.showToast('MiniMax Pass 3 兜底模型已设为 ' + mmModel.dataset.mmModel) }
-      else store.showToast('切换失败：' + (r?.error || '内核不可达'))
+      else store.showToast('切换失败 — ' + formatMatrixErr(r?.error))
     }
   })
 
@@ -191,7 +195,8 @@ export function createMatrixView({ store, transport }) {
     transport.refreshLocalModels()
     store.showToast('正在探测本机 Ollama (:11434) 与 LM Studio (:1234)...')
   })
-  failoverCard.querySelector('[data-fl-save]').addEventListener('click', async () => {
+  const flSaveBtn = failoverCard.querySelector('[data-fl-save]')
+  const saveLocalLlm = async () => {
     const r = await transport.postAction('/__alice/agents/update', {
       agent: 'local-llm',
       baseUrl: flUrlIn.value.trim(),
@@ -202,9 +207,19 @@ export function createMatrixView({ store, transport }) {
       store.notify('agents')
       store.showToast('已更新 Local LLM 兜底基础设施槽')
     } else {
-      store.showToast('保存失败：' + (r?.error || '内核不可达'))
+      store.showToast('保存失败 — ' + formatMatrixErr(r?.error))
     }
-  })
+  }
+  flSaveBtn.addEventListener('click', saveLocalLlm)
+  const onFlKeyDown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      saveLocalLlm()
+    }
+  }
+  flUrlIn.addEventListener('keydown', onFlKeyDown)
+  flModelIn.addEventListener('keydown', onFlKeyDown)
   failoverCard.addEventListener('click', async (e) => {
     const useBtn = e.target.closest('[data-use-local-model]')
     if (useBtn) {
@@ -263,7 +278,7 @@ export function createMatrixView({ store, transport }) {
     if (prevBtn) {
       const r = await transport.postAction('/__alice/mcp-hub/mount', { id: prevBtn.dataset.mcpPrev, apply: false })
       store.setUi({ mcpPreview: r }, 'mcpHub')
-      store.showToast(r?.alreadyConfigured ? '该 MCP 已存在于 Codex 配置中' : (r?.ok ? '已生成配置预览' : (r?.error || '预览失败')))
+      store.showToast(r?.alreadyConfigured ? '该 MCP 已存在于 Codex 配置中' : (r?.ok ? '已生成配置预览' : ('预览失败 — ' + formatMatrixErr(r?.error))))
       return
     }
     const mountBtn = e.target.closest('[data-mcp-mount]')
@@ -277,7 +292,7 @@ export function createMatrixView({ store, transport }) {
         transport.refreshMcpHub()
         transport.refreshAgents()
       } else {
-        store.showToast('挂载失败：' + (r?.error || 'unknown'))
+        store.showToast('挂载失败 — ' + formatMatrixErr(r?.error))
       }
       return
     }
@@ -354,7 +369,7 @@ export function createMatrixView({ store, transport }) {
         const isRes = bi?.status === 'foreign-armor-residual'
         const canL5Act = Boolean(bi && (bi.status === 'clean' || bi.status === 'armored-partial' || isRes))
         const l5PrevHtml = l5Prev
-          ? `<div class="al-diff-box">${escHtml(l5Prev.ok ? `L5 预演(${l5Prev.status}): 计划清理 ${l5Prev.plannedEdits ?? l5Prev.applied ?? 0} 处` : (l5Prev.error || 'L5 不可用'))}</div>`
+          ? `<div class="al-diff-box">${escHtml(l5Prev.ok ? `L5 预演(${l5Prev.status}): 计划清理 ${l5Prev.plannedEdits ?? l5Prev.applied ?? 0} 处` : formatMatrixErr(l5Prev.error || 'L5 不可用'))}</div>`
           : ''
         controls = `
           <div style="display:flex;gap:4px;flex-wrap:wrap">
@@ -550,7 +565,7 @@ export function createMatrixView({ store, transport }) {
           store.notify('alive')
           store.showToast('配置已原子落盘并热生效')
         } else {
-          store.showToast('保存设置失败：' + (r?.error || '内核不可达'))
+          store.showToast('保存设置失败 — ' + formatMatrixErr(r?.error))
         }
       })
     })
@@ -561,7 +576,7 @@ export function createMatrixView({ store, transport }) {
         const ok = await copyTextSafe(r.tailscaleUrl || r.localUrl)
         store.showToast(ok ? '配对链接已生成并复制' : '配对链接已生成')
       } else {
-        store.showToast('生成配对链接失败：' + (r?.error || '内核不可达'))
+        store.showToast('生成配对链接失败 — ' + formatMatrixErr(r?.error))
       }
     })
     controlCard.querySelector('[data-act="copy-pair"]')?.addEventListener('click', async () => {

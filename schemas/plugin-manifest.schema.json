@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://thzh-alice.local/schemas/plugin-manifest.schema.json",
+  "title": "THZH Alice Plugin Manifest",
+  "description": "Minimal manifest schema for external AL-1S Cordis plugins (aligned with src/kernel/plugin-loader.mjs).",
+  "type": "object",
+  "required": ["id", "version", "entry"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "description": "Unique plugin identifier."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "SemVer plugin version string."
+    },
+    "entry": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relative ESM entry path inside the plugin directory (must not escape directory)."
+    },
+    "displayName": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "inject": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "required": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "optional": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      ]
+    },
+    "provides": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Declared capabilities for permission disclosure."
+    },
+    "engines": {
+      "type": "object",
+      "properties": {
+        "alice": { "type": "string", "minLength": 1 },
+        "node": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
