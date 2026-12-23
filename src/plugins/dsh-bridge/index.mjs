@@ -252,7 +252,7 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
     description: '重写并取代脆弱的 dsh-pojia：零宿主源码破坏、<1.2KB 低熵 Cordis 内核 + :50100 代理 12 轨 FST 统一接入',
     category: 'core',
     version: ALICE_DSH_PLUGIN_VERSION,
-    inject: ['swordAp', 'ui'],
+    inject: { required: ['swordAp', 'ui'], optional: ['http'] },
     provides: ['dshBridge'],
     getMetrics() {
       const info = inspectDshBridge({ dshHome: getDshHome(), port: getPort() })
@@ -265,6 +265,58 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
         uninstall: (opts = {}) => uninstallDshBridge({ dshHome: getDshHome(), port: getPort(), ...opts }),
       })
       ctx.provide('dshBridge', api)
+
+      const http = (() => { try { return ctx.http } catch { return null } })()
+      const log = typeof runtimeDeps.log === 'function' ? runtimeDeps.log : () => {}
+      const maxAdminBodyBytes = Number(runtimeDeps.maxAdminBodyBytes || 2 * 1024 * 1024)
+      if (http?.route) {
+        ctx.effect(() => http.route('POST', '/__alice/dsh/pulse', async ({ req, res, allowTs, sendJson, readBody }) => {
+          try {
+            const raw = (await readBody(req, 2048)).toString('utf8').trim()
+            const j = raw ? JSON.parse(raw) : {}
+            const charge = runtimeDeps.onDshPulse
+              ? runtimeDeps.onDshPulse(j.phase || 'charging', { kind: 'dsh_bridge', reason: String(j.detail || '').slice(0, 48), model: 'DSH', source: 'alice-sword-dsh' })
+              : { phase: String(j.phase || 'charging') }
+            return sendJson(req, res, 200, { ok: true, swordCharge: charge }, allowTs)
+          } catch (e) {
+            return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+          }
+        }, { owner: 'dsh-bridge', auth: 'guard-only' }))
+
+        ctx.effect(() => http.route('GET', '/__alice/dsh/status', ({ req, res, allowTs, sendJson }) => {
+          return sendJson(req, res, 200, api.inspect(), allowTs)
+        }, { owner: 'dsh-bridge', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/dsh/install', async ({ req, res, allowTs, sendJson, readBody }) => {
+          try {
+            const raw = (await readBody(req, maxAdminBodyBytes)).toString('utf8').trim()
+            const bodyObj = raw ? JSON.parse(raw) : {}
+            const r = api.install({ apply: bodyObj.apply !== false })
+            runtimeDeps.onDshChanged?.({ action: 'install', applied: Boolean(r.ok && bodyObj.apply !== false) })
+            if (r.ok && bodyObj.apply !== false) {
+              log(`DSH-BRIDGE-INSTALL status=${r.status} legacyDisabled=${Boolean(r.disablesLegacyPojia)}`)
+            }
+            return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+          } catch (e) {
+            return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+          }
+        }, { owner: 'dsh-bridge', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/dsh/uninstall', async ({ req, res, allowTs, sendJson, readBody }) => {
+          try {
+            const raw = (await readBody(req, maxAdminBodyBytes)).toString('utf8').trim()
+            const bodyObj = raw ? JSON.parse(raw) : {}
+            const r = api.uninstall({ apply: bodyObj.apply !== false })
+            runtimeDeps.onDshChanged?.({ action: 'uninstall', applied: Boolean(r.ok && bodyObj.apply !== false) })
+            if (r.ok && bodyObj.apply !== false) {
+              log('DSH-BRIDGE-UNINSTALL status=unwired')
+            }
+            return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+          } catch (e) {
+            return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+          }
+        }, { owner: 'dsh-bridge', auth: 'admin' }))
+      }
 
       const info = api.inspect()
       ctx.effect(() => ctx.ui.registerStatusPill({

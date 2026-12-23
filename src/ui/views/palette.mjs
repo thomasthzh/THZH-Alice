@@ -6,6 +6,23 @@ function formatPaletteErr(raw) {
   return `${h.title}：${h.cause}`
 }
 
+function isSafeAliceEndpoint(ep) {
+  if (typeof ep !== 'string') return false
+  const raw = ep.trim()
+  if (!raw || raw.startsWith('//') || !raw.startsWith('/__alice/')) return false
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return false
+  try {
+    const parsed = new URL(raw, 'http://localhost')
+    if (parsed.origin !== 'http://localhost') return false
+    const decoded = decodeURIComponent(parsed.pathname)
+    if (raw.includes('..') || parsed.pathname.includes('..') || decoded.includes('..')) return false
+    if (!parsed.pathname.startsWith('/__alice/') || !decoded.startsWith('/__alice/')) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function createCommandPalette({ store, transport }) {
   const mask = document.createElement('div')
   mask.className = 'al-palette-mask is-hidden'
@@ -175,6 +192,7 @@ export function createCommandPalette({ store, transport }) {
       : []
     for (const ec of extCommands) {
       if (!ec || !ec.id || !ec.title) continue
+      const safeAction = isSafeAliceEndpoint(ec.action) ? ec.action.trim() : ''
       cmds.push({
         id: `ext-cmd-${ec.id}`,
         label: ec.title,
@@ -183,10 +201,12 @@ export function createCommandPalette({ store, transport }) {
           if (ec.tab) {
             goTab(ec.tab)
           }
-          if (ec.action && ec.action.startsWith('/__alice/')) {
-            const r = await transport.postAction(ec.action, {})
+          if (safeAction) {
+            const r = await transport.postAction(safeAction, {})
             if (r?.ok) store.showToast(`${ec.title} 完成${r.summary ? '：' + r.summary : ''}`)
             else store.showToast(`${ec.title} 失败 — ${formatPaletteErr(r?.error)}`)
+          } else if (ec.action) {
+            store.showToast(`已拦截不安全的插件命令路径：${ec.id}`)
           }
         },
       })
@@ -298,6 +318,45 @@ export function createCommandPalette({ store, transport }) {
     const btn = e.target.closest('[data-pidx]')
     if (!btn) return
     execCommand(currentMatches[Number(btn.dataset.pidx)])
+  })
+
+  mask.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (mask.classList.contains('is-hidden')) return
+    if (e.key === 'Tab') {
+      const focusables = [
+        input,
+        ...Array.from(list.querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])')),
+      ].filter((el) => el && el.offsetParent !== null)
+      if (!focusables.length) {
+        e.preventDefault()
+        input.focus()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (e.shiftKey) {
+        if (active === first || !dlg.contains(active)) {
+          e.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !dlg.contains(active)) {
+        e.preventDefault()
+        first.focus()
+      }
+      return
+    }
+    if (e.key === 'Escape' && document.activeElement !== input) {
+      e.preventDefault()
+      if (confirmKillKey) {
+        confirmKillKey = ''
+        store.notify('palette')
+        input.focus()
+        return
+      }
+      close()
+    }
   })
 
   input.addEventListener('input', (e) => {

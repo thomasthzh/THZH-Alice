@@ -59,12 +59,152 @@ struct RuntimeSpec {
     mode: &'static str,
 }
 
+#[cfg(target_os = "windows")]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::ptr::null;
+
+    pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    #[allow(non_snake_case, non_camel_case_types)]
+    pub struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        pub PerProcessUserTimeLimit: i64,
+        pub PerJobUserTimeLimit: i64,
+        pub LimitFlags: u32,
+        pub MinimumWorkingSetSize: usize,
+        pub MaximumWorkingSetSize: usize,
+        pub ActiveProcessLimit: u32,
+        pub Affinity: usize,
+        pub PriorityClass: u32,
+        pub SchedulingClass: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    #[allow(non_snake_case, non_camel_case_types)]
+    pub struct IO_COUNTERS {
+        pub ReadOperationCount: u64,
+        pub WriteOperationCount: u64,
+        pub OtherOperationCount: u64,
+        pub ReadTransferCount: u64,
+        pub WriteTransferCount: u64,
+        pub OtherTransferCount: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    #[allow(non_snake_case, non_camel_case_types)]
+    pub struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        pub BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        pub IoInfo: IO_COUNTERS,
+        pub ProcessMemoryLimit: usize,
+        pub JobMemoryLimit: usize,
+        pub PeakProcessMemoryUsed: usize,
+        pub PeakJobMemoryUsed: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lpJobAttributes: *const c_void, lpName: *const u16) -> isize;
+        fn SetInformationJobObject(
+            hJob: isize,
+            JobObjectInformationClass: i32,
+            lpJobObjectInformation: *const c_void,
+            cbJobObjectInformationLength: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(hJob: isize, hProcess: isize) -> i32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn CloseHandle(hObject: isize) -> i32;
+    }
+
+    pub struct SidecarJob {
+        handle: isize,
+    }
+
+    unsafe impl Send for SidecarJob {}
+    unsafe impl Sync for SidecarJob {}
+
+    impl SidecarJob {
+        pub fn create_kill_on_close() -> Option<Self> {
+            unsafe {
+                let handle = CreateJobObjectW(null(), null());
+                if handle == 0 {
+                    return None;
+                }
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    let _ = CloseHandle(handle);
+                    return None;
+                }
+                Some(Self { handle })
+            }
+        }
+
+        pub fn assign_pid(&self, pid: u32) -> bool {
+            if self.handle == 0 || pid == 0 {
+                return false;
+            }
+            unsafe {
+                let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if proc_handle == 0 || proc_handle == -1isize {
+                    return false;
+                }
+                let ok = AssignProcessToJobObject(self.handle, proc_handle);
+                let _ = CloseHandle(proc_handle);
+                ok != 0
+            }
+        }
+    }
+
+    impl Drop for SidecarJob {
+        fn drop(&mut self) {
+            if self.handle != 0 {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+                self.handle = 0;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_job {
+    pub struct SidecarJob;
+
+    impl SidecarJob {
+        pub fn create_kill_on_close() -> Option<Self> {
+            None
+        }
+
+        pub fn assign_pid(&self, _pid: u32) -> bool {
+            false
+        }
+    }
+}
+
+use win_job::SidecarJob;
+
 struct CoreState {
     child: Option<Child>,
     spawned_by_us: bool,
     root_dir: PathBuf,
     data_dir: PathBuf,
     runtime: Option<RuntimeSpec>,
+    job: Option<SidecarJob>,
 }
 
 fn semver_lt(a: &str, b: &str) -> bool {
@@ -516,6 +656,9 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
             &guard.data_dir,
             &["--serve", "--port", &port_str, "--parent-pid", &parent_pid_str],
         ) {
+            if let Some(ref job) = guard.job {
+                let _ = job.assign_pid(child.id());
+            }
             guard.child = Some(child);
             guard.spawned_by_us = true;
         }
@@ -617,6 +760,7 @@ pub fn run() {
                 root_dir,
                 data_dir,
                 runtime,
+                job: SidecarJob::create_kill_on_close(),
             }));
             app.manage(core_state.clone());
 
@@ -920,4 +1064,26 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::win_job::{
+        SidecarJob, IO_COUNTERS, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    };
+    use std::mem::size_of;
+
+    #[test]
+    fn job_object_struct_sizes_match_win64_abi() {
+        assert_eq!(size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>(), 64);
+        assert_eq!(size_of::<IO_COUNTERS>(), 48);
+        assert_eq!(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(), 144);
+    }
+
+    #[test]
+    fn sidecar_job_creates_and_drops_cleanly() {
+        let job = SidecarJob::create_kill_on_close();
+        assert!(job.is_some());
+    }
 }

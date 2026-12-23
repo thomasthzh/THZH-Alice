@@ -132,12 +132,137 @@ export function createArmoryView({ store, transport }) {
   const cardsBox = document.createElement('div')
   cardsBox.className = 'al-armory-ext-cards'
 
-  root.append(hero, esmWarnBar, kpiRow, sectionsBox, tracksCard, cardsBox)
+  // Armory v2 单列右侧滑出详情抽屉（零 innerHTML / 零 SVG DAG 膨胀 / 焦点精确归还）
+  const drawerMask = el('div', {
+    class: 'al-armory-drawer-mask is-hidden',
+    dataset: { drawerAct: 'close' },
+    'aria-hidden': 'true',
+  })
+  const drawerEl = el('aside', {
+    class: 'al-armory-drawer is-hidden',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': '插件详情',
+    'aria-hidden': 'true',
+    tabindex: '-1',
+  })
+  const drTitleEl = el('strong', { class: 'al-armory-drawer-title' }, '插件详情')
+  const drBadgeEl = el('span', { class: 'al-armory-badge' }, '')
+  const drCloseBtn = el('button', {
+    type: 'button',
+    class: 'al-btn al-btn-ghost al-btn-sm',
+    title: '关闭详情抽屉 (Esc)',
+    'aria-label': '关闭详情抽屉',
+    dataset: { drawerAct: 'close' },
+  }, '×')
+  const drHead = el('div', { class: 'al-armory-drawer-hd' },
+    el('div', { class: 'al-armory-drawer-hd-left' }, drTitleEl, drBadgeEl),
+    drCloseBtn,
+  )
+
+  const drDescEl = el('p', { class: 'al-armory-desc' }, '')
+  const makeKvRow = (label) => {
+    const val = el('span', { class: 'al-mono al-armory-drawer-kv-val' }, '--')
+    const row = el('div', { class: 'al-armory-drawer-kv' },
+      el('span', { class: 'al-muted' }, label),
+      val,
+    )
+    return { row, val }
+  }
+  const drIdMeta = {
+    id: makeKvRow('插件 ID'),
+    version: makeKvRow('版本'),
+    source: makeKvRow('来源'),
+    category: makeKvRow('分类'),
+    esmRev: makeKvRow('热载修订 (esmRev)'),
+    filePath: makeKvRow('外部路径'),
+  }
+  const drIdentitySec = el('div', { class: 'al-armory-drawer-sec' },
+    el('h4', { class: 'al-armory-drawer-sec-hd' }, '身份信息'),
+    el('div', { class: 'al-armory-drawer-kvs' },
+      drIdMeta.id.row,
+      drIdMeta.version.row,
+      drIdMeta.source.row,
+      drIdMeta.category.row,
+      drIdMeta.esmRev.row,
+      drIdMeta.filePath.row,
+    ),
+  )
+
+  // 依赖关系纯文本图谱
+  const drDepMeta = {
+    provides: makeKvRow('provides'),
+    deps: makeKvRow('deps'),
+    optionalDeps: makeKvRow('optionalDeps'),
+    missingDeps: makeKvRow('missingDeps'),
+    downstream: makeKvRow('下游受影响插件'),
+  }
+  const drDepGraphEl = el('pre', { class: 'al-armory-dep-pre al-mono' }, '')
+  const drDepsSec = el('div', { class: 'al-armory-drawer-sec' },
+    el('h4', { class: 'al-armory-drawer-sec-hd' }, '依赖关系图谱（纯文本）'),
+    el('div', { class: 'al-armory-drawer-kvs' },
+      drDepMeta.provides.row,
+      drDepMeta.deps.row,
+      drDepMeta.optionalDeps.row,
+      drDepMeta.missingDeps.row,
+      drDepMeta.downstream.row,
+    ),
+    drDepGraphEl,
+  )
+
+  // 完整通用 KV metrics 表格
+  const drMetricsEmpty = el('div', { class: 'al-armory-drawer-empty' }, '暂无运行时指标')
+  const drMetricsBody = el('tbody', {})
+  const drMetricsTable = el('table', { class: 'al-armory-metrics-table' },
+    el('thead', {},
+      el('tr', {}, el('th', {}, '指标键'), el('th', {}, '当前值')),
+    ),
+    drMetricsBody,
+  )
+  const drMetricsSec = el('div', { class: 'al-armory-drawer-sec' },
+    el('h4', { class: 'al-armory-drawer-sec-hd' }, '运行时指标 (Metrics)'),
+    drMetricsEmpty,
+    drMetricsTable,
+  )
+
+  // 熔断 / lastError 诊断区
+  const drDiagEmpty = el('div', { class: 'al-armory-drawer-empty' }, '当前运行健康，无熔断或错误记录。')
+  const drDiagPre = el('pre', { class: 'al-armory-rootcause al-mono' }, '')
+  const drCopyErrBtn = el('button', {
+    type: 'button',
+    class: 'al-btn al-btn-sm',
+    dataset: { drawerAct: 'copy-err' },
+  }, '复制错误信息')
+  const drToggleBtn = el('button', {
+    type: 'button',
+    class: 'al-btn al-btn-sm',
+    dataset: { drawerAct: 'toggle' },
+  }, '启用')
+  const drReloadBtn = el('button', {
+    type: 'button',
+    class: 'al-btn al-btn-sm',
+    dataset: { drawerAct: 'reload' },
+  }, '安全重载')
+  const drDiagActs = el('div', { class: 'al-armory-item-acts' }, drCopyErrBtn, drReloadBtn, drToggleBtn)
+  const drDiagSec = el('div', { class: 'al-armory-drawer-sec' },
+    el('h4', { class: 'al-armory-drawer-sec-hd' }, '熔断 / 错误诊断'),
+    drDiagEmpty,
+    drDiagPre,
+    drDiagActs,
+  )
+
+  const drBody = el('div', { class: 'al-armory-drawer-body' },
+    drDescEl, drIdentitySec, drDepsSec, drMetricsSec, drDiagSec,
+  )
+  drawerEl.append(drHead, drBody)
+
+  root.append(hero, esmWarnBar, kpiRow, sectionsBox, tracksCard, cardsBox, drawerMask, drawerEl)
 
   // 稳定节点缓存 & UI 临时状态
   const pluginNodeMap = new Map() // pluginId -> refs
   const trackNodeMap = new Map()  // trackId -> refs
   const cardNodeMap = new Map()   // cardId -> refs
+  const drMetricRowMap = new Map() // key -> { tr, kTd, vTd }
   const confirmStopIds = new Set()
   const busyIds = new Set()
   let lastPluginsById = new Map()
@@ -145,6 +270,9 @@ export function createArmoryView({ store, transport }) {
   let lastCardsById = new Map()
   let lastRenderedRev = -1
   let lastSnapRef = null
+  let selectedDrawerId = ''
+  let lastDrawerTriggerBtn = null
+  let lastDrawerErrText = ''
 
   const createPluginRefs = (pluginId) => {
     const titleEl = el('strong', {}, '')
@@ -187,7 +315,13 @@ export function createArmoryView({ store, transport }) {
       type: 'button', class: 'al-btn al-btn-sm',
       dataset: { act: 'reload', pluginId },
     }, '热重载')
-    const acts = el('div', { class: 'al-armory-item-acts' }, toggleBtn, reloadBtn)
+    const detailBtn = el('button', {
+      type: 'button', class: 'al-btn al-btn-ghost al-btn-sm',
+      dataset: { act: 'detail', pluginId },
+      'aria-haspopup': 'dialog',
+      'aria-expanded': 'false',
+    }, '详情')
+    const acts = el('div', { class: 'al-armory-item-acts' }, toggleBtn, reloadBtn, detailBtn)
 
     const card = el('div', { class: 'al-armory-item', dataset: { alKey: pluginId, pluginId } },
       top, descEl, tagsEl, metricsEl, errEl, rootCauseEl, confirmBox, acts,
@@ -195,7 +329,7 @@ export function createArmoryView({ store, transport }) {
     return {
       card, titleEl, idEl, badgeEl, descEl, tagsEl, metricsEl,
       errEl, rootCauseEl, confirmBox, confirmText, confirmCmd, copyCmdBtn,
-      confirmOkBtn, toggleBtn, reloadBtn,
+      confirmOkBtn, toggleBtn, reloadBtn, detailBtn,
       tagMap: new Map(),
       metricMap: new Map(),
       lastTagsSig: '',
@@ -328,6 +462,166 @@ export function createArmoryView({ store, transport }) {
     setText(refs.toggleBtn, isRunning ? '停用' : (isQuar ? '解除隔离并启动' : '启用'))
     refs.toggleBtn.disabled = isBusy
     refs.reloadBtn.disabled = isBusy
+    refs.detailBtn.setAttribute('aria-expanded', selectedDrawerId === p.id ? 'true' : 'false')
+  }
+
+  const fmtList = (arr) => (Array.isArray(arr) && arr.length ? arr.join(', ') : '无')
+
+  const getAllDownstreamDependents = (plugin, allPlugins) => {
+    const provs = new Set(Array.isArray(plugin.provides) ? plugin.provides : [])
+    if (!provs.size) return []
+    const out = []
+    for (const other of allPlugins) {
+      if (other.id === plugin.id) continue
+      const reqs = Array.isArray(other.deps) ? other.deps : []
+      const opts = Array.isArray(other.optionalDeps) ? other.optionalDeps : []
+      if (reqs.some((d) => provs.has(d))) {
+        out.push(`${other.displayName || other.id} (${other.runtimeState || 'unknown'})`)
+      } else if (opts.some((d) => provs.has(d))) {
+        out.push(`${other.displayName || other.id} [可选 · ${other.runtimeState || 'unknown'}]`)
+      }
+    }
+    return out
+  }
+
+  const syncDrawer = () => {
+    const p = selectedDrawerId ? lastPluginsById.get(selectedDrawerId) : null
+    if (!p) {
+      drawerMask.classList.add('is-hidden')
+      drawerMask.setAttribute('aria-hidden', 'true')
+      drawerEl.classList.add('is-hidden')
+      drawerEl.setAttribute('aria-hidden', 'true')
+      return
+    }
+    drawerMask.classList.remove('is-hidden')
+    drawerMask.setAttribute('aria-hidden', 'false')
+    drawerEl.classList.remove('is-hidden')
+    drawerEl.setAttribute('aria-hidden', 'false')
+
+    const isBusy = busyIds.has(p.id)
+    const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
+    const isQuar = p.runtimeState === 'quarantined'
+    const [stLabel, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState || 'unknown', '']
+
+    setText(drTitleEl, p.displayName || p.id)
+    drBadgeEl.className = `al-armory-badge ${stCls}`
+    setText(drBadgeEl, stLabel)
+    setText(drDescEl, p.description || '该插件暂无描述。')
+
+    setText(drIdMeta.id.val, p.id)
+    setText(drIdMeta.version.val, p.version ? `v${p.version}` : '未知')
+    setText(drIdMeta.source.val, p.source || (p.category === 'external' ? 'external' : 'builtin'))
+    setText(drIdMeta.category.val, p.category || '--')
+    setText(drIdMeta.esmRev.val, Number(p.esmRev || 0) > 0 ? `#${p.esmRev}` : '0（未热载）')
+    const hasFile = Boolean(p.filePath)
+    drIdMeta.filePath.row.style.display = hasFile ? '' : 'none'
+    if (hasFile) setText(drIdMeta.filePath.val, p.filePath)
+
+    const provs = Array.isArray(p.provides) ? p.provides : []
+    const deps = Array.isArray(p.deps) ? p.deps : []
+    const optDeps = Array.isArray(p.optionalDeps) ? p.optionalDeps : []
+    const missDeps = Array.isArray(p.missingDeps) ? p.missingDeps : []
+    const downstream = getAllDownstreamDependents(p, lastAllPlugins)
+
+    setText(drDepMeta.provides.val, fmtList(provs))
+    setText(drDepMeta.deps.val, fmtList(deps))
+    setText(drDepMeta.optionalDeps.val, fmtList(optDeps))
+    setText(drDepMeta.missingDeps.val, fmtList(missDeps))
+    drDepMeta.missingDeps.val.className = `al-mono al-armory-drawer-kv-val ${missDeps.length ? 'is-warn' : ''}`
+    setText(drDepMeta.downstream.val, fmtList(downstream))
+
+    const graphLines = [
+      `上游必需: ${deps.length ? deps.map((d) => (missDeps.includes(d) ? `[缺] ${d}` : d)).join(' , ') : '(无)'}`,
+      `上游可选: ${optDeps.length ? optDeps.join(' , ') : '(无)'}`,
+      `   ↓`,
+      `当前节点: [${p.id}]  (状态: ${p.runtimeState || 'unknown'})`,
+      `   ↓ 导出: ${provs.length ? provs.join(' , ') : '(无)'}`,
+      `下游影响: ${downstream.length ? downstream.join(' , ') : '(无)'}`,
+    ]
+    setText(drDepGraphEl, graphLines.join('\n'))
+
+    // 完整通用 KV metrics 表格（Keyed 行复用）
+    const mEntries = p.metrics && typeof p.metrics === 'object'
+      ? Object.entries(p.metrics).map(([k, v]) => [
+          k,
+          v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '--'),
+        ])
+      : []
+    if (mEntries.length === 0) {
+      drMetricsEmpty.style.display = ''
+      drMetricsTable.style.display = 'none'
+    } else {
+      drMetricsEmpty.style.display = 'none'
+      drMetricsTable.style.display = ''
+      const nextKeys = new Set()
+      const rows = []
+      for (const [k, v] of mEntries) {
+        nextKeys.add(k)
+        let entry = drMetricRowMap.get(k)
+        if (!entry) {
+          const kTd = el('td', { class: 'al-mono' }, k)
+          const vTd = el('td', { class: 'al-mono' }, v)
+          const tr = el('tr', {}, kTd, vTd)
+          entry = { tr, kTd, vTd }
+          drMetricRowMap.set(k, entry)
+        } else {
+          setText(entry.vTd, v)
+        }
+        rows.push(entry.tr)
+      }
+      for (const [k, entry] of drMetricRowMap) {
+        if (!nextKeys.has(k)) { entry.tr.remove(); drMetricRowMap.delete(k) }
+      }
+      reconcileOrder(drMetricsBody, rows)
+    }
+
+    // 诊断与安全动作
+    lastDrawerErrText = [
+      p.quarantineReason ? `熔断原因：${p.quarantineReason}` : '',
+      p.lastError ? `错误详情：${p.lastError}` : '',
+      p.errorStack ? `堆栈：\n${p.errorStack}` : '',
+    ].filter(Boolean).join('\n')
+
+    if (lastDrawerErrText) {
+      drDiagEmpty.style.display = 'none'
+      drDiagPre.style.display = ''
+      setText(drDiagPre, lastDrawerErrText)
+      drCopyErrBtn.style.display = ''
+    } else {
+      drDiagEmpty.style.display = ''
+      drDiagPre.style.display = 'none'
+      drCopyErrBtn.style.display = 'none'
+    }
+
+    drToggleBtn.className = `al-btn al-btn-sm ${isRunning ? '' : 'al-btn-primary'}`
+    setText(drToggleBtn, isRunning ? '停用' : (isQuar ? '解除隔离并启动' : '启用'))
+    drToggleBtn.disabled = isBusy
+    drReloadBtn.disabled = isBusy
+  }
+
+  const openDrawer = (pluginId, triggerBtn = null) => {
+    selectedDrawerId = pluginId
+    lastDrawerTriggerBtn = triggerBtn || pluginNodeMap.get(pluginId)?.detailBtn || null
+    for (const [id, refs] of pluginNodeMap) {
+      refs.detailBtn.setAttribute('aria-expanded', id === pluginId ? 'true' : 'false')
+    }
+    syncDrawer()
+    drCloseBtn.focus()
+  }
+
+  const handleEscape = () => {
+    if (!selectedDrawerId) return false
+    const restoreBtn = lastDrawerTriggerBtn || pluginNodeMap.get(selectedDrawerId)?.detailBtn || null
+    selectedDrawerId = ''
+    lastDrawerTriggerBtn = null
+    for (const refs of pluginNodeMap.values()) {
+      refs.detailBtn.setAttribute('aria-expanded', 'false')
+    }
+    syncDrawer()
+    if (restoreBtn && typeof restoreBtn.focus === 'function') {
+      restoreBtn.focus()
+    }
+    return true
   }
 
   const doStopStart = async (p, isRunning) => {
@@ -372,6 +666,10 @@ export function createArmoryView({ store, transport }) {
     const p = lastPluginsById.get(pluginId)
     if (!p) return
 
+    if (act === 'detail') {
+      openDrawer(pluginId, btn)
+      return
+    }
     if (act === 'copy-cmd') {
       const ok = await copyTextSafe(CONSOLE_RECOVERY_CMD)
       store.showToast(ok ? '已复制恢复命令：POST /__alice/plugins/console/start' : fmtErrorToast('复制失败', '剪贴板不可用'))
@@ -436,10 +734,62 @@ export function createArmoryView({ store, transport }) {
     }
   }
 
+  const onDrawerClick = async (e) => {
+    const actEl = e.target.closest('[data-drawer-act]')
+    if (!actEl) return
+    const act = actEl.dataset.drawerAct
+    if (act === 'close') {
+      handleEscape()
+      return
+    }
+    const p = selectedDrawerId ? lastPluginsById.get(selectedDrawerId) : null
+    if (!p) return
+    if (act === 'copy-err') {
+      const ok = await copyTextSafe(lastDrawerErrText || '')
+      store.showToast(ok ? '已复制插件诊断错误信息' : fmtErrorToast('复制失败', '剪贴板不可用'))
+      return
+    }
+    if (act === 'reload') {
+      busyIds.add(p.id)
+      render(true)
+      const r = await transport.postAction(`/__alice/plugins/${encodeURIComponent(p.id)}/reload`, {})
+      await transport.refreshPlugins(true)
+      busyIds.delete(p.id)
+      render(true)
+      store.showToast(r?.ok ? `${p.displayName || p.id} 安全重载完成` : fmtErrorToast('重载失败', r?.error || '未知错误'))
+      return
+    }
+    if (act === 'toggle') {
+      const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
+      if (isRunning) {
+        const dependents = getDownstreamDependents(p, lastAllPlugins)
+        if (p.id === 'console' || dependents.length > 0) {
+          confirmStopIds.add(p.id)
+          handleEscape()
+          render(true)
+          pluginNodeMap.get(p.id)?.confirmOkBtn?.focus()
+          return
+        }
+      }
+      await doStopStart(p, isRunning)
+    }
+  }
+
+  const onDrawerKeyDown = (e) => {
+    if (e.key === 'Escape' && selectedDrawerId) {
+      e.preventDefault()
+      e.stopPropagation()
+      handleEscape()
+    }
+  }
+
   rescanBtn.addEventListener('click', onRescan)
   refreshBtn.addEventListener('click', onRefresh)
   sectionsBox.addEventListener('click', onSectionsClick)
   cardsBox.addEventListener('click', onCardsClick)
+  drawerMask.addEventListener('click', onDrawerClick)
+  drawerEl.addEventListener('click', onDrawerClick)
+  drawerEl.addEventListener('keydown', onDrawerKeyDown)
 
   const render = (force = false) => {
     const snap = store.state.pluginsSnap
@@ -664,6 +1014,7 @@ export function createArmoryView({ store, transport }) {
       }
     }
     reconcileOrder(cardsBox, orderedCards)
+    syncDrawer()
   }
 
   const dispose = () => {
@@ -671,12 +1022,18 @@ export function createArmoryView({ store, transport }) {
     refreshBtn.removeEventListener('click', onRefresh)
     sectionsBox.removeEventListener('click', onSectionsClick)
     cardsBox.removeEventListener('click', onCardsClick)
+    drawerMask.removeEventListener('click', onDrawerClick)
+    drawerEl.removeEventListener('click', onDrawerClick)
+    drawerEl.removeEventListener('keydown', onDrawerKeyDown)
     pluginNodeMap.clear()
     trackNodeMap.clear()
     cardNodeMap.clear()
+    drMetricRowMap.clear()
     confirmStopIds.clear()
     busyIds.clear()
+    selectedDrawerId = ''
+    lastDrawerTriggerBtn = null
   }
 
-  return { el: root, render, dispose }
+  return { el: root, render, handleEscape, dispose }
 }

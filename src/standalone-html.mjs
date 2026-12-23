@@ -1,7 +1,7 @@
 /**
  * THZH：上吧爱丽丝！v23.0 — 独立桌面级 Web 控制台外壳（HTML 壳体 < 2KB）
  *
- *  1. <head> 同步防闪屏脚本：首帧绘制前读取并应用已解析主题（Archive Paper / Obsidian Dark）。
+ *  1. <head> 同步防闪屏脚本：首帧绘制前读取并应用已解析主题（深浅双主题）。
  *  2. 带内容哈希的外部预压缩资产 /__alice/assets/alice-ui.<hash>.{css,js} 强缓存加载。
  *  3. 对齐 tokens.css 字体回退栈，保留零黑屏启动兜底与脚本加载错误拦截。
  */

@@ -168,7 +168,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     </div>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="open-palette" title="全局命令面板 (Ctrl+K)">⌘K</button>
     <button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-theme" title="切换纸/墨主题">主题</button>
-    ${layout === 'compact' ? '<button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="close-panel" title="收起 (Esc)">×</button>' : ''}
+    ${layout === 'compact' ? '<button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="toggle-pin" aria-pressed="false" title="钉住抽屉（点外不自动收起）">钉住</button><button type="button" class="al-btn al-btn-ghost al-btn-sm" data-act="close-panel" title="收起 (Esc)">×</button>' : ''}
   `
 
   const body = document.createElement('div')
@@ -395,6 +395,18 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     store.setThemeMode(next)
     transport.broadcastTheme(next)
   })
+  let isPinned = false
+  const pinBtn = compactBar.querySelector('[data-act="toggle-pin"]')
+  const setPinned = (next) => {
+    isPinned = Boolean(next)
+    root.classList.toggle('is-pinned', isPinned)
+    if (pinBtn) {
+      pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false')
+      pinBtn.classList.toggle('is-active', isPinned)
+      setText(pinBtn, isPinned ? '已钉住' : '钉住')
+    }
+  }
+  pinBtn?.addEventListener('click', () => setPinned(!isPinned))
   root.querySelector('[data-act="close-panel"]')?.addEventListener('click', () => store.setOpen(false))
   sidebar.querySelector('[data-act="copy-codex"]')?.addEventListener('click', async () => {
     const snippet = `[model_providers.astra-local]\nname = "THZH-Alice Unified"\nbase_url = "http://127.0.0.1:${port}/backend-api/codex"\nwire_api = "responses"`
@@ -487,7 +499,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   }
 
   const onDocMouseDown = (e) => {
-    if (layout !== 'compact' || !store.state.ui.open || store.state.ui.paletteOpen) return
+    if (layout !== 'compact' || isPinned || !store.state.ui.open || store.state.ui.paletteOpen) return
     const path = typeof e.composedPath === 'function' ? e.composedPath() : []
     if (!path.includes(root)) {
       store.setOpen(false)
@@ -695,6 +707,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     store,
     transport,
     root,
+    get isPinned() { return isPinned },
+    setPinned,
     dispose() {
       unsubscribe()
       batcher.dispose()

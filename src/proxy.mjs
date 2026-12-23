@@ -14,12 +14,10 @@ import {
   TerminalContract,
 } from './stream-observer.mjs'
 import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { buildHandoffCapsule, createRadarController, loadPins, savePins, scanTasks } from './tasks.mjs'
-import { readAntigravityArtifact, readThreadMessages, searchThreadTranscripts } from './radar/thread-reader.mjs'
-import { getWorkspaceChanges, getWorkspaceFileDiff, listWorkspaceFiles } from './radar/thread-git.mjs'
+import { createRadarController, scanTasks } from './tasks.mjs'
 import { createThreadActionBridge } from './radar/codex-bridge.mjs'
 import { atomicWriteJson, ensureIpcToken, localDateKey, safeLoadJson } from './state-store.mjs'
 import {
@@ -32,9 +30,6 @@ import {
 
 import { buildStandaloneConsoleHtml } from './standalone-html.mjs'
 import { buildPetRendererScript, getUiBundleAssets } from './pet-inject.mjs'
-import { patchCodexConfigSurgical, previewCodexConfigPatch, probeLocalLlmModels, scanInstalledAgents } from './agent-config.mjs'
-import { patchLanguageServerBinary, rollbackLanguageServerBinary } from './binary-patch.mjs'
-import { mountReverseMcpToCodex, scanReverseMcpEcosystem } from './mcp-hub.mjs'
 import { createProtocolTerminalTracker, extractNormalizedUsage } from './protocol/terminal-state.mjs'
 import {
   buildSyntheticCloseFrame,
@@ -88,8 +83,7 @@ import { createSnapshotPipeline } from './kernel/snapshot-pipeline.mjs'
 import { createUiRegistry } from './kernel/ui-registry.mjs'
 import { createPluginLoader } from './kernel/plugin-loader.mjs'
 import { mountOfficialPlugins } from './plugins/index.mjs'
-import { inspectDshBridge, installDshBridge, uninstallDshBridge } from './plugins/dsh-bridge/index.mjs'
-import { scanLiveAgents, wireAgentTarget } from './runtime/agent-scanner.mjs'
+import { scanLiveAgents } from './runtime/agent-scanner.mjs'
 import {
   ALICE_CHARGE_BANNER,
   buildChargeSseFrame,
@@ -101,211 +95,26 @@ import {
 
 export const ALICE_VERSION = '22.1.0'
 
-/** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
-export function compareSemver(a = '0.0.0', b = '0.0.0') {
-  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0)
-  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0)
-  for (let i = 0; i < 3; i++) {
-    const da = pa[i] || 0
-    const db = pb[i] || 0
-    if (da > db) return 1
-    if (da < db) return -1
-  }
-  return 0
-}
-
-/**
- * 模型参考公开定价（USD / 1M tokens）与上下文窗口上限，用于对标 ccusage / CodexBar / Tokscale
- * 精准估算等价 API 费用、KV-Cache 省流金额与上下文窗口压力。
- */
-const MODEL_PRICING_TABLE = [
-  { re: /opus|claude.*5|claude.*4/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
-  { re: /sonnet/i, inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0, ctxLimit: 200000 },
-  { re: /gpt-6\.[12]-sol/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 500000 },
-  { re: /gpt-6\.3-astra|astra|codex|gpt-6|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
-  { re: /minimax-m4|minimax-m3/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
-  { re: /gemini-helium(?:-high)?/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
-  { re: /gemini-4-neon/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
-  { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
-  { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
-]
-const DEFAULT_PRICING = { inPerM: 1.25, cachePerM: 0.125, outPerM: 10.0, ctxLimit: 1000000 }
-
-export function getModelPricing(modelName = '') {
-  const m = String(modelName || '')
-  return MODEL_PRICING_TABLE.find((p) => p.re.test(m)) || DEFAULT_PRICING
-}
-
-function fmtDurationShort(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return '即将刷新'
-  const totalMin = Math.ceil(ms / 60000)
-  const d = Math.floor(totalMin / 1440)
-  const h = Math.floor((totalMin % 1440) / 60)
-  const m = totalMin % 60
-  if (d > 0) return `${d}d ${h}h`
-  if (h > 0) return `${h}h ${m}m`
-  return `${m}m`
-}
-
-/**
- * 计算对标 ccusage + CodexBar + Tokscale + VibeTrace 的全套实时遥测分析：
- * - 等价 API 费用 & KV-Cache 狂省金额
- * - 近 60 分钟净燃料燃烧率（net tok/min, req/h, $/h）
- * - 当前上下文窗口水位与预警等级
- * - 上游配额重置倒计时 + 步调 Pacing (ahead / on_pace / fast / critical)
- * - 24 小时活跃热力桶
- */
-export function computeTelemetryAnalytics(stats, nowMs = Date.now()) {
-  let costUsd = 0
-  let noCacheCostUsd = 0
-  for (const [model, m] of Object.entries(stats?.byModel || {})) {
-    const p = getModelPricing(model)
-    const inp = Number(m?.input || 0)
-    const cached = Math.min(inp, Number(m?.cached || 0))
-    const uncached = Math.max(0, inp - cached)
-    const gen = Number(m?.output || 0) + Number(m?.thoughts || 0)
-    costUsd += (uncached * p.inPerM + cached * p.cachePerM + gen * p.outPerM) / 1e6
-    noCacheCostUsd += (inp * p.inPerM + gen * p.outPerM) / 1e6
-  }
-  const savedUsd = Math.max(0, noCacheCostUsd - costUsd)
-  const savedPct = noCacheCostUsd > 0.0001 ? Math.round((savedUsd / noCacheCostUsd) * 100) : 0
-
-  // 滑动 60 分钟燃烧率（只算真正消耗配额的“净燃料”：uncached input + output + thoughts）
-  const hist = Array.isArray(stats?.history) ? stats.history : []
-  const winMs = 60 * 60 * 1000
-  const recent = hist.filter((h) => h && typeof h.at === 'number' && (nowMs - h.at) <= winMs)
-  let recentNet = 0
-  let recentCost = 0
-  for (const h of recent) {
-    const p = getModelPricing(h.model)
-    const inp = Number(h.input || 0)
-    const cached = Math.min(inp, Number(h.cached || 0))
-    const uncached = Math.max(0, inp - cached)
-    const gen = Number(h.output || 0) + Number(h.thoughts || 0)
-    recentNet += uncached + gen
-    recentCost += (uncached * p.inPerM + cached * p.cachePerM + gen * p.outPerM) / 1e6
-  }
-  const spanMin = recent.length >= 2
-    ? Math.max(5, Math.min(60, (nowMs - recent[0].at) / 60000))
-    : (recent.length === 1 ? 10 : 60)
-  const burnNetTokPerMin = recent.length ? Math.round(recentNet / spanMin) : 0
-  const burnReqsPerHour = recent.length ? Math.round((recent.length / spanMin) * 60) : 0
-  const burnCostPerHour = recent.length ? Number(((recentCost / spanMin) * 60).toFixed(2)) : 0
-
-  // 当前最新一轮上下文窗口填充压力
-  let contextGauge = null
-  if (stats?.last && Number(stats.last.input || 0) > 0) {
-    const lp = getModelPricing(stats.last.model)
-    const used = Number(stats.last.input || 0)
-    const limit = lp.ctxLimit
-    const pct = Math.min(100, Math.round((used / limit) * 100))
-    const level = pct >= 80 ? 'critical' : pct >= 55 ? 'warm' : 'healthy'
-    contextGauge = { model: stats.last.model || '', used, limit, pct, level }
-  }
-
-  // CodexBar 级真实配额卡片：重置倒计时 + 窗口消耗步调 Pacing
-  const quotaCards = []
-  const quota = stats?.quota
-  if (quota && typeof quota === 'object') {
-    const pushCard = (groupName, b) => {
-      if (!b || typeof b !== 'object') return
-      const remFrac = typeof b.remainingFraction === 'number' ? b.remainingFraction
-        : (typeof b.remaining === 'number' && typeof b.limit === 'number' && b.limit > 0) ? (b.remaining / b.limit)
-        : null
-      if (remFrac === null) return
-      const pct = Math.max(0, Math.min(100, Math.round(remFrac * 100)))
-      const rawWin = String(b.window || b.displayName || b.bucketId || '')
-      const is5h = /5\s*h|five|short/i.test(rawWin)
-      const isWeek = /week|7\s*d|周/i.test(rawWin)
-      const winDurMs = is5h ? 5 * 3600 * 1000 : isWeek ? 7 * 24 * 3600 * 1000 : 0
-      const resetMs = b.resetTime ? Date.parse(b.resetTime) : NaN
-      const resetInMs = Number.isFinite(resetMs) ? Math.max(0, resetMs - nowMs) : null
-      const resetLabel = resetInMs !== null ? fmtDurationShort(resetInMs) : ''
-      let pace = 'on_pace'
-      let paceLabel = '平稳'
-      if (pct <= 12) {
-        pace = 'critical'; paceLabel = '告急'
-      } else if (winDurMs > 0 && resetInMs !== null && resetInMs <= winDurMs) {
-        const elapsedRatio = Math.max(0.02, Math.min(1, 1 - resetInMs / winDurMs))
-        const usedRatio = 1 - Math.max(0, Math.min(1, remFrac))
-        const delta = usedRatio - elapsedRatio
-        if (delta > 0.18 || pct <= 25) { pace = 'fast'; paceLabel = '偏快' }
-        else if (delta < -0.1) { pace = 'ahead'; paceLabel = '从容' }
-      } else if (pct >= 75) {
-        pace = 'ahead'; paceLabel = '充裕'
-      }
-      const shortWin = is5h ? '5h' : isWeek ? '周额度' : rawWin.slice(0, 12)
-      quotaCards.push({
-        name: shortWin ? `${groupName} · ${shortWin}` : groupName,
-        pct,
-        resetInMs,
-        resetLabel,
-        pace,
-        paceLabel,
-      })
-    }
-    if (Array.isArray(quota.groups) && quota.groups.length) {
-      for (const g of quota.groups) {
-        const gName = String(g?.displayName || g?.groupId || '模型组').replace(/\s*Models$/i, '').replace(/Claude and GPT/i, 'Claude & GPT')
-        // 优先 5h 在前、周额度在后，最符合开发者巡检习惯
-        const bs = [...(Array.isArray(g?.buckets) ? g.buckets : [])].sort((a, b) => {
-          const a5 = /5h|five/i.test(String(a?.window || a?.bucketId || '')) ? 0 : 1
-          const b5 = /5h|five/i.test(String(b?.window || b?.bucketId || '')) ? 0 : 1
-          return a5 - b5
-        })
-        for (const b of bs) {
-          pushCard(gName, b)
-          if (quotaCards.length >= 6) break
-        }
-      }
-    } else {
-      const buckets = quota.buckets || quota.models || quota.quotas || (Array.isArray(quota) ? quota : [])
-      for (const b of buckets.slice(0, 4)) {
-        pushCard(String(b.displayName || b.modelId || b.model || b.name || '配额').replace(/^models\//, ''), b)
-      }
-    }
-  }
-
-  // 24 小时活跃热力桶（优先使用持久化的 stats.hourly，无数据时自动从 history 回填）
-  const hourly = Array.from({ length: 24 }, (_, h) => {
-    const src = Array.isArray(stats?.hourly) ? stats.hourly[h] : null
-    return {
-      hour: h,
-      requests: Number(src?.requests || 0),
-      net: Number(src?.net || 0),
-    }
-  })
-  const hasPersistedHourly = hourly.some((x) => x.requests > 0)
-  if (!hasPersistedHourly && hist.length) {
-    const todayKey = stats?.date || localDateKey(new Date(nowMs))
-    for (const h of hist) {
-      if (!h?.at) continue
-      const dt = new Date(h.at)
-      if (localDateKey(dt) !== todayKey) continue
-      const hr = dt.getHours()
-      hourly[hr].requests += 1
-      hourly[hr].net += Math.max(0, Number(h.input || 0) - Number(h.cached || 0)) + Number(h.output || 0) + Number(h.thoughts || 0)
-    }
-  }
-
-  const todayCostUsd = Number(costUsd.toFixed(2))
-  const lifetimeCostRaw = Number(stats?.total?.costUsd || 0)
-  const lifetimeCostUsd = Number((lifetimeCostRaw > 0 ? lifetimeCostRaw : costUsd).toFixed(2))
-  return {
-    costUsd: todayCostUsd,
-    todayCostUsd,
-    lifetimeCostUsd,
-    noCacheCostUsd: Number(noCacheCostUsd.toFixed(2)),
-    savedUsd: Number(savedUsd.toFixed(2)),
-    savedPct,
-    burnNetTokPerMin,
-    burnReqsPerHour,
-    burnCostPerHour,
-    contextGauge,
-    quotaCards,
-    hourly,
-  }
-}
+import { createHttpRouter } from './core/control-plane/http-router.mjs'
+import { createAdminRouter } from './core/control-plane/admin-router.mjs'
+import {
+  createAuthManager,
+  guardAdminRequest,
+  isAllowedAdminHost,
+  isAllowedOrigin,
+  isLoopbackRemote,
+  isTauriWebviewOrigin,
+  safeTokenEqual,
+  sendJson,
+} from './core/control-plane/security-guard.mjs'
+import {
+  compareSemver,
+  computeTelemetryAnalytics,
+  fmtDurationShort,
+  getModelPricing,
+  MODEL_PRICING_TABLE,
+} from './core/control-plane/telemetry-math.mjs'
+export { compareSemver, computeTelemetryAnalytics, getModelPricing }
 
 const KEEP_ALIVE_HTTP = new HttpAgent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16, keepAliveMsecs: 30000 })
 const KEEP_ALIVE_HTTPS = new HttpsAgent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16, keepAliveMsecs: 30000, maxCachedSessions: 64 })
@@ -2132,97 +1941,6 @@ async function pipeStreamWithTelemetry(urlStr, method, headers, body, res, proxy
   })
 }
 
-const ADMIN_PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'cf-connecting-ip']
-
-function isTauriWebviewOrigin(origin = '') {
-  return /^(?:tauri:\/\/localhost|https?:\/\/tauri\.localhost(?::\d+)?)$/i.test(String(origin || '').trim())
-}
-
-function isAllowedOrigin(origin, allowTailscale = false) {
-  if (!origin) return true
-  if (origin === 'null') return false
-  if (isTauriWebviewOrigin(origin)) return true
-  if (/^(?:file:\/\/|vscode-file:\/\/|app:\/\/|https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)$/i.test(origin)) return true
-  if (allowTailscale && /^https?:\/\/(?:[a-z0-9.-]+\.ts\.net|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(?::\d+)?$/i.test(origin)) return true
-  return false
-}
-
-function isAllowedAdminHost(hostHeader = '', allowTailscale = false) {
-  const h = String(hostHeader || '').trim().toLowerCase()
-  if (!h) return true
-  if (/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(h)) return true
-  if (allowTailscale && /^(?:[a-z0-9.-]+\.ts\.net|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)(?::\d+)?$/.test(h)) return true
-  return false
-}
-
-function isLoopbackRemote(req) {
-  const ip = String(req?.socket?.remoteAddress || '')
-  return !ip || ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
-}
-
-/**
- * v15.2 管理面写操作纵深防线（吸取 CVE-2026-138077 裸反代绕过回环校验教训）：
- *  1. 拒绝未开启 Tailscale 时的代理转发头 (X-Forwarded-For / Forwarded / X-Real-IP / CF-Connecting-IP) 与 cross-site 请求；
- *  2. 严格校验 Host 头（防 DNS Rebinding）与 Origin 头（拒绝字符串 "null"）；
- *  3. 对写操作（POST/PUT/DELETE）强制 Content-Type: application/json（无内容体请求例外，其余非 JSON 立即 415）。
- */
-function guardAdminRequest(req, { allowTailscale = false } = {}) {
-  const origin = String(req.headers.origin || '')
-  if (origin && !isAllowedOrigin(origin, allowTailscale)) {
-    return { ok: false, status: 403, error: 'forbidden-origin' }
-  }
-  if (!isAllowedAdminHost(req.headers.host, allowTailscale)) {
-    return { ok: false, status: 403, error: 'forbidden-host' }
-  }
-  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase()
-  if (secFetchSite === 'cross-site' && !isTauriWebviewOrigin(origin)) {
-    return { ok: false, status: 403, error: 'cross-site-blocked' }
-  }
-  if (!allowTailscale) {
-    for (const h of ADMIN_PROXY_HEADERS) {
-      if (String(req.headers[h] || '').trim()) {
-        return { ok: false, status: 403, error: `proxy-header-blocked:${h}` }
-      }
-    }
-  }
-  const method = String(req.method || 'GET').toUpperCase()
-  if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
-    const ct = String(req.headers['content-type'] || '').trim().toLowerCase()
-    const cl = Number(req.headers['content-length'] || 0)
-    const hasTransfer = Boolean(req.headers['transfer-encoding'])
-    const hasPayload = cl > 0 || hasTransfer || Boolean(ct)
-    if (hasPayload && !/^application\/json(?:\s*;|$)/i.test(ct)) {
-      return { ok: false, status: 415, error: 'unsupported-media-type:require-application-json' }
-    }
-  }
-  return { ok: true, status: 200, error: '' }
-}
-
-function sendJson(req, res, code, data, allowTailscale = false) {
-  const origin = req?.headers?.origin || ''
-  const headers = {
-    'content-type': 'application/json; charset=utf-8',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'content-type, x-alice-token',
-    'vary': 'Origin',
-  }
-  if (origin && isAllowedOrigin(origin, allowTailscale)) {
-    headers['access-control-allow-origin'] = origin
-  }
-  res.writeHead(code, headers)
-  res.end(JSON.stringify(data))
-}
-
-function safeTokenEqual(a, b) {
-  const sa = String(a || '')
-  const sb = String(b || '')
-  if (!sa || !sb) return false
-  const ba = Buffer.from(sa, 'utf8')
-  const bb = Buffer.from(sb, 'utf8')
-  if (ba.length !== bb.length) return false
-  return timingSafeEqual(ba, bb)
-}
-
 function isLocalProxyConnRefused(err) {
   const msg = String(err?.code || err?.message || '')
   return /\bECONNREFUSED\b/i.test(msg)
@@ -2236,48 +1954,6 @@ const PROTECTED_HOOK_HEADERS = new Set([
 function isProtectedHookHeader(key) {
   const k = String(key || '').toLowerCase()
   return PROTECTED_HOOK_HEADERS.has(k) || k.startsWith('x-alice-')
-}
-
-function isScopedUiAllowed(reqUrl, method = 'GET') {
-  const pathOnly = String(reqUrl || '').split('?')[0]
-  const m = String(method || 'GET').toUpperCase()
-  if (m === 'POST' && pathOnly === '/__alice/stream-ticket') return true
-  if (m !== 'GET') return false
-  return (
-    pathOnly === '/__alice/stream' ||
-    pathOnly === '/__alice/alive' ||
-    pathOnly === '/__alice/healthz' ||
-    pathOnly === '/__alice/stats' ||
-    pathOnly === '/__alice/tasks' ||
-    pathOnly === '/__alice/logs' ||
-    pathOnly === '/__alice/network' ||
-    pathOnly === '/__alice/ops' ||
-    pathOnly === '/__alice/tokscale' ||
-    pathOnly === '/__alice/vibe-projects' ||
-    pathOnly === '/__alice/plugins/ui-manifest'
-  )
-}
-
-function isAuthorized(req, ipcToken, authCtx = null) {
-  // Fail-closed：未配置主 ipcToken 时一律拒绝
-  if (!ipcToken) return false
-  const tok = String(req.headers['x-alice-token'] || '').trim()
-  if (safeTokenEqual(tok, ipcToken)) return true
-  if (authCtx?.uiSessionToken && safeTokenEqual(tok, authCtx.uiSessionToken) && isScopedUiAllowed(req.url, req.method)) {
-    return true
-  }
-  // 仅允许 SSE EventSource（无法自定义请求头）通过一次性 ticket 或兼容 ?token= 鉴权
-  if ((req.url || '').startsWith('/__alice/stream')) {
-    try {
-      const u = new URL(req.url, 'http://127.0.0.1')
-      const ticket = u.searchParams.get('ticket') || ''
-      if (ticket && authCtx?.consumeStreamTicket?.(ticket)) return true
-      const qTok = u.searchParams.get('token') || ''
-      if (safeTokenEqual(qTok, ipcToken)) return true
-      if (authCtx?.uiSessionToken && safeTokenEqual(qTok, authCtx.uiSessionToken)) return true
-    } catch {}
-  }
-  return false
 }
 
 async function probeAlive(port) {
@@ -2537,40 +2213,18 @@ export function startAliceProxy(options = {}) {
   }
 
   const ipcToken = options.ipcToken !== undefined ? options.ipcToken : ensureIpcToken(stateDir)
-  const uiSessionToken = randomBytes(18).toString('hex')
-  const streamTickets = new Map() // ticket -> expiresAt
-  const STREAM_TICKET_TTL_MS = 60_000
-  const pruneStreamTickets = () => {
-    const now = Date.now()
-    for (const [k, exp] of streamTickets) {
-      if (exp <= now) streamTickets.delete(k)
+  const authManager = createAuthManager(ipcToken, { uiSessionToken: randomBytes(18).toString('hex') })
+  // 保留 legacy ?token=<master> 对 /__alice/stream 的兼容（tests/proxy.integration.test.mjs:369）
+  const isAuthorized = (req) => {
+    if (authManager.isAuthorized(req)) return true
+    if (ipcToken && String(req?.url || '').startsWith('/__alice/stream')) {
+      try {
+        const qTok = new URL(req.url, 'http://127.0.0.1').searchParams.get('token') || ''
+        if (qTok && safeTokenEqual(qTok, ipcToken)) return true
+      } catch {}
     }
+    return false
   }
-  const issueStreamTicket = () => {
-    pruneStreamTickets()
-    while (streamTickets.size >= 64) {
-      const oldest = streamTickets.keys().next().value
-      if (!oldest) break
-      streamTickets.delete(oldest)
-    }
-    const ticket = randomBytes(16).toString('hex')
-    streamTickets.set(ticket, Date.now() + STREAM_TICKET_TTL_MS)
-    return ticket
-  }
-  const consumeStreamTicket = (ticket) => {
-    pruneStreamTickets()
-    const key = String(ticket || '').trim()
-    if (!key) return false
-    const exp = streamTickets.get(key)
-    if (!exp || exp <= Date.now()) {
-      streamTickets.delete(key)
-      return false
-    }
-    streamTickets.delete(key)
-    return true
-  }
-  const authCtx = { uiSessionToken, consumeStreamTicket }
-  const staticAssetCache = new Map() // path -> { type, buf }
   let server = null
   let proxyUrl = options.proxyUrl !== undefined ? options.proxyUrl : resolveSystemProxySync(cfg.proxy)
   let proxyCheckedAt = Date.now()
@@ -2902,6 +2556,8 @@ export function startAliceProxy(options = {}) {
       })
     },
   })
+  const httpRouter = createHttpRouter({ log: say })
+  kernel.root.provide('http', httpRouter, { sealed: true })
   kernel.root.provide('pipeline', pipeline, { sealed: true })
   kernel.root.provide('ui', uiRegistry, { sealed: true })
   kernel.root.provide('ledger', dualViewLedger, { sealed: true })
@@ -2970,6 +2626,42 @@ export function startAliceProxy(options = {}) {
     return data
   }
 
+  const opsService = {
+    getSnapshot: (opts) => opsSampler.getSnapshot(opts),
+    getIgnoredPorts: () => settings.ignoredPorts || [],
+    setIgnoredPort: (pRaw, ignore) => {
+      const p = Number(pRaw)
+      if (!Number.isInteger(p) || p <= 0 || p > 65535) return { ok: false, error: 'invalid-port' }
+      const set = new Set(Array.isArray(settings.ignoredPorts) ? settings.ignoredPorts : [])
+      if (ignore === false) set.delete(p)
+      else set.add(p)
+      settings.ignoredPorts = [...set].sort((a, b) => a - b)
+      atomicWriteJson(settingsFile, settings)
+      return { ok: true, ignoredPorts: settings.ignoredPorts }
+    },
+    killProcess: async (pid, startTime) => {
+      const nPid = Number(pid)
+      if (!Number.isInteger(nPid) || nPid <= 4 || nPid === process.pid) {
+        return { ok: false, status: 400, body: { ok: false, error: 'protected-pid' } }
+      }
+      const matched = opsSampler.getCachedAll().find((s) => s.pid === nPid)
+      if (!matched) {
+        return { ok: false, status: 404, body: { ok: false, error: 'unknown-pid-not-in-snapshot' } }
+      }
+      if (PROTECTED_PROCS.test(matched.name) || matched.self) {
+        return { ok: false, status: 403, body: { ok: false, error: 'protected-process' } }
+      }
+      const expectedStartTime = String(startTime || matched.startTime || '')
+      await killLocalProcess(nPid, { expectedStartTime })
+      opsSampler.invalidate()
+      return { ok: true, status: 200, body: { ok: true, pid: nPid, affectedPorts: matched.listenerPorts || [matched.port] } }
+    },
+    openTarget: (payload) => openLocalTarget(payload),
+  }
+  const tokscaleService = {
+    getReport: (range, opts) => tokscaleBridge.getReport(range, opts),
+  }
+
   mountOfficialPlugins(finalExtLoader, {
     headless: Boolean(options.headless),
     getUiBundleAssets,
@@ -2977,10 +2669,25 @@ export function startAliceProxy(options = {}) {
     buildPetRendererScript,
     radarController,
     networkIntel,
+    opsService,
+    tokscaleService,
     stateDir,
     clashDir: options.clashDir || '',
     disableMihomoProbe: Boolean(options.disableMihomoProbe || (options.disableNetworkProbe && !options.mihomoTcpOverride)),
     mihomoTcpOverride: options.mihomoTcpOverride || '',
+    log: say,
+    maxAdminBodyBytes: DEFAULT_MAX_ADMIN_BODY_BYTES,
+    onDshPulse: (phase, info) => {
+      emitSwordCharge(phase, info)
+      return lastChargeState
+    },
+    onDshChanged: ({ applied }) => {
+      liveScanCache.at = 0
+      if (applied) {
+        broadcastSse('pulse', { kind: 'agents' })
+        broadcastSse('plugins_changed', { revision: kernel.revision })
+      }
+    },
     onRouteChanged: (ev) => {
       try {
         const targetProxy = ev?.proxyUrl || getProxyUrl()
@@ -2998,6 +2705,65 @@ export function startAliceProxy(options = {}) {
     dshHome: options.dshHome || '',
     getPort: () => (typeof server?.address === 'function' && server.address() && typeof server.address() === 'object' ? server.address().port : (cfg.port || 50100)),
     getPipelineStats: () => pipeline.getStats(),
+  })
+
+  const adminRouter = createAdminRouter({
+    version: ALICE_VERSION,
+    rootDir: ROOT,
+    dataDir: DATA_DIR,
+    stateDir,
+    cfg,
+    options,
+    getServer: () => server,
+    listenHost: (options.host !== undefined) ? options.host : (cfg.remoteTailscale ? '0.0.0.0' : '127.0.0.1'),
+    startedAt,
+    ipcToken,
+    authManager,
+    isAuthorized,
+    httpRouter,
+    kernel,
+    pipeline,
+    uiRegistry,
+    pluginLoader: finalExtLoader,
+    dualViewLedger,
+    adaptiveLaneMemory,
+    networkIntel,
+    radarController,
+    opsSampler,
+    threadBridge,
+    tunnelPool: TUNNEL_POOL,
+    codexMaxRequestBytes: CODEX_MAX_REQUEST_BYTES,
+    getLoopLagP99Ms,
+    getProxyUrl,
+    sanitizeProxyUrl,
+    refreshProxyIfStale,
+    hotReloadIfNeeded,
+    ensureCurrentDay,
+    getFrame: () => frame,
+    getAstraFrame: () => astraFrame,
+    getStats: () => stats,
+    getLastContextBreakdown: () => lastContextBreakdown,
+    clearLastContextBreakdown: () => { lastContextBreakdown = null },
+    markStatsDirty: () => { statsDirty = true },
+    flushStats,
+    getSettings: () => settings,
+    settingsFile,
+    getPublicSettings,
+    persistConfigPatch,
+    getActiveStreams: () => activeStreams,
+    getTotalRequests: () => totalRequests,
+    getLastChargeState: () => lastChargeState,
+    sseEpoch,
+    getSseSeq: () => sseSeq,
+    sseClients,
+    broadcastSse,
+    emitNetworkCounterPulse,
+    recentLogs,
+    say,
+    getLiveAgentsScan,
+    invalidateLiveScanCache: () => { liveScanCache.at = 0 },
+    pairingCodes,
+    prunePairingCodes,
   })
 
   // v21.0 O(1) 按 Agent 独立解析代理出口（零同步 I/O，支持直连 / 跟随 Clash / Mihomo 独立多端口节点分流）
@@ -3021,1181 +2787,9 @@ export function startAliceProxy(options = {}) {
     const allowTs = Boolean(cfg.remoteTailscale)
     if (req.method === 'OPTIONS') return sendJson(req, res, 204, {}, allowTs)
 
-    // v16.2 只读实弹穿甲战报直达（浏览器免令牌 200 直开，供桌面控制台「穿甲战报 ↗」一键打开）
-    if ((reqUrl === '/__alice/report' || reqUrl === '/__alice/report/raw.json') && req.method === 'GET') {
-      const reportDir = join(ROOT, 'state')
-      const isRaw = reqUrl.endsWith('.json')
-      const targetFile = join(reportDir, isRaw ? 'v161-breakthrough-data.json' : 'v161-breakthrough-report.html')
-      if (existsSync(targetFile)) {
-        const buf = readFileSync(targetFile)
-        res.writeHead(200, {
-          'content-type': isRaw ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8',
-          'cache-control': 'no-store',
-        })
-        return res.end(buf)
-      }
-      if (isRaw) return sendJson(req, res, 404, { ok: false, error: 'report-not-generated' }, allowTs)
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      return res.end('<!doctype html><meta charset="utf-8"><body style="background:#0c0d11;color:#f2f4f8;font-family:system-ui;padding:36px"><h2>尚未生成本地穿甲战报</h2><p>在仓库目录运行 <code>node state/gen-v161-showcase.mjs</code> 即可生成最新 Astra 6.3 实弹战报。</p></body>')
-    }
-
-    // 静态轻量化资产服务（内容哈希精确校验 + 预压缩 gzip + 分编码 ETag + 304 秒返！）
-    if (reqUrl.startsWith('/__alice/assets/') && req.method === 'GET') {
-      const cleanPath = reqUrl.split('?')[0]
-      const uiMatch = cleanPath.match(/^\/__alice\/assets\/alice-ui(?:\.([a-f0-9]+))?\.(css|js)$/i)
-      if (uiMatch) {
-        const bundle = getUiBundleAssets()
-        const reqHash = uiMatch[1] || ''
-        const isCss = uiMatch[2].toLowerCase() === 'css'
-        const expectedHash = isCss ? bundle.cssHash : bundle.jsHash
-        if (reqHash && reqHash !== expectedHash) {
-          res.writeHead(404, { 'cache-control': 'no-store' })
-          return res.end('asset-hash-mismatch')
-        }
-        const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
-        const etag = isCss
-          ? (acceptsGzip ? bundle.cssGzipEtag : bundle.cssEtag)
-          : (acceptsGzip ? bundle.jsGzipEtag : bundle.jsEtag)
-        const baseHeaders = {
-          'content-type': isCss ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
-          'cache-control': reqHash ? 'public, max-age=31536000, immutable' : 'no-cache',
-          'vary': 'Accept-Encoding',
-          'etag': etag,
-          'access-control-allow-origin': '*',
-        }
-        if (acceptsGzip) baseHeaders['content-encoding'] = 'gzip'
-        if (String(req.headers['if-none-match'] || '').trim() === etag) {
-          res.writeHead(304, baseHeaders)
-          return res.end()
-        }
-        const buf = isCss
-          ? (acceptsGzip ? bundle.cssGzip : bundle.cssBuf)
-          : (acceptsGzip ? bundle.jsGzip : bundle.jsBuf)
-        baseHeaders['content-length'] = buf.length
-        res.writeHead(200, baseHeaders)
-        return res.end(buf)
-      }
-      const assetMap = {
-        '/__alice/assets/alice.gif': { file: join(ROOT, 'assets', 'alice.gif'), fallback: join(ROOT, 'assets', 'icon.svg'), type: 'image/gif', fallbackType: 'image/svg+xml' },
-        '/__alice/assets/icon.svg': { file: join(ROOT, 'assets', 'icon.svg'), type: 'image/svg+xml' },
-        '/__alice/assets/icon.png': { file: join(ROOT, 'assets', 'icon-256.png'), type: 'image/png' },
-      }
-      const hit = assetMap[cleanPath]
-      if (!hit) { res.writeHead(404); return res.end() }
-      let cachedAsset = staticAssetCache.get(cleanPath)
-      if (!cachedAsset) {
-        const chosenFile = existsSync(hit.file) ? hit.file : (hit.fallback && existsSync(hit.fallback) ? hit.fallback : '')
-        if (!chosenFile) { res.writeHead(404); return res.end() }
-        const chosenType = chosenFile === hit.file ? hit.type : hit.fallbackType
-        cachedAsset = { type: chosenType, buf: readFileSync(chosenFile) }
-        staticAssetCache.set(cleanPath, cachedAsset)
-      }
-      res.writeHead(200, {
-        'content-type': cachedAsset.type,
-        'content-length': cachedAsset.buf.length,
-        'cache-control': 'public, max-age=31536000, immutable',
-        'access-control-allow-origin': '*',
-      })
-      return res.end(cachedAsset.buf)
-    }
-
-    // 动态下发 IDE Shadow DOM 渲染脚本（v19.0 由纯 GUI 插件 `pet` 驱动；停用时返回 HTTP 200 安全卸载桩，零报错零重试！）
-    if (reqUrl.split('?')[0] === '/__alice/client.js' && req.method === 'GET') {
-      const guard = guardAdminRequest(req, { allowTailscale: allowTs })
-      if (!guard.ok) return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
-      const origin = req.headers.origin || ''
-      const headers = { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' }
-      if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
-      if (!uiRegistry.hasSurface('pet')) {
-        res.writeHead(200, headers)
-        return res.end('/* alice-plugin-pet disabled */\n;(function(){ try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose(); } catch {} })();\n')
-      }
-      try {
-        const bundle = getUiBundleAssets()
-        if (!cachedClientJs.code || cachedClientJs.mtime !== bundle.mtimeSig) {
-          const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-          // 仅签发受限临时 UI session token，绝不向前端脚本裸吐持久化主 ipcToken
-          cachedClientJs = { mtime: bundle.mtimeSig, code: buildPetRendererScript(activePort, uiSessionToken, ALICE_VERSION) }
-        }
-        res.writeHead(200, headers)
-        return res.end(cachedClientJs.code)
-      } catch (e) {
-        res.writeHead(500); return res.end(`/* ${e.message} */`)
-      }
-    }
-
-    // 独立 Web 控制台（v19.0 由 GUI 宿主插件 `console` 驱动；停用时自动切入 Headless 503 并附带恢复命令，绝不自锁控制面！）
     const reqPathOnly = reqUrl.split('?')[0]
-    if ((reqPathOnly === '/' || reqPathOnly === '/__alice/app') && req.method === 'GET') {
-      if (!uiRegistry.hasSurface('console')) {
-        res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        return res.end('<!doctype html><meta charset="utf-8"><title>THZH Alice · Headless Core</title><body style="font-family:system-ui;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:480px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18"><h3 style="margin:0 0 10px">AL-1S 微内核当前运行于 Headless 无界面模式</h3><p style="color:#a8a29e;font-size:14px;line-height:1.6;margin:0 0 12px">GUI 插件 <code>console</code> 已停用，主代理端口与插件控制面保持正常在线。</p><pre style="background:#0d0c0a;padding:10px 12px;border-radius:8px;overflow:auto;font-size:12px">POST /__alice/plugins/console/start</pre></div></body>')
-      }
-      const isLocal = isLoopbackRemote(req)
-      if (!isLocal) {
-        prunePairingCodes()
-        let pairOk = false
-        try {
-          const parsedUrl = new URL(reqUrl, 'http://127.0.0.1')
-          const code = String(parsedUrl.searchParams.get('pair') || '').trim()
-          if (allowTs && code && pairingCodes.has(code)) {
-            pairingCodes.delete(code)
-            pairOk = true
-            say('TAILSCALE-PAIR-ACCEPTED remote=' + String(req.socket?.remoteAddress || ''))
-          }
-        } catch {}
-        if (!pairOk) {
-          res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-          return res.end('<!doctype html><meta charset="utf-8"><title>THZH Alice · 配对校验</title><body style="font-family:system-ui;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><div style="max-width:420px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18"><h3 style="margin:0 0 10px">需要一次性配对链接</h3><p style="color:#a8a29e;font-size:14px;line-height:1.6;margin:0">请在本机爱丽丝控制台开启「Tailscale 远控」并点击「生成 10 分钟手机配对链接」，使用该链接即可安全接入。</p></div></body>')
-        }
-      }
-      const bundle = getUiBundleAssets()
-      const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-      const html = buildStandaloneConsoleHtml({
-        version: ALICE_VERSION,
-        port: activePort,
-        ipcToken,
-        cssHash: bundle.cssHash,
-        jsHash: bundle.jsHash,
-      })
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'",
-      })
-      return res.end(html)
-    }
-
-    // v23 超轻免锁探针（<256 B，零 statSync / 零磁盘 I/O，供 Tauri CoreProbe / Watchdog 高频使用）
-    if (reqPathOnly === '/__alice/healthz' && req.method === 'GET') {
-      const bodyBuf = Buffer.from(JSON.stringify({
-        ok: true,
-        v: ALICE_VERSION,
-        pid: process.pid,
-        active: activeStreams,
-        up: Math.round((Date.now() - startedAt) / 1000),
-      }), 'utf8')
-      res.writeHead(200, {
-        'content-type': 'application/json; charset=utf-8',
-        'content-length': bodyBuf.length,
-        'cache-control': 'no-store',
-      })
-      return res.end(bodyBuf)
-    }
-
-    // v23 安全恢复引导页（即使 console 插件已停用仍可访问，绝不泄露主 ipcToken！）
-    if (reqPathOnly === '/__alice/safe-boot' && req.method === 'GET') {
-      const isLocal = isLoopbackRemote(req)
-      if (!isLocal && !allowTs) {
-        return sendJson(req, res, 403, { ok: false, error: 'loopback-only' }, allowTs)
-      }
-      const html = '<!doctype html><meta charset="utf-8"><title>AL-1S Safe Boot</title><body style="font-family:system-ui,-apple-system,sans-serif;background:#141311;color:#f1eee7;display:grid;place-items:center;min-height:100vh;margin:0"><main style="max-width:560px;padding:28px;border:1px solid #333;border-radius:14px;background:#1c1b18;line-height:1.6"><h2 style="margin:0 0 8px">AL-1S Safe Boot · 安全恢复引导</h2><p style="color:#b3bcc4;font-size:14px">微内核核心数据面与恢复通道保持在线。若已停用 <code>console</code> 插件，请在本机携带 <code>x-alice-token</code> 执行以下命令恢复（本页面不回显主令牌）：</p><pre style="background:#0d0c0a;padding:12px;border-radius:8px;overflow:auto;font-size:12px">POST http://127.0.0.1:50100/__alice/plugins/console/start\nHeader: x-alice-token: &lt;state/ipc.token&gt;\nHeader: content-type: application/json\nBody: {}</pre><p style="color:#b3bcc4;font-size:13px">当前版本：v' + ALICE_VERSION + ' · 活跃流：' + activeStreams + ' · Headless：' + (!uiRegistry.hasSurface('console')) + '</p></main></body>'
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-frame-options': 'DENY',
-        'content-security-policy': "frame-ancestors 'none'",
-      })
-      return res.end(html)
-    }
-
-    if (reqUrl === '/__alice/alive' || reqUrl === '/__agarmor_alive') {
-      hotReloadIfNeeded()
-      ensureCurrentDay()
-      const taskMeta = radarController.getMeta()
-      const pUrl = getProxyUrl()
-      let proxyHost = 'direct'
-      if (pUrl) {
-        try { const u = new URL(pUrl); proxyHost = `${u.hostname}:${u.port || 80}` } catch { proxyHost = 'proxy' }
-      }
-      const quickAnalytics = computeTelemetryAnalytics(stats)
-      const codexAuthState = readCodexAuth(options.codexHome)
-      const minimaxAuthState = readMiniMaxAuth(options.minimaxHome)
-      return sendJson(req, res, 200, {
-        ok: true,
-        version: ALICE_VERSION,
-        pid: process.pid,
-        sseEpoch,
-        name: cfg.name,
-        active: activeStreams,
-        total: totalRequests,
-        codexMaxRequestBytes: CODEX_MAX_REQUEST_BYTES,
-        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
-        proxyMode: pUrl ? 'system-proxy' : 'direct',
-        proxyHost,
-        astraCompatPort: Number(cfg.astraCompatPort || 0),
-        codexOauthOk: codexAuthState.ok,
-        minimaxOauthOk: minimaxAuthState.ok,
-        frameBytes: Buffer.byteLength(frame, 'utf8'),
-        astraFrameBytes: Buffer.byteLength(astraFrame, 'utf8'),
-        rescuedToday: stats.today.rescued || 0,
-        last: stats.last,
-        today: stats.today,
-        quality: ensureQualityMetrics(stats),
-        contextGauge: quickAnalytics.contextGauge,
-        savedUsd: quickAnalytics.savedUsd,
-        costUsd: quickAnalytics.costUsd,
-        todayCostUsd: quickAnalytics.todayCostUsd,
-        lifetimeCostUsd: quickAnalytics.lifetimeCostUsd,
-        burnNetTokPerMin: quickAnalytics.burnNetTokPerMin,
-        taskMeta,
-        netCounters: networkIntel.getCounters(),
-        v17Perf: {
-          eventLoopP99Ms: getLoopLagP99Ms(),
-          tunnelPool: TUNNEL_POOL.getStats(),
-          dualView: dualViewLedger.getStats(),
-          adaptiveLanes: adaptiveLaneMemory.getStats(),
-        },
-        plugins: (() => {
-          const list = finalExtLoader.listPlugins()
-          return {
-            revision: kernel.revision,
-            total: list.length,
-            active: list.filter((p) => p.runtimeState === 'active').length,
-            quarantined: list.filter((p) => p.runtimeState === 'quarantined').length,
-            headless: !uiRegistry.hasSurface('console') && !uiRegistry.hasSurface('pet'),
-            pipelineVersion: pipeline.getStats().version,
-          }
-        })(),
-        swordCharge: lastChargeState,
-        settings: getPublicSettings(),
-      }, allowTs)
-    }
-
-    // v20.0 DSH 本地插件充能心跳（仅限本机回环 <2KB + guardAdminRequest CSRF 防线）
-    if (reqPathOnly === '/__alice/dsh/pulse' && req.method === 'POST') {
-      const ra = String(req.socket?.remoteAddress || '')
-      if (ra !== '127.0.0.1' && ra !== '::1' && ra !== '::ffff:127.0.0.1') {
-        return sendJson(req, res, 403, { ok: false, error: 'loopback-only' }, allowTs)
-      }
-      const guard = guardAdminRequest(req, { allowTailscale: false })
-      if (!guard.ok) {
-        return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
-      }
-      try {
-        const raw = (await readBody(req, 2048)).toString('utf8').trim()
-        const j = raw ? JSON.parse(raw) : {}
-        emitSwordCharge(j.phase || 'charging', { kind: 'dsh_bridge', reason: String(j.detail || '').slice(0, 48), model: 'DSH', source: 'alice-sword-dsh' })
-        return sendJson(req, res, 200, { ok: true, swordCharge: lastChargeState }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl.startsWith('/__alice/')) {
-      const guard = guardAdminRequest(req, { allowTailscale: allowTs })
-      if (!guard.ok) {
-        return sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs)
-      }
-      if (!isAuthorized(req, ipcToken, authCtx)) {
-        return sendJson(req, res, 401, { ok: false, error: 'unauthorized' }, allowTs)
-      }
-    }
-
-    // v23 签发短期一次性 SSE ticket（60s TTL，用完即废，避免 URL 查询串暴露持久 ipcToken）
-    if (reqPathOnly === '/__alice/stream-ticket' && req.method === 'POST') {
-      const ticket = issueStreamTicket()
-      return sendJson(req, res, 200, { ok: true, ticket, ttlMs: STREAM_TICKET_TTL_MS }, allowTs)
-    }
-
-    // v19.0 AL-1S 插件生态控制面（永不受 console/pet GUI 插件停用影响，彻底防自锁！）
-    if (reqPathOnly === '/__alice/plugins' && req.method === 'GET') {
-      const list = finalExtLoader.listPlugins()
-      const swordSvc = kernel.getService('swordAp')
-      return sendJson(req, res, 200, {
-        ok: true,
-        version: ALICE_VERSION,
-        revision: kernel.revision,
-        headless: !uiRegistry.hasSurface('console') && !uiRegistry.hasSurface('pet'),
-        surfaces: {
-          console: uiRegistry.hasSurface('console'),
-          pet: uiRegistry.hasSurface('pet'),
-        },
-        extDir: finalExtLoader.extDir,
-        pipeline: pipeline.getStats(),
-        services: kernel.listServices(),
-        swordTracks: swordSvc?.listTracks ? swordSvc.listTracks() : [],
-        plugins: list,
-        manifest: uiRegistry.getManifest(kernel.revision),
-      }, allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/plugins/ui-manifest' && req.method === 'GET') {
-      const manifest = uiRegistry.getManifest(kernel.revision)
-      if (String(req.headers['if-none-match'] || '').trim() === manifest.etag) {
-        res.writeHead(304, { etag: manifest.etag, 'cache-control': 'no-cache' })
-        return res.end()
-      }
-      const origin = req.headers.origin || ''
-      const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag: manifest.etag }
-      if (origin && isAllowedOrigin(origin, allowTs)) h['access-control-allow-origin'] = origin
-      res.writeHead(200, h)
-      return res.end(JSON.stringify(manifest))
-    }
-
-    if (reqPathOnly === '/__alice/plugins/rescan' && req.method === 'POST') {
-      const r = await finalExtLoader.rescanExternal()
-      return sendJson(req, res, 200, r, allowTs)
-    }
-
-    const pluginActionM = reqPathOnly.match(/^\/__alice\/plugins\/([a-zA-Z0-9._-]+)\/(start|stop|reload)$/)
-    if (pluginActionM && req.method === 'POST') {
-      const [, pluginId, action] = pluginActionM
-      let parsedBody = {}
-      try {
-        const raw = await readBody(req, 65536)
-        if (raw.length) parsedBody = JSON.parse(raw.toString('utf8'))
-      } catch {}
-      if (action === 'start') {
-        const r = finalExtLoader.startPlugin(pluginId)
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      }
-      if (action === 'stop') {
-        const r = finalExtLoader.stopPlugin(pluginId)
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      }
-      const r = await finalExtLoader.reloadPlugin(pluginId, parsedBody?.config || null)
-      return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-    }
-
-    // 实时 SSE 事件推送流：零延迟同步新日志、吞吐战报与设置切换（全局共享单一心跳，绝不压缩缓冲！）
-    if (reqUrl.startsWith('/__alice/stream') && req.method === 'GET') {
-      const origin = req.headers.origin || ''
-      const headers = {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
-        'connection': 'keep-alive',
-        'x-accel-buffering': 'no',
-      }
-      if (origin && isAllowedOrigin(origin, allowTs)) headers['access-control-allow-origin'] = origin
-      res.writeHead(200, headers)
-      res.write(`id: ${sseEpoch}:${sseSeq}\nevent: hello\ndata: ${JSON.stringify({ epoch: sseEpoch, seq: sseSeq, version: ALICE_VERSION, active: activeStreams, total: totalRequests })}\n\n`)
-      if (sseClients.size >= 16) {
-        const oldest = sseClients.values().next().value
-        try { oldest?.end() } catch {}
-        sseClients.delete(oldest)
-      }
-      sseClients.add(res)
-      req.on('close', () => { sseClients.delete(res) })
-      return
-    }
-
-    if ((reqUrl === '/__alice/shutdown' || reqUrl.startsWith('/__alice/shutdown?')) && req.method === 'POST') {
-      const force = reqUrl.includes('force=1')
-      if (!force && activeStreams > 0) {
-        say(`SHUTDOWN deferred (activeStreams=${activeStreams})`)
-        return sendJson(req, res, 409, { ok: false, error: 'active-streams', active: activeStreams })
-      }
-      say(`SHUTDOWN requested via IPC${force ? ' (force)' : ''}`)
-      flushStats()
-      sendJson(req, res, 200, { ok: true, pid: process.pid })
-      setTimeout(() => {
-        try { server.close(() => process.exit(0)) } catch {}
-        try { server.closeAllConnections?.() } catch {}
-        setTimeout(() => process.exit(0), 250).unref?.()
-      }, 60)
-      return
-    }
-
-    if (reqUrl === '/__alice/stats') {
-      hotReloadIfNeeded()
-      ensureCurrentDay()
-      return sendJson(req, res, 200, {
-        ...stats,
-        quality: ensureQualityMetrics(stats),
-        version: ALICE_VERSION,
-        analytics: computeTelemetryAnalytics(stats),
-        contextBreakdown: lastContextBreakdown,
-        netCounters: networkIntel.getCounters(),
-        settings: getPublicSettings(),
-      }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/network' || reqUrl.startsWith('/__alice/network?')) {
-      const force = reqUrl.includes('force=1')
-      const snap = await networkIntel.getSnapshot({ force })
-      return sendJson(req, res, 200, snap, allowTs)
-    }
-
-    if (reqUrl === '/__alice/network/clash-switch' && req.method === 'POST') {
-      try {
-        const { group, node } = JSON.parse((await readBody(req)).toString('utf8'))
-        const r = await networkIntel.switchClashNode(group, node)
-        if (r.ok) {
-          say(`CLASH-SWITCH group=${group} -> node=${node}`)
-          emitNetworkCounterPulse()
-        }
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/vibe-projects' && req.method === 'GET') {
-      const snap = radarController.getSnapshot({ includeArchived: false, includeSubagents: false, limit: 120 })
-      const rawServices = await opsSampler.ensureReady()
-      const ignoredSet = new Set(Array.isArray(settings.ignoredPorts) ? settings.ignoredPorts : [])
-      const services = rawServices.filter((s) => s.category !== 'internal' && !ignoredSet.has(s.port))
-      const normPath = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-      const byWs = new Map()
-      for (const t of (snap.tasks || [])) {
-        const ws = t.workspace || '通用会话'
-        if (!byWs.has(ws)) {
-          byWs.set(ws, {
-            workspace: ws,
-            workspacePath: t.workspacePath || '',
-            color: t.color || '#a78bfa',
-            branch: t.branch || '',
-            gitDirty: Number(t.gitDirty || 0),
-            runningCount: 0,
-            askingCount: 0,
-            totalCount: 0,
-            agents: new Set(),
-            ports: [],
-            latestMtime: 0,
-            tasks: [],
-          })
-        }
-        const p = byWs.get(ws)
-        p.totalCount++
-        if (t.state === 'running') p.runningCount++
-        if (t.state === 'asking') p.askingCount++
-        if (t.agent) p.agents.add(t.agent)
-        if (t.mtime > p.latestMtime) p.latestMtime = t.mtime
-        if (!p.branch && t.branch) p.branch = t.branch
-        if (!p.gitDirty && t.gitDirty) p.gitDirty = Number(t.gitDirty || 0)
-        if (!p.workspacePath && t.workspacePath) p.workspacePath = t.workspacePath
-        if (p.tasks.length < 4) p.tasks.push({ id: t.id, title: t.title, agent: t.agent, agentLabel: t.agentLabel, state: t.state, mtime: t.mtime, attentionQuestion: t.attentionQuestion || '' })
-      }
-
-      // 将本机监听端口按规范化路径前缀/目录段精确映射到 Vibe 项目卡片，避免短工作区名误串
-      for (const s of services) {
-        const sCwd = normPath(s.cwd)
-        const sBase = sCwd ? sCwd.split('/').pop() : ''
-        const sTitle = String(s.title || s.name || '').toLowerCase()
-        for (const proj of byWs.values()) {
-          const wsLow = proj.workspace.toLowerCase()
-          const wsPath = normPath(proj.workspacePath)
-          const pathMatch = Boolean(
-            wsPath && sCwd && (sCwd === wsPath || sCwd.startsWith(wsPath + '/') || wsPath.startsWith(sCwd + '/')),
-          )
-          const dirMatch = Boolean(
-            !pathMatch && wsLow.length >= 4 && (sBase === wsLow || sTitle === wsLow || sTitle.includes(wsLow)),
-          )
-          if ((pathMatch || dirMatch) && !proj.ports.some((x) => x.port === s.port)) {
-            proj.ports.push({
-              port: s.port,
-              pid: s.pid,
-              name: s.title || s.name,
-              stack: s.stack || s.categoryLabel || '',
-              url: s.url || `http://127.0.0.1:${s.port}`,
-              lanExposed: Boolean(s.lanExposed),
-            })
-          }
-        }
-      }
-
-      const projects = [...byWs.values()]
-        .map((p) => ({ ...p, agents: [...p.agents] }))
-        .sort((a, b) => (b.askingCount - a.askingCount) || (b.runningCount - a.runningCount) || (b.ports.length - a.ports.length) || (b.latestMtime - a.latestMtime))
-
-      return sendJson(req, res, 200, { ok: true, projects, totalServices: services.length }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/tokscale' || reqUrl.startsWith('/__alice/tokscale?')) {
-      const u = new URL(reqUrl, 'http://127.0.0.1')
-      const range = u.searchParams.get('range') || 'today'
-      const force = u.searchParams.get('refresh') === '1'
-      const report = await tokscaleBridge.getReport(range, { force })
-      return sendJson(req, res, 200, report, allowTs)
-    }
-
-    if (reqUrl === '/__alice/logs') {
-      return sendJson(req, res, 200, { ok: true, lines: recentLogs.slice(-40) }, allowTs)
-    }
-
-    // v16.2 一键全链路红绿灯自检（供顶部工作台「⚡ 一键自检」与 Ctrl+K 命令直接调用，绝不泄露凭据）
-    if (reqUrl === '/__alice/live-verify' && req.method === 'POST') {
-      const codexAuth = readCodexAuth(options.codexHome)
-      const mmAuth = readMiniMaxAuth(options.minimaxHome)
-      const agentsSnap = scanInstalledAgents({
-        port: cfg.port || 50100,
-        astraCompatPort: cfg.astraCompatPort || 18899,
-        codexHome: options.codexHome,
-        minimaxHome: options.minimaxHome,
-      })
-      const activeAgents = (agentsSnap.agents || []).filter((a) => a.status === 'active' || a.status === 'ready').length
-      const totalAgents = (agentsSnap.agents || []).length || 4
-      const curProxy = getProxyUrl()
-      const checks = {
-        proxyCore: { ok: true, label: `v${ALICE_VERSION} 在线 (:${cfg.port || 50100})` },
-        homomorphicEngine: { ok: true, label: '同态词法隧道 + 实质防阉割审计器常开' },
-        codexOAuth: { ok: Boolean(codexAuth.ok), label: codexAuth.ok ? 'Codex / Astra 6.3 OAuth 就绪' : 'Codex 未登录' },
-        minimaxOAuth: { ok: Boolean(mmAuth.ok), label: mmAuth.ok ? 'MiniMax M4/M3.1 跨云兜底就绪' : 'MiniMax 未登录' },
-        egress: { ok: true, label: curProxy ? `系统代理 (${sanitizeProxyUrl(curProxy)})` : '免 TUN 直连' },
-      }
-      const okCount = Object.values(checks).filter((x) => x.ok).length
-      const totalCount = Object.keys(checks).length
-      const summary = `${okCount}/${totalCount} 绿灯 · ${activeAgents}/${totalAgents} 引擎就绪`
-      say(`LIVE-VERIFY ${summary}`)
-      return sendJson(req, res, 200, {
-        ok: true,
-        version: ALICE_VERSION,
-        checkedAt: Date.now(),
-        summary,
-        checks,
-        reportAvailable: existsSync(join(ROOT, 'state', 'v161-breakthrough-report.html')),
-      }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/reload' && req.method === 'POST') {
-      hotReloadIfNeeded(true)
-      cachedClientJs = { mtime: 0, code: '' }
-      await refreshProxyIfStale(true)
-      say(`MANUAL-RELOAD frame=${Buffer.byteLength(frame, 'utf8')}B proxy=${getProxyUrl() || 'direct'}`)
-      return sendJson(req, res, 200, {
-        ok: true,
-        version: ALICE_VERSION,
-        frameBytes: Buffer.byteLength(frame, 'utf8'),
-        proxyMode: getProxyUrl() ? 'system-proxy' : 'direct',
-        settings: getPublicSettings(),
-      }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/stats/reset' && req.method === 'POST') {
-      ensureCurrentDay()
-      stats.today = { input: 0, cached: 0, output: 0, thoughts: 0, requests: 0, rescued: 0 }
-      stats.byModel = {}
-      stats.hourly = Array.from({ length: 24 }, () => ({ requests: 0, net: 0 }))
-      stats.history = []
-      stats.last = null
-      stats.quality = createEmptyQualityMetrics()
-      lastContextBreakdown = null
-      statsDirty = true
-      flushStats()
-      broadcastSse('pulse', { kind: 'reset', contextBreakdown: null })
-      return sendJson(req, res, 200, { ok: true }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/settings' && req.method === 'POST') {
-      try {
-        hotReloadIfNeeded()
-        const next = JSON.parse((await readBody(req)).toString('utf8'))
-        if (typeof next.showChatTokenBar === 'boolean') settings.showChatTokenBar = next.showChatTokenBar
-        if (typeof next.showBubbleToken === 'boolean') settings.showBubbleToken = next.showBubbleToken
-        if (typeof next.petAnimate === 'boolean') settings.petAnimate = next.petAnimate
-        atomicWriteJson(settingsFile, settings)
-
-        const cfgPatch = {}
-        if (typeof next.remoteTailscale === 'boolean') { cfg.remoteTailscale = next.remoteTailscale; cfgPatch.remoteTailscale = cfg.remoteTailscale }
-        if (typeof next.localLlmUrl === 'string') { cfg.localLlmUrl = next.localLlmUrl.trim(); cfgPatch.localLlmUrl = cfg.localLlmUrl }
-        if (typeof next.localLlmModel === 'string' && next.localLlmModel.trim()) { cfg.localLlmModel = next.localLlmModel.trim(); cfgPatch.localLlmModel = cfg.localLlmModel }
-        if (next.thinkingBudget === -1 || (typeof next.thinkingBudget === 'number' && next.thinkingBudget >= 0)) {
-          cfg.thinkingBudget = next.thinkingBudget
-          cfgPatch.thinkingBudget = cfg.thinkingBudget
-        }
-        if (typeof next.neonRoute === 'string' && ['native', 'carbon', 'hydrogen'].includes(next.neonRoute)) {
-          cfg.neonRoute = next.neonRoute
-          cfgPatch.neonRoute = cfg.neonRoute
-        }
-        if (Object.keys(cfgPatch).length > 0) {
-          persistConfigPatch(cfgPatch)
-        }
-
-        return sendJson(req, res, 200, { ok: true, settings: getPublicSettings() }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/agents' && req.method === 'GET') {
-      hotReloadIfNeeded()
-      const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-      const services = await opsSampler.ensureReady()
-      const data = scanInstalledAgents({
-        port: activePort,
-        compatPort: cfg.astraCompatPort || 18899,
-        codexHome: options.codexHome,
-        minimaxHome: options.minimaxHome,
-        dshHome: options.dshHome,
-        stateDir,
-        cfg,
-        services,
-        radarSummary: radarController.getMeta()?.summary,
-      })
-      return sendJson(req, res, 200, data, allowTs)
-    }
-
-    // v20.0 开箱即用全机运行中 Agent 自动发现 + 一键打通光之剑（Antigravity / Codex / DSH / Claude）
-    if (reqPathOnly === '/__alice/agents/live-scan' && req.method === 'GET') {
-      const force = reqUrl.includes('force=1')
-      const data = await getLiveAgentsScan(force)
-      return sendJson(req, res, 200, data, allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/agents/wire' && req.method === 'POST') {
-      try {
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        const r = await wireAgentTarget(String(bodyObj.agent || ''), {
-          action: bodyObj.action === 'unwire' ? 'unwire' : 'wire',
-          port: activePort,
-          codexHome: options.codexHome || '',
-          dshHome: options.dshHome || '',
-          claudeHome: options.claudeHome || '',
-          repairAntigravity: async () => {
-            const { patchAsar } = await import('./install.mjs')
-            return patchAsar(true, { rootDir: ROOT, stateDir, dataDir: DATA_DIR })
-          },
-        })
-        liveScanCache.at = 0
-        if (r?.ok) {
-          say(`AGENT-WIRE agent=${r.agent} action=${r.action}`)
-          broadcastSse('pulse', { kind: 'agents' })
-          if (r.agent === 'dsh') broadcastSse('plugins_changed', { revision: kernel.revision })
-        }
-        const live = await getLiveAgentsScan(true)
-        return sendJson(req, res, r?.ok ? 200 : (r?.status === 'busy' ? 409 : 400), { ...r, live }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqPathOnly === '/__alice/agents/wire-all' && req.method === 'POST') {
-      try {
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        const pre = await getLiveAgentsScan(true)
-        const results = {}
-        const targets = ['codex', 'dsh', 'claude', 'antigravity']
-        for (const id of targets) {
-          const item = pre.agents.find((a) => a.id === id)
-          if (!item || !item.installed) {
-            results[id] = { ok: true, skipped: true, reason: 'not_installed' }
-            continue
-          }
-          if (id === 'antigravity' && item.wired && item.state !== 'conflict') {
-            results[id] = { ok: true, skipped: true, reason: 'already_wired' }
-            continue
-          }
-          results[id] = await wireAgentTarget(id, {
-            action: 'wire',
-            port: activePort,
-            codexHome: options.codexHome || '',
-            dshHome: options.dshHome || '',
-            claudeHome: options.claudeHome || '',
-            repairAntigravity: async () => {
-              const { patchAsar } = await import('./install.mjs')
-              return patchAsar(true, { rootDir: ROOT, stateDir, dataDir: DATA_DIR })
-            },
-          })
-        }
-        liveScanCache.at = 0
-        const live = await getLiveAgentsScan(true)
-        say(`AGENT-WIRE-ALL wired=${live.summary.wired}/${live.summary.installed}`)
-        broadcastSse('pulse', { kind: 'agents' })
-        broadcastSse('plugins_changed', { revision: kernel.revision })
-        return sendJson(req, res, 200, { ok: true, results, live }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 500, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    // v20.0 DSH 光之剑重写插件控制面（零宿主源码破坏，一键收编 / 无损还原 / 只读体检）
-    if (reqPathOnly === '/__alice/dsh/status' && req.method === 'GET') {
-      const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-      return sendJson(req, res, 200, inspectDshBridge({ dshHome: options.dshHome || '', port: activePort }), allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/dsh/install' && req.method === 'POST') {
-      try {
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        const r = installDshBridge({ dshHome: options.dshHome || '', port: activePort, apply: bodyObj.apply !== false })
-        liveScanCache.at = 0
-        if (r.ok && bodyObj.apply !== false) {
-          say(`DSH-BRIDGE-INSTALL status=${r.status} legacyDisabled=${Boolean(r.disablesLegacyPojia)}`)
-          broadcastSse('pulse', { kind: 'agents' })
-          broadcastSse('plugins_changed', { revision: kernel.revision })
-        }
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqPathOnly === '/__alice/dsh/uninstall' && req.method === 'POST') {
-      try {
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        const r = uninstallDshBridge({ dshHome: options.dshHome || '', port: activePort, apply: bodyObj.apply !== false })
-        liveScanCache.at = 0
-        if (r.ok && bodyObj.apply !== false) {
-          say('DSH-BRIDGE-UNINSTALL status=unwired')
-          broadcastSse('pulse', { kind: 'agents' })
-          broadcastSse('plugins_changed', { revision: kernel.revision })
-        }
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    // v21.0 Clash Verge Rev / Mihomo 轻量化插件控制面（Named Pipe / TCP 免配直连 + 单 Agent 独立节点分流）
-    if (reqPathOnly === '/__alice/mihomo/status' && req.method === 'GET') {
-      const svc = kernel.getService('mihomo')
-      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
-      const data = await svc.getStatus(reqUrl.includes('force=1'))
-      return sendJson(req, res, 200, data, allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/mihomo/route' && req.method === 'POST') {
-      try {
-        const svc = kernel.getService('mihomo')
-        if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const r = await svc.setAgentRoute(bodyObj)
-        if (r.ok) say(`MIHOMO-ROUTE agent=${r.agent} mode=${r.mode} group=${r.group || '-'} node=${r.node || 'auto'}`)
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqPathOnly === '/__alice/mihomo/ping' && req.method === 'POST') {
-      try {
-        const svc = kernel.getService('mihomo')
-        if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const r = await svc.pingNodes(bodyObj)
-        return sendJson(req, res, r.ok ? 200 : 502, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqPathOnly === '/__alice/mihomo/install-listeners' && req.method === 'POST') {
-      const svc = kernel.getService('mihomo')
-      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
-      const r = svc.installListeners()
-      const status = await svc.getStatus(true)
-      if (r.ok) say('MIHOMO-LISTENERS-INSTALL ok=true')
-      return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/mihomo/uninstall-listeners' && req.method === 'POST') {
-      const svc = kernel.getService('mihomo')
-      if (!svc) return sendJson(req, res, 503, { ok: false, error: 'clash-mihomo 插件未启用' }, allowTs)
-      const r = svc.uninstallListeners()
-      const status = await svc.getStatus(true)
-      if (r.ok) say('MIHOMO-LISTENERS-UNINSTALL ok=true')
-      return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/agents/repair-antigravity' && req.method === 'POST') {
-      try {
-        const { patchAsar } = await import('./install.mjs')
-        const r = patchAsar(true, { rootDir: ROOT, stateDir, dataDir: DATA_DIR })
-        if (r?.status === 'busy') {
-          return sendJson(req, res, 409, { ok: false, status: 'busy', error: r.error || '请先关闭 Antigravity 窗口后重试' }, allowTs)
-        }
-        if (r?.status === 'not-installed') {
-          return sendJson(req, res, 404, { ok: false, status: 'not-installed', error: '未检测到 Antigravity app.asar' }, allowTs)
-        }
-        say(`ANTIGRAVITY-REPAIR status=${r?.status} host=${r?.hostVersion || 'unknown'}`)
-        broadcastSse('pulse', { kind: 'agents' })
-        return sendJson(req, res, 200, { ok: true, ...r }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 500, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/agents/l5-patch' && req.method === 'POST') {
-      try {
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const r = patchLanguageServerBinary({
-          binaryPath: options.binaryPath || '',
-          stateDir,
-          apply: bodyObj.apply === true,
-          allowForeignResidual: bodyObj.allowForeignResidual === true,
-          skipStampCheck: Boolean(options.skipStampCheck),
-        })
-        const status = r.status === 'busy' ? 409 : r.status === 'not_installed' ? 404 : (r.ok ? 200 : 400)
-        if (r.ok && bodyObj.apply === true) {
-          say(`L5-BINARY-PATCH status=${r.status} applied=${r.applied || 0} bytes=${r.totalBytes || 0}`)
-          broadcastSse('pulse', { kind: 'agents' })
-        }
-        return sendJson(req, res, status, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/agents/l5-rollback' && req.method === 'POST') {
-      try {
-        const raw = (await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
-        const bodyObj = raw ? JSON.parse(raw) : {}
-        const r = rollbackLanguageServerBinary({
-          binaryPath: options.binaryPath || '',
-          stateDir,
-          apply: bodyObj.apply === true,
-        })
-        const status = r.status === 'busy' ? 409 : (r.ok ? 200 : 400)
-        if (r.ok && bodyObj.apply === true) {
-          say(`L5-BINARY-ROLLBACK status=${r.status}`)
-          broadcastSse('pulse', { kind: 'agents' })
-        }
-        return sendJson(req, res, status, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/local-models' && req.method === 'GET') {
-      const data = await probeLocalLlmModels({ disabled: Boolean(options.disableLocalModelProbe) })
-      return sendJson(req, res, 200, data, allowTs)
-    }
-
-    if (reqUrl === '/__alice/mcp-hub' && req.method === 'GET') {
-      const data = scanReverseMcpEcosystem({
-        codexHome: options.codexHome,
-        antigravityHome: options.antigravityHome,
-      })
-      return sendJson(req, res, 200, data, allowTs)
-    }
-
-    if (reqUrl === '/__alice/mcp-hub/mount' && req.method === 'POST') {
-      try {
-        const bodyObj = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
-        const r = mountReverseMcpToCodex({
-          id: String(bodyObj.id || ''),
-          apply: bodyObj.apply === true,
-          codexHome: options.codexHome,
-        })
-        if (r.ok && r.mounted) {
-          say(`MCP-HUB-MOUNT id=${r.id}`)
-          broadcastSse('pulse', { kind: 'agents' })
-        }
-        return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
-      } catch (e) {
-        return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/agents/preview' && req.method === 'POST') {
-      try {
-        const bodyObj = JSON.parse((await readBody(req)).toString('utf8'))
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        const patch = {}
-        if (typeof bodyObj.reasoningEffort === 'string') patch.reasoningEffort = bodyObj.reasoningEffort
-        if (typeof bodyObj.model === 'string') patch.model = bodyObj.model
-        if (bodyObj.gatewayMode === 'alice-unified') {
-          patch.provider = 'astra-local'
-          patch.astraBaseUrl = `http://127.0.0.1:${activePort}/backend-api/codex`
-        } else if (bodyObj.gatewayMode === 'alice-compat') {
-          patch.provider = 'astra-local'
-          patch.astraBaseUrl = `http://127.0.0.1:${cfg.astraCompatPort || 18899}/backend-api/codex`
-        } else if (typeof bodyObj.astraBaseUrl === 'string') {
-          patch.astraBaseUrl = bodyObj.astraBaseUrl
-        }
-        if (bodyObj.clearLoudInstructions === true) patch.instructionsFile = ''
-        return sendJson(req, res, 200, previewCodexConfigPatch(patch, options.codexHome), allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/agents/update' && req.method === 'POST') {
-      try {
-        hotReloadIfNeeded()
-        const bodyObj = JSON.parse((await readBody(req)).toString('utf8'))
-        const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-        if (bodyObj.agent === 'codex') {
-          const patch = {}
-          if (typeof bodyObj.reasoningEffort === 'string') patch.reasoningEffort = bodyObj.reasoningEffort
-          if (typeof bodyObj.model === 'string') patch.model = bodyObj.model
-          if (bodyObj.gatewayMode === 'alice-unified') {
-            patch.provider = 'astra-local'
-            patch.astraBaseUrl = `http://127.0.0.1:${activePort}/backend-api/codex`
-          } else if (bodyObj.gatewayMode === 'alice-compat') {
-            patch.provider = 'astra-local'
-            patch.astraBaseUrl = `http://127.0.0.1:${cfg.astraCompatPort || 18899}/backend-api/codex`
-          } else if (typeof bodyObj.astraBaseUrl === 'string') {
-            patch.astraBaseUrl = bodyObj.astraBaseUrl
-          }
-          if (bodyObj.clearLoudInstructions === true) {
-            patch.instructionsFile = ''
-          }
-          const r = patchCodexConfigSurgical(patch, options.codexHome)
-          if (!r.ok) return sendJson(req, res, 400, r, allowTs)
-          say(`MAGPIE-CODEX-PATCH effort=${r.summary.reasoningEffort} base=${r.summary.astraBaseUrl}`)
-          broadcastSse('pulse', { kind: 'agents' })
-        } else if (bodyObj.agent === 'minimax') {
-          if (typeof bodyObj.fallbackModel === 'string' && bodyObj.fallbackModel.trim()) {
-            cfg.minimaxFallbackModel = bodyObj.fallbackModel.trim()
-            persistConfigPatch({ minimaxFallbackModel: cfg.minimaxFallbackModel })
-            say(`MAGPIE-MINIMAX fallback=${cfg.minimaxFallbackModel}`)
-            broadcastSse('pulse', { kind: 'agents' })
-          }
-        } else if (bodyObj.agent === 'local-llm') {
-          if (typeof bodyObj.baseUrl === 'string') cfg.localLlmUrl = bodyObj.baseUrl.trim()
-          if (typeof bodyObj.model === 'string' && bodyObj.model.trim()) cfg.localLlmModel = bodyObj.model.trim()
-          persistConfigPatch({ localLlmUrl: cfg.localLlmUrl, localLlmModel: cfg.localLlmModel })
-          say(`MAGPIE-LOCAL-LLM url=${cfg.localLlmUrl || 'off'} model=${cfg.localLlmModel}`)
-          broadcastSse('pulse', { kind: 'agents' })
-        } else if (bodyObj.agent === 'antigravity') {
-          if (typeof bodyObj.neonRoute === 'string' && ['native', 'carbon', 'hydrogen'].includes(bodyObj.neonRoute)) cfg.neonRoute = bodyObj.neonRoute
-          // v14.2: 只要爱丽丝开启，全链路自动常开击穿，不接受外部关闭破甲参数
-          cfg.extremeBypass = true
-          cfg.refusalRetry = true
-          cfg.crossCloudFallback = true
-          persistConfigPatch({ neonRoute: cfg.neonRoute, extremeBypass: true, refusalRetry: true, crossCloudFallback: true })
-          say(`MAGPIE-AG route=${cfg.neonRoute} alwaysOnBreakthrough=true`)
-          broadcastSse('pulse', { kind: 'agents' })
-        } else {
-          return sendJson(req, res, 400, { ok: false, error: 'unknown-agent' }, allowTs)
-        }
-        const data = scanInstalledAgents({
-          port: activePort,
-          compatPort: cfg.astraCompatPort || 18899,
-          codexHome: options.codexHome,
-          minimaxHome: options.minimaxHome,
-          dshHome: options.dshHome,
-          stateDir,
-          cfg,
-          services: opsSampler.getCachedAll(),
-          radarSummary: radarController.getMeta()?.summary,
-        })
-        return sendJson(req, res, 200, data, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/pair' && req.method === 'POST') {
-      prunePairingCodes()
-      if (pairingCodes.size >= 8) {
-        const oldestKey = pairingCodes.keys().next().value
-        if (oldestKey) pairingCodes.delete(oldestKey)
-      }
-      const code = randomBytes(12).toString('hex')
-      const expiresAt = Date.now() + 10 * 60 * 1000
-      pairingCodes.set(code, { expiresAt })
-      const activePort = typeof server.address() === 'object' && server.address() ? server.address().port : (cfg.port || 50100)
-      const meta = scanInstalledAgents({ port: activePort, compatPort: cfg.astraCompatPort || 18899, codexHome: options.codexHome, cfg })
-      say(`TAILSCALE-PAIR-ISSUED ttl=10m remoteTailscale=${Boolean(cfg.remoteTailscale)}`)
-      return sendJson(req, res, 200, {
-        ok: true,
-        code,
-        expiresAt,
-        remoteTailscale: Boolean(cfg.remoteTailscale),
-        localUrl: `http://127.0.0.1:${activePort}/?pair=${code}`,
-        tailscaleUrl: `http://${meta.tailscaleHost}:${activePort}/?pair=${code}`,
-        restartHint: Boolean(cfg.remoteTailscale) && listenHost === '127.0.0.1' ? '已开启 Tailscale 远控，重启爱丽丝后即可从手机局域网接入' : '',
-      }, allowTs)
-    }
-
-    if (reqUrl === '/__alice/ops' || reqUrl.startsWith('/__alice/ops?')) {
-      const force = reqUrl.includes('force=1')
-      const includeInternal = reqUrl.includes('internal=1')
-      try {
-        const snap = await opsSampler.getSnapshot({ force, includeInternal })
-        return sendJson(req, res, 200, {
-          ...snap,
-          ignoredPorts: settings.ignoredPorts || [],
-        }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 200, { ok: false, services: [], processGroups: [], internalHidden: 0, ignoredPorts: settings.ignoredPorts || [], error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/ops/ignore' && req.method === 'POST') {
-      try {
-        const { port: pRaw, ignore } = JSON.parse((await readBody(req)).toString('utf8'))
-        const p = Number(pRaw)
-        if (!Number.isInteger(p) || p <= 0 || p > 65535) return sendJson(req, res, 400, { ok: false, error: 'invalid-port' }, allowTs)
-        const set = new Set(Array.isArray(settings.ignoredPorts) ? settings.ignoredPorts : [])
-        if (ignore === false) set.delete(p)
-        else set.add(p)
-        settings.ignoredPorts = [...set].sort((a, b) => a - b)
-        atomicWriteJson(settingsFile, settings)
-        return sendJson(req, res, 200, { ok: true, ignoredPorts: settings.ignoredPorts }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/ops/kill' && req.method === 'POST') {
-      try {
-        const { pid, startTime } = JSON.parse((await readBody(req)).toString('utf8'))
-        const nPid = Number(pid)
-        if (!Number.isInteger(nPid) || nPid <= 4 || nPid === process.pid) {
-          return sendJson(req, res, 400, { ok: false, error: 'protected-pid' }, allowTs)
-        }
-        // v14 安全铁律：仅允许终结已由本机服务雷达识别在册的非受保护进程，严拒未知 PID 盲杀
-        const matched = opsSampler.getCachedAll().find((s) => s.pid === nPid)
-        if (!matched) {
-          return sendJson(req, res, 404, { ok: false, error: 'unknown-pid-not-in-snapshot' }, allowTs)
-        }
-        if (PROTECTED_PROCS.test(matched.name) || matched.self) {
-          return sendJson(req, res, 403, { ok: false, error: 'protected-process' }, allowTs)
-        }
-        const expectedStartTime = String(startTime || matched.startTime || '')
-        await killLocalProcess(nPid, { expectedStartTime })
-        opsSampler.invalidate()
-        return sendJson(req, res, 200, { ok: true, pid: nPid, affectedPorts: matched.listenerPorts || [matched.port] }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/open' && req.method === 'POST') {
-      try {
-        const payload = JSON.parse((await readBody(req)).toString('utf8'))
-        openLocalTarget(payload)
-        return sendJson(req, res, 200, { ok: true }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl.startsWith('/__alice/tasks')) {
-      const u = new URL(reqUrl, 'http://127.0.0.1')
-      const includeSubagents = u.searchParams.get('subagents') === '1'
-      const includeArchived = u.searchParams.get('archived') === '1'
-      const agent = u.searchParams.get('agent') || ''
-      const state = u.searchParams.get('state') || ''
-      const limit = Math.min(200, Math.max(1, Number(u.searchParams.get('limit') || 40)))
-      const offset = Math.max(0, Number(u.searchParams.get('offset') || 0))
-      return sendJson(req, res, 200, radarController.getSnapshot({
-        includeSubagents,
-        includeArchived,
-        agent,
-        state,
-        limit,
-        offset,
-      }), allowTs)
-    }
-
-    // v22.0 T3 Code × AliceIsWatching 实时会话工作台控制面（读正文 / 查成果 / Git Diff / @文件 / Codex app-server 续跑审批）
-    if (reqPathOnly === '/__alice/threads/search' && req.method === 'GET') {
-      const u = new URL(reqUrl, 'http://127.0.0.1')
-      const q = u.searchParams.get('q') || ''
-      const engine = u.searchParams.get('engine') || 'all'
-      const limit = Number(u.searchParams.get('limit') || 20)
-      return sendJson(req, res, 200, searchThreadTranscripts(radarController.listThreadSources(), q, { engine, limit }), allowTs)
-    }
-
-    if (reqPathOnly === '/__alice/threads/new' && req.method === 'POST') {
-      try {
-        const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
-        const result = threadBridge.createNewThread(body || {})
-        return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    const threadMatch = reqPathOnly.match(/^\/__alice\/threads\/([^/]+)\/(messages|artifact|changes|diff|files|work|send|action)$/)
-    if (threadMatch) {
-      let threadId = threadMatch[1]
-      try { threadId = decodeURIComponent(threadId) } catch {}
-      const sub = threadMatch[2]
-      const u = new URL(reqUrl, 'http://127.0.0.1')
-
-      if (sub === 'work' && req.method === 'GET') {
-        return sendJson(req, res, 200, threadBridge.getWork(threadId), allowTs)
-      }
-      if (sub === 'action' && req.method === 'POST') {
-        try {
-          const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
-          const result = threadBridge.act(threadId, body?.action || '')
-          return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
-        } catch (e) {
-          return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-        }
-      }
-
-      const source = radarController.resolveThreadSource(threadId)
-      if (!source) {
-        return sendJson(req, res, 404, { ok: false, error: 'thread-not-found', id: threadId }, allowTs)
-      }
-
-      if (sub === 'messages' && req.method === 'GET') {
-        const beforeRaw = u.searchParams.get('before')
-        const before = (beforeRaw !== null && beforeRaw !== '' && Number.isFinite(Number(beforeRaw))) ? Number(beforeRaw) : -1
-        const limit = Number(u.searchParams.get('limit') || 36)
-        const payload = readThreadMessages(source, { before, limit })
-        payload.work = threadBridge.getWork(threadId).work
-        return sendJson(req, res, payload.ok ? 200 : 500, payload, allowTs)
-      }
-      if (sub === 'artifact' && req.method === 'GET') {
-        const name = u.searchParams.get('name') || ''
-        const payload = readAntigravityArtifact(source.brainDir, name)
-        return sendJson(req, res, payload.ok ? 200 : 400, payload, allowTs)
-      }
-      if (sub === 'changes' && req.method === 'GET') {
-        const payload = await getWorkspaceChanges(source.workspacePath)
-        return sendJson(req, res, 200, payload, allowTs)
-      }
-      if (sub === 'diff' && req.method === 'GET') {
-        const file = u.searchParams.get('file') || ''
-        const payload = await getWorkspaceFileDiff(source.workspacePath, file)
-        return sendJson(req, res, 200, payload, allowTs)
-      }
-      if (sub === 'files' && req.method === 'GET') {
-        const q = u.searchParams.get('q') || ''
-        const payload = await listWorkspaceFiles(source.workspacePath, q)
-        return sendJson(req, res, 200, payload, allowTs)
-      }
-      if (sub === 'send' && req.method === 'POST') {
-        try {
-          const body = JSON.parse((await readBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8'))
-          const result = threadBridge.sendTurn(source, body || {})
-          return sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
-        } catch (e) {
-          return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-        }
-      }
-    }
-
-    if (reqUrl === '/__alice/handoff' && req.method === 'POST') {
-      try {
-        const { taskId, targetAgent } = JSON.parse((await readBody(req)).toString('utf8'))
-        const snap = radarController.getSnapshot({ includeArchived: true, includeSubagents: true, limit: 200 })
-        const task = snap.tasks.find((t) => t.id === taskId)
-        if (!task) return sendJson(req, res, 404, { ok: false, error: 'task-not-found' }, allowTs)
-        return sendJson(req, res, 200, buildHandoffCapsule(task, targetAgent || 'codex'), allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
-    }
-
-    if (reqUrl === '/__alice/pin' && req.method === 'POST') {
-      try {
-        const { id, pinned, alias } = JSON.parse((await readBody(req)).toString('utf8'))
-        if (!id) return sendJson(req, res, 400, { ok: false, error: 'missing-id' }, allowTs)
-        const data = loadPins(stateDir)
-        if (typeof pinned === 'boolean') {
-          if (pinned) data.pins[id] = true
-          else delete data.pins[id]
-        }
-        if (typeof alias === 'string') {
-          if (alias.trim()) data.aliases[id] = alias.trim()
-          else delete data.aliases[id]
-        }
-        savePins(stateDir, data)
-        broadcastSse('radar_delta', { revision: Date.now(), summary: radarController.getMeta()?.summary })
-        return sendJson(req, res, 200, { ok: true }, allowTs)
-      } catch (e) {
-        return sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
-      }
+    if (reqPathOnly === '/' || reqPathOnly.startsWith('/__alice/') || reqPathOnly === '/__agarmor_alive') {
+      if (await adminRouter.handle(req, res, { reqUrl, reqPathOnly, allowTs })) return
     }
 
     hotReloadIfNeeded()

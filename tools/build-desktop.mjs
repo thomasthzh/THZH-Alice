@@ -57,11 +57,14 @@ function findBunBinary() {
   if (!IS_WIN) return 'bun'
   const candidates = [
     join(homedir(), '.bun', 'bin', 'bun.exe'),
+    join(process.env.LOCALAPPDATA || '', 'Programs', 'Bun', 'bin', 'bun.exe'),
     join(process.env.LOCALAPPDATA || '', 'bun', 'bin', 'bun.exe'),
   ]
   for (const c of candidates) {
     if (c && existsSync(c)) return c
   }
+  const pathCheck = spawnSync('bun', ['--version'], { stdio: 'ignore' })
+  if (pathCheck.status === 0) return 'bun'
   return 'bun.exe'
 }
 
@@ -99,23 +102,35 @@ const LITE_REDLINE_BYTES = Math.round(1.46 * 1048576)
 function buildPlatformBundleIcons(baseConf) {
   const icons = Array.isArray(baseConf?.bundle?.icon) ? [...baseConf.bundle.icon] : []
   if (IS_WIN) {
-    const filtered = icons.filter((p) => !String(p).toLowerCase().endsWith('.icns'))
+    const filtered = icons.filter((p) => {
+      const low = String(p).toLowerCase()
+      return !low.endsWith('.icns') && !low.endsWith('128x128@2x.png')
+    })
     if (filtered.length !== icons.length) {
-      console.log('[TRIM] Windows 构建剔除 macOS 专用 icons/icon.icns（立省 ~235KB）')
+      console.log('[TRIM] Windows 构建剔除 icons/icon.icns 与 icons/128x128@2x.png（立省 ~302KB）')
     }
     return filtered
   }
   return icons
 }
 
-function dedupeResources(resourcesObj = {}) {
+const OPTIONAL_LITE_RESOURCES = new Set([
+  'resources/assets/icon-256.png',
+])
+
+function dedupeResources(resourcesObj = {}, { lite = false } = {}) {
   const seen = new Map()
   const out = {}
   let dropped = 0
+  let trimmedLite = 0
   for (const [src, dst] of Object.entries(resourcesObj)) {
     const normDst = String(dst).replace(/\\/g, '/')
     if (seen.has(normDst)) {
       dropped++
+      continue
+    }
+    if (lite && OPTIONAL_LITE_RESOURCES.has(normDst)) {
+      trimmedLite++
       continue
     }
     seen.set(normDst, src)
@@ -123,6 +138,9 @@ function dedupeResources(resourcesObj = {}) {
   }
   if (dropped > 0) {
     console.log(`[TRIM] 已剔除 ${dropped} 项重复 bundle.resources 条目`)
+  }
+  if (trimmedLite > 0) {
+    console.log(`[TRIM] Lite 轨剔除 ${trimmedLite} 项非必需资源（保留全部 src/ui/ 运行时文件）`)
   }
   return out
 }
@@ -231,13 +249,14 @@ function main() {
     if (liteRes.status !== 0) process.exit(liteRes.status || 1)
     console.log(`[OK] alice-core.bundle.mjs = ${(statSync(liteCoreBundlePath).size / 1024).toFixed(1)} KB`)
 
-    // 保留 src/ui/ 运行时必需文件供 bundle.mjs 动态读取，仅去重与剔除跨平台图标
+    // 保留 src/ui/ 运行时必需文件供 bundle.mjs 动态读取，仅去重并剔除跨平台图标与非必需 PNG
+    const liteResources = dedupeResources(baseConf.bundle.resources, { lite: true })
     const liteConf = {
       bundle: {
         icon: platformIcons,
         externalBin: [],
         resources: {
-          ...cleanResources,
+          ...liteResources,
           'alice-core.bundle.mjs': 'resources/alice-core.bundle.mjs',
         },
       },

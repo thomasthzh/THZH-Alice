@@ -1,5 +1,6 @@
 /**
- * THZH：上吧爱丽丝！v19.0 — 功能插件「星穹计量·Token 遥测 (alice-plugin-tokscale)」
+ * THZH：上吧爱丽丝！v23.1 — 功能插件「星穹计量·Token 遥测 (alice-plugin-tokscale)」
+ * 自主接管 GET /__alice/tokscale
  */
 export function createTokscalePlugin(runtimeDeps = {}) {
   return {
@@ -7,12 +8,25 @@ export function createTokscalePlugin(runtimeDeps = {}) {
     displayName: '星穹计量·Token 遥测',
     description: '10 类上下文构成拆解、Rust Tokscale 全机账单归集、缓存省费与燃烧率配额 Pacing',
     category: 'feature',
-    version: '19.0.0',
-    inject: ['ui'],
+    version: '23.1.0',
+    inject: { required: ['ui'], optional: ['http'] },
     provides: ['tokscale'],
     apply(ctx) {
       const ui = ctx.ui
       ctx.provide('tokscale', runtimeDeps.tokscaleService || {})
+
+      const http = (() => { try { return ctx.http } catch { return null } })()
+      const tokSvc = runtimeDeps.tokscaleService || null
+      if (http?.route && tokSvc?.getReport) {
+        ctx.effect(() => http.route('GET', '/__alice/tokscale', async ({ req, res, reqUrl, allowTs, sendJson }) => {
+          const u = new URL(reqUrl, 'http://127.0.0.1')
+          const range = u.searchParams.get('range') || 'today'
+          const force = u.searchParams.get('refresh') === '1'
+          const report = await tokSvc.getReport(range, { force })
+          return sendJson(req, res, 200, report, allowTs)
+        }, { owner: 'tokscale', auth: 'admin' }))
+      }
+
       ctx.effect(() => ui.registerTab({
         id: 'tokens',
         owner: 'tokscale',

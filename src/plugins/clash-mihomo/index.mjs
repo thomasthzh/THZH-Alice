@@ -308,7 +308,7 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
     description: '免配置直连 Clash Verge Named Pipe 控制器 · 支持为 Antigravity / Codex / DSH / Claude / MiniMax 分别指定独立代理节点与一键测速',
     category: 'core',
     version: '21.0.0',
-    inject: ['ui'],
+    inject: { required: ['ui'], optional: ['http'] },
     provides: ['mihomo'],
     reportProxyFailure,
     getMetrics() {
@@ -339,6 +339,53 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
         },
       })
       ctx.provide('mihomo', api)
+
+      const http = (() => { try { return ctx.http } catch { return null } })()
+      const log = typeof runtimeDeps.log === 'function' ? runtimeDeps.log : () => {}
+      const maxAdminBodyBytes = Number(runtimeDeps.maxAdminBodyBytes || 2 * 1024 * 1024)
+      if (http?.route) {
+        ctx.effect(() => http.route('GET', '/__alice/mihomo/status', async ({ req, res, reqUrl, allowTs, sendJson }) => {
+          const data = await api.getStatus(reqUrl.includes('force=1'))
+          return sendJson(req, res, 200, data, allowTs)
+        }, { owner: 'clash-mihomo', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/mihomo/route', async ({ req, res, allowTs, sendJson, readBody }) => {
+          try {
+            const raw = (await readBody(req, maxAdminBodyBytes)).toString('utf8').trim()
+            const bodyObj = raw ? JSON.parse(raw) : {}
+            const r = await api.setAgentRoute(bodyObj)
+            if (r.ok) log(`MIHOMO-ROUTE agent=${r.agent} mode=${r.mode} group=${r.group || '-'} node=${r.node || 'auto'}`)
+            return sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
+          } catch (e) {
+            return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+          }
+        }, { owner: 'clash-mihomo', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/mihomo/ping', async ({ req, res, allowTs, sendJson, readBody }) => {
+          try {
+            const raw = (await readBody(req, maxAdminBodyBytes)).toString('utf8').trim()
+            const bodyObj = raw ? JSON.parse(raw) : {}
+            const r = await api.pingNodes(bodyObj)
+            return sendJson(req, res, r.ok ? 200 : 502, r, allowTs)
+          } catch (e) {
+            return sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
+          }
+        }, { owner: 'clash-mihomo', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/mihomo/install-listeners', async ({ req, res, allowTs, sendJson }) => {
+          const r = api.installListeners()
+          const status = await api.getStatus(true)
+          if (r.ok) log('MIHOMO-LISTENERS-INSTALL ok=true')
+          return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
+        }, { owner: 'clash-mihomo', auth: 'admin' }))
+
+        ctx.effect(() => http.route('POST', '/__alice/mihomo/uninstall-listeners', async ({ req, res, allowTs, sendJson }) => {
+          const r = api.uninstallListeners()
+          const status = await api.getStatus(true)
+          if (r.ok) log('MIHOMO-LISTENERS-UNINSTALL ok=true')
+          return sendJson(req, res, r.ok ? 200 : 400, { ...r, status }, allowTs)
+        }, { owner: 'clash-mihomo', auth: 'admin' }))
+      }
 
       // 异步预热一次拓扑快照，不阻塞微内核启动
       refreshTopology(false).catch(() => {})

@@ -30,7 +30,15 @@ export function createMatrixView({ store, transport }) {
   root.style.flexDirection = 'column'
   root.style.gap = '14px'
 
-  // 1. Canonical 4-Agent 证据矩阵区（时间戳单独 setText 更新，不触发卡片重建丢焦点！）
+  const makeRiskHeader = (tierCls, badgeText, titleText, descText) => {
+    const hd = document.createElement('div')
+    hd.className = `al-risk-hd ${tierCls}`
+    hd.innerHTML = `<span class="al-risk-badge ${tierCls}">${escHtml(badgeText)}</span><strong>${escHtml(titleText)}</strong><span class="al-section-sub">${escHtml(descText)}</span>`
+    return hd
+  }
+
+  // 1. 只读体检与探测：Canonical 4-Agent 证据矩阵区（时间戳单独 setText 更新，不触发卡片重建丢焦点！）
+  root.appendChild(makeRiskHeader('is-ok', '只读体检与探测', '只读证据采集', '仅检测安装状态、OAuth 凭据、ASAR/L5 完整性与 MCP 配置，不修改任何宿主文件'))
   const matrixSection = document.createElement('section')
   const matrixHead = document.createElement('div')
   matrixHead.className = 'al-section-hd'
@@ -157,7 +165,8 @@ export function createMatrixView({ store, transport }) {
     }
   })
 
-  // 2. Pass 3 Local LLM 基础设施槽 + 本机 Ollama/LM Studio 实时探测 + 2026 Heretic 推荐目录
+  // 2. 运行参数与本地模型：Pass 3 Local LLM 基础设施槽 + 本机 Ollama/LM Studio 实时探测 + 2026 Heretic 推荐目录
+  root.appendChild(makeRiskHeader('is-warn', '运行参数与本地模型', '运行态参数配置', '调整兜底模型端点与远控开关，仅写入爱丽丝自身配置文件（可随时回退）'))
   const failoverCard = document.createElement('section')
   failoverCard.className = 'al-card'
   failoverCard.innerHTML = `
@@ -245,7 +254,8 @@ export function createMatrixView({ store, transport }) {
   })
   root.appendChild(failoverCard)
 
-  // 3. 逆向与安全 MCP / Skills 生态中心（折叠收拢保持首屏整洁，展开一键探测与安全挂载）
+  // 3. 高危写入与二进制补丁：逆向与安全 MCP / Skills 生态中心（折叠收拢保持首屏整洁，展开一键探测与安全挂载）
+  root.appendChild(makeRiskHeader('is-danger', '高危写入与二进制补丁', '宿主文件写入与补丁操作', '涉及修改 ~/.codex/config.toml、ASAR 续补、L5 二进制等长净化与内核帧热重载，请先干跑/预览再执行'))
   const mcpDetails = document.createElement('details')
   mcpDetails.className = 'al-details'
   mcpDetails.innerHTML = `
@@ -376,9 +386,9 @@ export function createMatrixView({ store, transport }) {
             ${routes.map((r) => `<button type="button" class="al-chip ${a.route === r ? 'is-active' : ''}" data-ag-route="${r}">${r}</button>`).join('')}
           </div>
           ${l5b ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><span class="${l5b.cls}">${escHtml(l5b.text)}</span></div>` : ''}
-          <div style="display:flex;gap:5px;flex-wrap:wrap">
-            ${a.needsRepair ? '<button type="button" class="al-btn al-btn-primary al-btn-sm" data-ag-repair>一键续补 ASAR</button>' : ''}
-            ${canL5Act ? `<button type="button" class="al-btn al-btn-sm" data-l5-dry data-l5-residual="${isRes ? '1' : '0'}">L5 干跑</button><button type="button" class="al-btn al-btn-primary al-btn-sm" data-l5-apply data-l5-residual="${isRes ? '1' : '0'}">${isRes ? '清理残余条文' : 'L5 等长净化'}</button>` : ''}
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+            ${a.needsRepair ? '<span class="al-risk-badge is-danger">高危写入</span><button type="button" class="al-btn al-btn-primary al-btn-sm" data-ag-repair>一键续补 ASAR</button>' : ''}
+            ${canL5Act ? `<button type="button" class="al-btn al-btn-sm" data-l5-dry data-l5-residual="${isRes ? '1' : '0'}">L5 干跑</button><span class="al-risk-badge is-danger">二进制补丁</span><button type="button" class="al-btn al-btn-primary al-btn-sm" data-l5-apply data-l5-residual="${isRes ? '1' : '0'}">${isRes ? '清理残余条文' : 'L5 等长净化'}</button>` : ''}
             ${bi?.hasBackup ? '<button type="button" class="al-btn al-btn-sm" data-l5-rollback>回滚 L5</button>' : ''}
           </div>
           ${a.hostVersion && !a.needsRepair ? `<div class="al-mono" style="font-size:11px;color:var(--ink-3)">宿主 v${escHtml(a.hostVersion)} · ASAR 健康</div>` : ''}
@@ -405,7 +415,7 @@ export function createMatrixView({ store, transport }) {
             <button type="button" class="al-btn al-btn-sm" data-cx-preview="alice-unified">预览统一网关 Diff</button>
             <button type="button" class="al-btn al-btn-primary al-btn-sm" data-cx-gw="alice-unified">切到 :${snap.port || 50100}</button>
           </div>
-          ${a.hasLoudInstructions ? '<button type="button" class="al-btn al-btn-danger al-btn-sm" data-cx-clear-loud>一键卸载高熵旧指令</button>' : ''}
+          ${a.hasLoudInstructions ? '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><span class="al-risk-badge is-danger">写入配置</span><button type="button" class="al-btn al-btn-danger al-btn-sm" data-cx-clear-loud>一键卸载高熵旧指令</button></div>' : ''}
           ${diffHtml}
         `
       } else if (a.id === 'minimax') {

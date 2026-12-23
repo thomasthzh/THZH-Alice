@@ -633,11 +633,11 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
   }
   applyTheme(themeMode, false)
 
-  var hudDot = el('span', { class: 'al-hud-dot' })
-  var hudState = el('span', {}, '爱丽丝 v' + version)
-  var hudCtx = el('span', {}, '窗 --')
-  var hudHit = el('span', { class: 'al-hud-extra' }, '· 缓 --')
-  var hudBadge = el('span', { class: 'al-hud-badge', style: { display: 'none' } }, '0')
+  var hudDot = el('span', { class: 'al-hud-dot', 'data-hud-dot': '1' })
+  var hudState = el('span', { 'data-hud-state': '1' }, '爱丽丝 v' + version)
+  var hudCtx = el('span', { 'data-hud-ctx': '1' }, '窗 --')
+  var hudHit = el('span', { class: 'al-hud-extra', 'data-hud-hit': '1' }, '· 缓 --')
+  var hudBadge = el('span', { class: 'al-hud-badge', 'data-hud-ask': '1', style: { display: 'none' } }, '0')
   var hud = el('button', {
     type: 'button',
     class: 'al-hud',
@@ -697,7 +697,7 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
     },
   }, el('span', {}, '一键全链路自检'), el('small', {}, 'verify'))
 
-  var panel = el('div', { class: 'al-pet-panel', role: 'dialog', 'aria-label': '爱丽丝快捷控制台' },
+  var panel = el('div', { class: 'al-shell al-pet-panel', role: 'dialog', 'aria-label': '爱丽丝快捷控制台' },
     el('div', { class: 'al-pet-hd' },
       el('div', { class: 'al-pet-brand' },
         el('img', { src: baseUrl + '/__alice/assets/icon.svg', alt: 'THZH' }),

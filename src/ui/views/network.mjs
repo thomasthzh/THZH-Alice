@@ -474,14 +474,9 @@ export function createNetworkView({ store, transport }) {
       `
 
       const clash = net.clash || {}
-      const clashHtml = clash.available && (clash.groups || []).length
-        ? `<div class="al-card">
-             <div class="al-section-hd">
-               <div>
-                 <h3 class="al-section-title">Clash / Mihomo 策略组智能联动（一键切至支持地区节点）</h3>
-                 <span class="al-section-sub al-mono">Controller: ${escHtml(clash.controllerUrl)}</span>
-               </div>
-             </div>
+      const mihomoConnected = Boolean(state.mihomoSnap?.connected)
+      const clashInnerHtml = clash.available && (clash.groups || []).length
+        ? `<div class="al-section-sub al-mono" style="margin-bottom:8px">Controller: ${escHtml(clash.controllerUrl)}</div>
              <div style="display:flex;flex-direction:column;gap:8px">
                ${clash.groups.map((g) => `
                  <div class="al-file-item" style="flex-direction:column;align-items:stretch;gap:6px;padding:9px 10px">
@@ -497,12 +492,19 @@ export function createNetworkView({ store, transport }) {
                      : ''}
                  </div>
                `).join('')}
-             </div>
-           </div>`
-        : `<div class="al-card">
-             <div class="al-section-hd"><h3 class="al-section-title">Clash / Mihomo 联动状态</h3><span class="al-pill">只读探测</span></div>
-             <div class="al-section-sub">未探测到开启外部控制端口的 Clash Controller（默认检查 127.0.0.1:9097）。若在 Clash Verge 开启 External Controller，可直接在此面板一键切换美/台/日/新节点。</div>
-           </div>`
+             </div>`
+        : `<div class="al-section-sub">未探测到开启外部控制端口的 Clash Controller（默认检查 127.0.0.1:9097）。若在 Clash Verge 开启 External Controller，可直接在此面板一键切换美/台/日/新节点。</div>`
+      const clashHtml = `
+        <details class="al-details al-net-legacy-details"${mihomoConnected ? '' : ' open'}>
+          <summary>
+            <span class="al-section-title">${mihomoConnected ? '旧版 Clash / Mihomo 策略组兜底（已由上方单 Agent 路由接管）' : 'Clash / Mihomo 策略组智能联动（回退入口）'}</span>
+            <span class="al-pill ${mihomoConnected ? 'is-muted' : (clash.available ? 'is-ok' : 'is-warn')}">${mihomoConnected ? '已折叠兜底' : (clash.available ? '已回退展开' : '只读探测')}</span>
+          </summary>
+          <div class="al-details-body">
+            ${clashInnerHtml}
+          </div>
+        </details>
+      `
 
       const proxyLaneGuideHtml = `
         <details class="al-details">
