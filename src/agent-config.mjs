@@ -619,7 +619,7 @@ export function scanInstalledAgents(opts = {}) {
     agents,
     failoverSlot,
     codexConfigPath: codexCfgPath,
-    tailscaleHost: process.env.ALICE_TAILSCALE_HOST || `${hostname().toLowerCase()}.tailb8f499.ts.net`,
+    tailscaleHost: String(process.env.ALICE_TAILSCALE_HOST || cfg.tailscaleHost || `${hostname().toLowerCase()}.ts.net`).trim(),
     remoteTailscale: Boolean(cfg.remoteTailscale),
     port,
     compatPort,

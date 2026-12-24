@@ -93,7 +93,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '22.1.0'
+export const ALICE_VERSION = '23.1.0'
 
 import { createHttpRouter } from './core/control-plane/http-router.mjs'
 import { createAdminRouter } from './core/control-plane/admin-router.mjs'

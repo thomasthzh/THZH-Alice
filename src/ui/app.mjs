@@ -39,7 +39,7 @@ const VIEW_FACTORIES = {
   settings: createMatrixView,
 }
 
-export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '22.1.0', port = 50100 }) {
+export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', token = '', version = '23.1.0', port = 50100 }) {
   const hashTab = layout === 'console' ? (String(location.hash || '').replace('#', '') || 'tokens') : 'tasks'
   const initialTab = TAB_META[hashTab] ? hashTab : (layout === 'console' ? 'tokens' : 'tasks')
 
