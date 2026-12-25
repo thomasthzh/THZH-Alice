@@ -39,13 +39,17 @@ export function attachBodyWorker(port = parentPort) {
   if (!port) return
   port.on('message', (msg) => {
     const {
-      id, mode, rawBytes, byteOffset = 0, byteLength,
+      id, mode, rawBytes, rawChunks, totalBytes = 0, byteOffset = 0, byteLength,
       cfg, frame, astraFrame, escalate, escalateLevel, isResponses,
       modelOverride, downgradePersistentEffort, decoupleSession, cacheKeySuffix,
     } = msg
     try {
-      const len = typeof byteLength === 'number' ? byteLength : rawBytes.byteLength
-      const buf = Buffer.from(rawBytes, byteOffset, len)
+      const buf = Array.isArray(rawChunks)
+        ? Buffer.concat(
+          rawChunks.map((c) => Buffer.from(c.buf, c.byteOffset || 0, c.byteLength)),
+          totalBytes || undefined,
+        )
+        : Buffer.from(rawBytes, byteOffset, typeof byteLength === 'number' ? byteLength : rawBytes.byteLength)
       if (mode === 'parse-only') {
         const parsed = JSON.parse(buf.toString('utf8'))
         port.postMessage({ id, ok: true, parsed })

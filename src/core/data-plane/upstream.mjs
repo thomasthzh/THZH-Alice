@@ -46,8 +46,8 @@ import {
   hasSubstantiveSseContent,
 } from './sse-guard.mjs'
 
-export const KEEP_ALIVE_HTTP = new HttpAgent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16, keepAliveMsecs: 30000 })
-export const KEEP_ALIVE_HTTPS = new HttpsAgent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16, keepAliveMsecs: 30000, maxCachedSessions: 64 })
+export const KEEP_ALIVE_HTTP = new HttpAgent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 64, keepAliveMsecs: 30000 })
+export const KEEP_ALIVE_HTTPS = new HttpsAgent({ keepAlive: true, maxSockets: 128, maxFreeSockets: 64, keepAliveMsecs: 30000, maxCachedSessions: 64 })
 
 const RES_DROP = new Set(['content-length', 'transfer-encoding', 'connection'])
 export const TUNNEL_POOL = createTunnelPool({ maxSessions: 64 })
@@ -100,6 +100,22 @@ export function getProxyHttpsAgent(proxyUrl) {
     PROXY_HTTPS_AGENTS.set(key, agent)
   }
   return agent
+}
+
+export function retireProxyAgent(proxyUrl) {
+  const key = String(proxyUrl || '').trim()
+  if (!key) return
+  const agent = PROXY_HTTPS_AGENTS.get(key)
+  if (agent) {
+    PROXY_HTTPS_AGENTS.delete(key)
+    try {
+      for (const sockets of Object.values(agent.freeSockets || {})) {
+        for (const s of sockets || []) {
+          try { s.destroy() } catch {}
+        }
+      }
+    } catch {}
+  }
 }
 
 export function destroyProxyAgent(proxyUrl) {
@@ -186,6 +202,29 @@ export async function forwardBuffer(urlStr, method, headers, body, proxyUrl, tim
     if (hasBody) req.write(body)
     req.end()
   })
+}
+
+function writeLargeBodyChunked(req, body, isDone = () => false) {
+  if (!body || body.length <= 1024 * 1024) {
+    req.end(body)
+    return
+  }
+  const SLICE_BYTES = 256 * 1024
+  let off = 0
+  const pump = () => {
+    if (isDone() || req.destroyed) return
+    const end = Math.min(body.length, off + SLICE_BYTES)
+    const ok = req.write(body.subarray(off, end))
+    off = end
+    if (off >= body.length) {
+      req.end()
+    } else if (!ok) {
+      req.once('drain', pump)
+    } else {
+      setImmediate(pump)
+    }
+  }
+  pump()
 }
 
 export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts = {}) {
@@ -414,7 +453,7 @@ export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts 
     })
     outgoing.once('error', (err) => finish(reject, Object.assign(err, { headerCommittedSse, businessCommitted })))
     res.once('close', onClientClose)
-    outgoing.end(body)
+    writeLargeBodyChunked(outgoing, body, () => settled)
   })
 }
 

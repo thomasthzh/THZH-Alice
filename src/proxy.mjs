@@ -34,8 +34,9 @@ import { analyzeContextBreakdown } from './telemetry/context-breakdown.mjs'
 import { createAttemptLedger, createEmptyQualityMetrics, createRequestLedger, ensureQualityMetrics } from './telemetry/attempt-ledger.mjs'
 import { createTokscaleBridge } from './telemetry/tokscale-bridge.mjs'
 import { createOpsSampler } from './ops/sampler.mjs'
-import { clampSseTail, DEFAULT_MAX_ADMIN_BODY_BYTES, DEFAULT_MAX_REQUEST_BYTES, readBoundedBody } from './transport/body-limits.mjs'
+import { clampSseTail, DEFAULT_MAX_ADMIN_BODY_BYTES, DEFAULT_MAX_REQUEST_BYTES, readBoundedBody, readBoundedChunks } from './transport/body-limits.mjs'
 import { createBodyWorkerPool, WORKER_OFFLOAD_THRESHOLD_BYTES } from './transport/worker-pool.mjs'
+import { compileFstBlueprint } from './streaming-fst.mjs'
 import { acquireInstanceLease } from './runtime/lease.mjs'
 import {
   auditSubstanceEvasion, buildHomomorphicContinuationPlan, buildHomomorphicPlan,
@@ -80,7 +81,7 @@ import {
   clearAllProxyAgents, destroyProxyAgent, finalizeTunnelSocketOnResponse,
   forwardBuffer, forwardLargeCodex, getProxyHttpsAgent, isLocalHost,
   KEEP_ALIVE_HTTP, KEEP_ALIVE_HTTPS, pipeStreamWithTelemetry,
-  respHeaders, TUNNEL_POOL, tunnelViaProxy,
+  respHeaders, retireProxyAgent, TUNNEL_POOL, tunnelViaProxy,
 } from './core/data-plane/upstream.mjs'
 import {
   createRescueBudget, executePass3CrossEngineFallback,
@@ -234,7 +235,8 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
   const isLightweightHelper = LIGHT_MODEL_RE.test(curModel) && !hasTools && origSysLen < 1200 && req.contents.length <= 2
 
   if (isLightweightHelper) {
-    const trimRes = trimOversizedGeminiContents(req.contents, 1200000)
+    const sysTxt = (req.systemInstruction?.parts || []).map((p) => p?.text || '').join('\n')
+    const trimRes = trimOversizedGeminiContents(req.contents, 1200000, { systemText: sysTxt, dualViewLedger: opts.dualViewLedger || null })
     if (trimRes.trimmedCount > 0) {
       say(`TRIM-OVERSIZED blocks=${trimRes.trimmedCount} saved=${trimRes.savedBytes}B`)
       opts.onTrim?.(trimRes)
@@ -577,8 +579,9 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
     say(`GUARD-MODEL-TAIL appended=${tailText === 'continue' ? 'minimal' : 'rescue'}`)
   }
 
-  // v15.1 长会话大包 UTF-8 真实字节级智能瘦身：>1.2MB 自动压缩中段旧文本与历史 functionResponse 巨型载荷，保持工具配对不断裂
-  const trimRes = trimOversizedGeminiContents(req.contents, 1200000)
+  // v15.1 长会话大包 UTF-8 真实字节级智能瘦身：90%/72% 前缀锚定滞回，保持工具配对与 DualView 不断裂
+  const sysTxt = (req.systemInstruction?.parts || []).map((p) => p?.text || '').join('\n')
+  const trimRes = trimOversizedGeminiContents(req.contents, 1200000, { systemText: sysTxt, dualViewLedger: opts.dualViewLedger || null })
   if (trimRes.trimmedCount > 0) {
     say(`TRIM-OVERSIZED blocks=${trimRes.trimmedCount} saved=${trimRes.savedBytes}B`)
     opts.onTrim?.(trimRes)
@@ -845,31 +848,25 @@ export function startAliceProxy(options = {}) {
       try { c.write(frameTxt) } catch { sseClients.delete(c) }
     }
   }
+  let pendingLogLines = [], logFlushTimer = null
+  const flushLogBuffer = () => {
+    if (logFlushTimer) { clearTimeout(logFlushTimer); logFlushTimer = null }
+    if (!pendingLogLines.length || logRotating || logOut.writableEnded || logOut.destroyed) return
+    const batch = pendingLogLines.join(''); pendingLogLines = []
+    try { logOut.write(batch) } catch {}
+  }
   const say = (msg) => {
     const line = `${new Date().toISOString()} ${msg}`
-    recentLogs.push(line)
-    if (recentLogs.length > 80) recentLogs.shift()
+    recentLogs.push(line); if (recentLogs.length > 80) recentLogs.shift()
     broadcastSse('log', { line })
-    const chunk = line + '\n'
-    logBytes += Buffer.byteLength(chunk, 'utf8')
+    const chunk = line + '\n'; logBytes += Buffer.byteLength(chunk, 'utf8')
     if (logBytes > 2 * 1024 * 1024 && !logRotating) {
-      logRotating = true
-      const oldStream = logOut
-      logBytes = Buffer.byteLength(chunk, 'utf8')
-      oldStream.once('close', () => {
-        fsp.rename(logPath, join(logDir, 'alice-proxy.log.old')).catch(() => {}).finally(() => {
-          try { logOut = createWriteStream(logPath, { flags: 'a' }) } catch {}
-          logRotating = false
-        })
-      })
-      try { oldStream.end() } catch { logRotating = false }
-      return
+      logRotating = true; flushLogBuffer()
+      const oldStream = logOut; logBytes = Buffer.byteLength(chunk, 'utf8')
+      oldStream.once('close', () => { fsp.rename(logPath, join(logDir, 'alice-proxy.log.old')).catch(() => {}).finally(() => { try { logOut = createWriteStream(logPath, { flags: 'a' }) } catch {}; logRotating = false }) })
+      try { oldStream.end() } catch { logRotating = false }; return
     }
-    if (!logRotating) {
-      if (!logOut.writableEnded && !logOut.destroyed) {
-        try { logOut.write(chunk) } catch {}
-      }
-    }
+    if (!logRotating) { pendingLogLines.push(chunk); if (!logFlushTimer) { logFlushTimer = setTimeout(flushLogBuffer, 50); logFlushTimer.unref?.() } }
   }
 
   let cfg = loadConfig(existsSync(configPath) ? configPath : baseConfigSeedPath)
@@ -1061,14 +1058,22 @@ export function startAliceProxy(options = {}) {
   let totalRequests = 0
   let cachedClientJs = { mtime: 0, code: '' }
   let instanceLease = null
-  let lastContextBreakdown = null
+  let lastContextBreakdown = null, pendingBreakdown = null, breakdownTimer = null
+  const scheduleContextBreakdown = (snap, dialect) => {
+    pendingBreakdown = { snap, dialect }
+    if (breakdownTimer) return
+    breakdownTimer = setTimeout(() => {
+      breakdownTimer = null; const cur = pendingBreakdown; pendingBreakdown = null; if (!cur) return
+      try { lastContextBreakdown = analyzeContextBreakdown(cur.snap, cur.dialect); broadcastSse('pulse', { kind: 'context', contextBreakdown: lastContextBreakdown }) } catch {}
+    }, 100); breakdownTimer.unref?.()
+  }
   const dualViewLedger = createDualViewLedger({ maxEntries: 256 })
   const adaptiveLaneMemory = createAdaptiveLaneMemory()
   const loopProbe = createEventLoopProbe({ resolution: 1, windowMs: 60_000 })
   const getLoopLagP99Ms = () => loopProbe.getP99Ms()
   const requestLedger = createRequestLedger(sseEpoch)
   const rescueBudget = createRescueBudget({ maxConcurrent: 6 })
-  const workerPool = createBodyWorkerPool({ maxWorkers: 2 })
+  const workerPool = createBodyWorkerPool()
   const networkIntel = createNetworkIntel({
     getProxyUrl,
     getEgressInfo,
@@ -1147,14 +1152,6 @@ export function startAliceProxy(options = {}) {
     }, 50)
     statePulseTimer.unref?.()
   }
-  const pairingCodes = new Map() // code -> { expiresAt }
-  const prunePairingCodes = () => {
-    const now = Date.now()
-    for (const [k, v] of pairingCodes) {
-      if (!v || v.expiresAt <= now) pairingCodes.delete(k)
-    }
-  }
-
   const statsFile = join(stateDir, 'alice-stats.json')
   const settingsFile = join(stateDir, 'alice-settings.json')
   const stats = safeLoadJson(statsFile, () => ({
@@ -1464,15 +1461,8 @@ export function startAliceProxy(options = {}) {
     },
     onRouteChanged: (ev) => {
       try {
-        const targetProxy = ev?.proxyUrl || getProxyUrl()
-        if (targetProxy) {
-          destroyProxyAgent(targetProxy)
-          if (TUNNEL_POOL.clearByProxy) TUNNEL_POOL.clearByProxy(targetProxy)
-          else TUNNEL_POOL.clear?.()
-        } else {
-          clearAllProxyAgents()
-          TUNNEL_POOL.clear?.()
-        }
+        const tp = ev?.proxyUrl || getProxyUrl()
+        if (tp) { retireProxyAgent(tp); TUNNEL_POOL.clearByProxy?.(tp) } else { clearAllProxyAgents(); TUNNEL_POOL.clear?.() }
       } catch {}
       broadcastSse('pulse', { kind: 'mihomo' })
     },
@@ -1537,8 +1527,6 @@ export function startAliceProxy(options = {}) {
     say,
     getLiveAgentsScan,
     invalidateLiveScanCache: () => { liveScanCache.at = 0 },
-    pairingCodes,
-    prunePairingCodes,
   })
 
   // v21.0 O(1) 按 Agent 独立解析代理出口（零同步 I/O，支持直连 / 跟随 Clash / Mihomo 独立多端口节点分流）
@@ -1570,17 +1558,18 @@ export function startAliceProxy(options = {}) {
     hotReloadIfNeeded()
     const codexPost = req.method === 'POST' && reqUrl.startsWith('/backend-api/codex/') && OPENAI_RESPONSES_RE.test(reqUrl)
     const requestLimit = codexPost ? CODEX_MAX_REQUEST_BYTES : DEFAULT_MAX_REQUEST_BYTES
-    let rawWireBody
+    const contentEnc = String(req.headers['content-encoding'] || ''), declCl = Number(req.headers['content-length'] || 0)
+    const useChunkOffload = codexPost && !contentEnc && Number.isInteger(declCl) && declCl > DEFAULT_MAX_REQUEST_BYTES
+    let rawWireBody = Buffer.alloc(0), largeChunks = null, largeTotal = 0
     try {
-      rawWireBody = await readBody(req, requestLimit)
+      if (useChunkOffload) ({ chunks: largeChunks, total: largeTotal } = await readBoundedChunks(req, requestLimit))
+      else rawWireBody = await readBody(req, requestLimit)
     } catch (e) {
-      const code = e?.statusCode || 400
-      say(`READ-BODY-REJECT status=${code} err=${e?.message || e}`)
+      const code = e?.statusCode || 400; say(`READ-BODY-REJECT status=${code} err=${e?.message || e}`)
       return sendJson(req, res, code, { error: { code, message: 'alice-proxy: ' + (e?.message || 'body-error') } }, allowTs)
     }
-    const contentEnc = String(req.headers['content-encoding'] || '')
     // v14 严格解压契约：未知编码 415 / 损坏压缩流 400 / 炸弹超限 413，绝不剥头后发送乱码给上游
-    const decRes = contentEnc ? decompressRequestBodyStrict(rawWireBody, contentEnc, requestLimit) : { ok: true, buffer: rawWireBody, status: 200, error: '' }
+    const decRes = (!useChunkOffload && contentEnc) ? decompressRequestBodyStrict(rawWireBody, contentEnc, requestLimit) : { ok: true, buffer: rawWireBody, status: 200, error: '' }
     if (!decRes.ok) {
       say(`DECOMPRESS-REJECT status=${decRes.status} reason=${decRes.error}`)
       return sendJson(req, res, decRes.status, { error: { code: decRes.status, message: 'alice-proxy: ' + decRes.error } }, allowTs)
@@ -1682,7 +1671,7 @@ export function startAliceProxy(options = {}) {
     }
 
     const targetUrl = upstreamBase + reqUrl
-    if (codexPost && Math.max(rawWireBody.length, body.length) > DEFAULT_MAX_REQUEST_BYTES) {
+    if (codexPost && Math.max(largeTotal, rawWireBody.length, body.length) > DEFAULT_MAX_REQUEST_BYTES) {
       totalRequests++
       activeStreams++
       emitStatePulse()
@@ -1690,33 +1679,35 @@ export function startAliceProxy(options = {}) {
       const largeSnap = snapLease.snapshot
       const largeOnFault = (pid, err, phase) => kernel.recordPluginFault(pid, err, phase)
       const useCompressedWire = Boolean(contentEnc && contentEnc.toLowerCase() !== 'identity' && rawWireBody.length < body.length)
+      const onlyBuiltinSwordTracks = largeSnap.tracks.every((t) => t.id === 'sword-ap:builtin-12')
+      let workingBody = body
       let largeModel = 'gpt-6.3-astra'
       let largeCodecPlan = null
-      const buildLargeWire = (escLvl = 0) => {
+      const buildLargeWire = async (escLvl = 0) => {
         largeCodecPlan = null
         if (useCompressedWire || cfg.extremeBypass === false) {
-          return { buf: useCompressedWire ? rawWireBody : body, mode: 'raw', effModel: largeModel }
+          if (largeChunks) { workingBody = Buffer.concat(largeChunks, largeTotal); largeChunks = null }
+          return { buf: useCompressedWire ? rawWireBody : workingBody, mode: 'raw', effModel: largeModel }
         }
-        const needCrossGen = escLvl >= 3 && isAstra63Model(largeModel)
-        const targetModel = needCrossGen ? resolveAstraCrossGenFallbackModel(largeModel) : ''
-        const patched = patchLargeCodexRequestBuffer(body, {
-          transformInstructions: (origIns) => shapeAstraInstructionsText(origIns, astraFrame, say),
-          transformLastUserItem: (it, m) => {
-            const resU = shapeLargeCodexUserItem(it, {
-              escalateLevel: escLvl,
-              model: m,
-              pipelineSnapshot: largeSnap,
-              onPluginFault: largeOnFault,
-            })
-            if (resU.codecPlan) largeCodecPlan = resU.codecPlan
-            return resU
-          },
-          transformAssistantItem: scrubLargeCodexAssistantItem,
-          modelOverride: targetModel || undefined,
-          downgradePersistentEffort: needCrossGen,
-          decoupleSession: escLvl >= 1,
-          cacheKeySuffix: escLvl >= 1 ? `lr${escLvl}${randomBytes(2).toString('hex')}` : undefined,
-        })
+        const needCrossGen = escLvl >= 3 && isAstra63Model(largeModel), targetModel = needCrossGen ? resolveAstraCrossGenFallbackModel(largeModel) : ''
+        const cacheKeySuffix = escLvl >= 1 ? `lr${escLvl}${randomBytes(2).toString('hex')}` : undefined
+        let patched
+        if (onlyBuiltinSwordTracks) {
+          const wkOpts = { astraFrame, escalateLevel: escLvl, modelOverride: targetModel || undefined, downgradePersistentEffort: needCrossGen, decoupleSession: escLvl >= 1, cacheKeySuffix }
+          if (largeChunks) { const cRef = largeChunks, tRef = largeTotal; largeChunks = null; patched = await workerPool.patchLargeCodexChunks(cRef, tRef, wkOpts) }
+          else patched = await workerPool.patchLargeCodex(workingBody, wkOpts)
+          for (const ln of patched.logs || []) say(ln)
+          if (patched.codecPlanSpec?.decodePairs?.length) largeCodecPlan = { ...patched.codecPlanSpec, blueprint: compileFstBlueprint(patched.codecPlanSpec.decodePairs.map(([w, c]) => [w, c])) }
+          workingBody = patched.buffer
+        } else {
+          if (largeChunks) { workingBody = Buffer.concat(largeChunks, largeTotal); largeChunks = null }
+          patched = patchLargeCodexRequestBuffer(workingBody, {
+            transformInstructions: (origIns) => shapeAstraInstructionsText(origIns, astraFrame, say),
+            transformLastUserItem: (it, m) => { const r = shapeLargeCodexUserItem(it, { escalateLevel: escLvl, model: m, pipelineSnapshot: largeSnap, onPluginFault: largeOnFault }); if (r.codecPlan) largeCodecPlan = r.codecPlan; return r },
+            transformAssistantItem: scrubLargeCodexAssistantItem,
+            modelOverride: targetModel || undefined, downgradePersistentEffort: needCrossGen, decoupleSession: escLvl >= 1, cacheKeySuffix,
+          })
+        }
         if (patched.model) largeModel = patched.model
         const mode = `${patched.insMode}:u=${patched.userPatched ? 1 : 0}:s=${patched.scrubbedAssistants}${patched.decoupled?.length ? ':' + patched.decoupled.join('+') : ''}`
         return { buf: patched.buffer, mode, effModel: patched.effectiveModel || largeModel }
@@ -1730,7 +1721,7 @@ export function startAliceProxy(options = {}) {
       let largeRes = null
       try {
         for (let attempt = 0; attempt < 4; attempt++) {
-          const built = buildLargeWire(largeStage)
+          const built = await buildLargeWire(largeStage)
           if (attempt === 0) {
             say(`LARGE-CODEX-PASSTHROUGH wire=${rawWireBody.length}B decoded=${body.length}B send=${built.buf.length}B enc=${useCompressedWire ? contentEnc : 'identity'} shape=${built.mode}`)
           }
@@ -1996,15 +1987,9 @@ export function startAliceProxy(options = {}) {
         return body
       }
 
-      // 将非关键路径上下文拆解异步化（移出首字节 TTFB 关键路径），零阻塞转发请求！
+      // 将非关键路径上下文拆解合并节流（100ms），避免高并发突发排队 61 次 setImmediate 阻塞事件循环！
       if (parsed && (isGeminiGen || isOpenAIGen || isAnthropicGen)) {
-        const snapForBreakdown = parsed
-        setImmediate(() => {
-          try {
-            lastContextBreakdown = analyzeContextBreakdown(snapForBreakdown, inboundDialect)
-            broadcastSse('pulse', { kind: 'context', contextBreakdown: lastContextBreakdown })
-          } catch {}
-        })
+        scheduleContextBreakdown(parsed, inboundDialect)
       }
       let shaped = await buildShaped(0)
 
@@ -2440,6 +2425,8 @@ export function startAliceProxy(options = {}) {
     try {
       if (existsSync(pidFile) && String(readFileSync(pidFile, 'utf8')).trim() === String(process.pid)) rmSync(pidFile, { force: true })
     } catch {}
+    if (breakdownTimer) { clearTimeout(breakdownTimer); breakdownTimer = null }
+    flushLogBuffer()
     try { logOut.end() } catch {}
   })
 
@@ -2455,6 +2442,7 @@ export function startAliceProxy(options = {}) {
     const realPort = typeof addr === 'object' && addr ? addr.port : listenPort
     try { writeFileSync(pidFile, String(process.pid), 'utf8') } catch {}
     say(`LISTENING ${listenHost}:${realPort}`)
+    setImmediate(() => workerPool.warmup?.())
     if (allowSelfReplace && realPort > 0) {
       acquireInstanceLease({
         stateDir,
@@ -2489,6 +2477,7 @@ export function startAliceProxy(options = {}) {
   server.requestLedger = requestLedger
   server.loopProbe = loopProbe
   server.rescueBudget = rescueBudget
+  server.workerPool = workerPool
   return server
 }
 

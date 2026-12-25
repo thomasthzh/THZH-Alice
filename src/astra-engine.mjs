@@ -301,41 +301,52 @@ export function decompressRequestBody(buf, contentEncoding = '') {
   return r.ok ? r.buffer : buf
 }
 
-/** 带 mtime 缓存读取 ~/.minimax/auth/prod/cn/mcode-public/auth.json（绝不打印 token） */
+/** 带 mtime + 2s TTL 缓存读取 ~/.minimax/auth/prod/cn/mcode-public/auth.json（绝不打印 token） */
 export function readMiniMaxAuth(minimaxHome = join(homedir(), '.minimax')) {
   const file = join(minimaxHome, 'auth', 'prod', 'cn', 'mcode-public', 'auth.json')
+  const now = Date.now()
+  if (miniMaxAuthCache.file === file && miniMaxAuthCache.token && (now - (miniMaxAuthCache.checkedAt || 0)) < 2000) {
+    const expired = miniMaxAuthCache.expiresAtMs > 0 && miniMaxAuthCache.expiresAtMs <= now
+    return { token: expired ? '' : miniMaxAuthCache.token, ok: Boolean(!expired), expired, expiresAtMs: miniMaxAuthCache.expiresAtMs, path: file }
+  }
   try {
     if (!existsSync(file)) return { token: '', ok: false, expired: false, expiresAtMs: 0, path: file }
     const m = statSync(file).mtimeMs
     if (miniMaxAuthCache.file === file && miniMaxAuthCache.mtime === m) {
-      const expired = miniMaxAuthCache.expiresAtMs > 0 && miniMaxAuthCache.expiresAtMs <= Date.now()
+      miniMaxAuthCache.checkedAt = now
+      const expired = miniMaxAuthCache.expiresAtMs > 0 && miniMaxAuthCache.expiresAtMs <= now
       return { token: expired ? '' : miniMaxAuthCache.token, ok: Boolean(miniMaxAuthCache.token && !expired), expired, expiresAtMs: miniMaxAuthCache.expiresAtMs, path: file }
     }
     const j = JSON.parse(readFileSync(file, 'utf8'))
     const rec = j?.records && typeof j.records === 'object' ? Object.values(j.records)[0] : null
     const token = String(rec?.accessToken || '').trim()
     const expiresAtMs = Number(rec?.expiresAtMs || 0)
-    miniMaxAuthCache = { file, mtime: m, token, expiresAtMs }
-    const expired = expiresAtMs > 0 && expiresAtMs <= Date.now()
+    miniMaxAuthCache = { file, mtime: m, token, expiresAtMs, checkedAt: now }
+    const expired = expiresAtMs > 0 && expiresAtMs <= now
     return { token: expired ? '' : token, ok: Boolean(token && !expired), expired, expiresAtMs, path: file }
   } catch {
     return { token: '', ok: false, expired: false, expiresAtMs: 0, path: file }
   }
 }
 
-/** 带 mtime 缓存读取 ~/.codex/auth.json 官方 OAuth 凭据（绝不打印/泄露 token） */
+/** 带 mtime + 2s TTL 缓存读取 ~/.codex/auth.json 官方 OAuth 凭据（绝不打印/泄露 token） */
 export function readCodexAuth(codexHome = CODEX_HOME_DEFAULT) {
   const file = join(codexHome, 'auth.json')
+  const now = Date.now()
+  if (authCache.file === file && authCache.token && (now - (authCache.checkedAt || 0)) < 2000) {
+    return { token: authCache.token, accountId: authCache.accountId, ok: true, path: file }
+  }
   try {
     if (!existsSync(file)) return { token: '', accountId: '', ok: false, path: file }
     const m = statSync(file).mtimeMs
     if (authCache.file === file && authCache.mtime === m) {
+      authCache.checkedAt = now
       return { token: authCache.token, accountId: authCache.accountId, ok: Boolean(authCache.token), path: file }
     }
     const j = JSON.parse(readFileSync(file, 'utf8'))
     const token = String(j?.tokens?.access_token || j?.OPENAI_API_KEY || '').trim()
     const accountId = String(j?.tokens?.account_id || '').trim()
-    authCache = { file, mtime: m, token, accountId }
+    authCache = { file, mtime: m, token, accountId, checkedAt: now }
     return { token, accountId, ok: Boolean(token), path: file }
   } catch {
     return { token: '', accountId: '', ok: false, path: file }

@@ -204,6 +204,10 @@ export function createBodyWorkerPool({
     Buffer.from(res.outBytes, res.byteOffset || 0, typeof res.byteLength === 'number' ? res.byteLength : res.outBytes.byteLength)
 
   return {
+    warmup() {
+      if (closed || workers.length > 0 || !getTarget()) return false
+      try { spawnWorker(); return true } catch { return false }
+    },
     getStats() {
       return {
         workers: workers.length,
@@ -273,6 +277,54 @@ export function createBodyWorkerPool({
         },
         [xfer.arrayBuffer],
         xfer.byteLength,
+      )
+      return {
+        buffer: wrapZeroCopyReply(res),
+        changed: Boolean(res.changed),
+        model: res.model || '',
+        effectiveModel: res.effectiveModel || res.model || '',
+        insMode: res.insMode || 'unchanged',
+        userPatched: Boolean(res.userPatched),
+        scrubbedAssistants: Number(res.scrubbedAssistants || 0),
+        decoupled: Array.isArray(res.decoupled) ? res.decoupled : [],
+        codecPlanSpec: res.codecPlanSpec || null,
+        logs: Array.isArray(res.logs) ? res.logs : [],
+      }
+    },
+    async patchLargeCodexChunks(chunks, totalBytes, opts = {}) {
+      const target = getTarget()
+      if (!target) throw new Error('worker-script-unavailable')
+      const rawChunks = []
+      const transferSet = new Set()
+      let zeroBytes = 0
+      let copiedBytes = 0
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i]
+        const xfer = toTransferablePayload(ch)
+        if (xfer.copied) {
+          copiedBytes += xfer.byteLength
+        } else {
+          zeroBytes += xfer.byteLength
+        }
+        rawChunks.push({ buf: xfer.arrayBuffer, byteOffset: xfer.byteOffset, byteLength: xfer.byteLength })
+        transferSet.add(xfer.arrayBuffer)
+      }
+      if (zeroBytes >= copiedBytes) zeroCopyTransfers++
+      else copiedTransfers++
+      const res = await runTask(
+        {
+          mode: 'patch-large-codex',
+          rawChunks,
+          totalBytes,
+          astraFrame: opts.astraFrame || '',
+          escalateLevel: Number(opts.escalateLevel || 0),
+          modelOverride: opts.modelOverride || '',
+          downgradePersistentEffort: Boolean(opts.downgradePersistentEffort),
+          decoupleSession: Boolean(opts.decoupleSession),
+          cacheKeySuffix: opts.cacheKeySuffix || '',
+        },
+        [...transferSet],
+        totalBytes,
       )
       return {
         buffer: wrapZeroCopyReply(res),
