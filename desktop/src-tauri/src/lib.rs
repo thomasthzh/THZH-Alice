@@ -60,6 +60,7 @@ struct RuntimeSpec {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 mod win_job {
     use std::ffi::c_void;
     use std::mem::size_of;
@@ -204,6 +205,7 @@ struct CoreState {
     root_dir: PathBuf,
     data_dir: PathBuf,
     runtime: Option<RuntimeSpec>,
+    #[allow(dead_code)]
     job: Option<SidecarJob>,
 }
 
