@@ -287,14 +287,23 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
   }
 
   const finalize = () => {
-    // 兼容 Gemini 某些单包流式接口不发 finishReason 但完整输出了 usageMetadata + 业务文本的场景
-    if (state === 'streaming' && dialect === 'gemini' && lastUsage && lastPhase === 'output') {
-      state = 'complete'
-    }
+    // v24 5A-1 诚实终态铁律：不再把缺乏显式 finishReason 的 SSE EOF 静默升级为 complete！
     const protocolStatus = state === 'streaming' ? 'eof_without_terminal' : state
+    const transportOutcome = protocolStatus === 'eof_without_terminal'
+      ? 'eof_truncated'
+      : (protocolStatus === 'not_started' ? 'not_started' : 'ok')
+    const semanticOutcome = protocolStatus === 'complete'
+      ? 'complete'
+      : (protocolStatus === 'provider_incomplete' || protocolStatus === 'eof_without_terminal'
+        ? 'incomplete'
+        : protocolStatus === 'provider_failed'
+          ? 'provider_failed'
+          : 'not_started')
     return {
       dialect,
       protocolStatus,
+      transportOutcome,
+      semanticOutcome,
       isComplete: protocolStatus === 'complete' || protocolStatus === 'provider_incomplete',
       sawAnyDataEvent,
       sawDoneMarker,

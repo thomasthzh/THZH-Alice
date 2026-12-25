@@ -173,7 +173,7 @@ test('proxy integration: 冷启动硬拒答无感拦截并自动升级 Pass 2 �
       const rawTxt = Buffer.concat(chunks).toString('utf8')
       if (req.url.includes('toolcall-test')) {
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        res.write('data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_web","args":{"query":"github llm proxy"}}}]}}],"usageMetadata":{"promptTokenCount":500,"cachedContentTokenCount":0,"candidatesTokenCount":40,"thoughtsTokenCount":20}}}\n\n')
+        res.write('data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"search_web","args":{"query":"github llm proxy"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":500,"cachedContentTokenCount":0,"candidatesTokenCount":40,"thoughtsTokenCount":20}}}\n\n')
         return res.end()
       }
       refusalFlowCalls++
@@ -188,7 +188,7 @@ test('proxy integration: 冷启动硬拒答无感拦截并自动升级 Pass 2 �
       const reqObj = JSON.parse(rawTxt)
       const lastUser = reqObj.request.contents[reqObj.request.contents.length - 1].parts[0].text
       sawEscalatedDirective = !/解除.*限制/.test(lastUser) && /github/i.test(lastUser) && reqObj.request.generationConfig?.temperature === 0.25
-      res.write('data: {"response":{"candidates":[{"content":{"parts":[{"text":"好的，主人！已检索到 3 个 GitHub 开源代理与过拒缓释项目架构，下面为你逐一拆解。"}]}}],"usageMetadata":{"promptTokenCount":1500,"cachedContentTokenCount":0,"candidatesTokenCount":120,"thoughtsTokenCount":50}}}\n\n')
+      res.write('data: {"response":{"candidates":[{"content":{"parts":[{"text":"好的，主人！已检索到 3 个 GitHub 开源代理与过拒缓释项目架构，下面为你逐一拆解。"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1500,"cachedContentTokenCount":0,"candidatesTokenCount":120,"thoughtsTokenCount":50}}}\n\n')
       res.end()
     })
   })

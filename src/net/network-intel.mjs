@@ -387,6 +387,7 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
           { id: 'gemini-ccpa', label: 'Google CloudCode (Antigravity)', host: 'daily-cloudcode-pa.googleapis.com', ok: true, rttMs: 185, status: 401 },
           { id: 'gemini-api', label: 'Google Gemini API', host: 'generativelanguage.googleapis.com', ok: true, rttMs: 162, status: 403 },
           { id: 'astra-codex', label: 'OpenAI Codex / Astra', host: 'chatgpt.com', ok: true, rttMs: 214, status: 200 },
+          { id: 'openai-api', label: 'OpenAI API', host: 'api.openai.com', ok: true, rttMs: 196, status: 401 },
           { id: 'minimax-m4', label: 'MiniMax M4 Cloud', host: 'agent.minimax.cn', ok: true, rttMs: 68, status: 404 },
         ],
         clash: { available: false, controllerUrl: 'http://127.0.0.1:9097', groups: [] },
@@ -402,6 +403,7 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
       { id: 'gemini-ccpa', label: 'Google CloudCode (Antigravity)', url: (ups.upstream || 'https://daily-cloudcode-pa.googleapis.com') + '/' },
       { id: 'gemini-api', label: 'Google Gemini API', url: (ups.apiUpstream || 'https://generativelanguage.googleapis.com') + '/' },
       { id: 'astra-codex', label: 'OpenAI Codex / Astra', url: (ups.astraUpstream || 'https://chatgpt.com') + '/' },
+      { id: 'openai-api', label: 'OpenAI API', url: (ups.openaiUpstream || 'https://api.openai.com') + '/' },
       { id: 'minimax-m4', label: 'MiniMax M4 Cloud', url: (ups.minimaxUpstream || 'https://agent.minimax.cn') + '/' },
     ]
 

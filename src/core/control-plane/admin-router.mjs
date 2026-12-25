@@ -94,6 +94,7 @@ export function createAdminRouter(deps) {
     threadBridge,
     tunnelPool,
     getLoopLagP99Ms,
+    getRequestLedgerSnapshot,
     getProxyUrl,
     sanitizeProxyUrl,
     refreshProxyIfStale,
@@ -307,6 +308,7 @@ export function createAdminRouter(deps) {
           pid: process.pid,
           active: getActiveStreams(),
           up: Math.round((Date.now() - startedAt) / 1000),
+          ledger: typeof getRequestLedgerSnapshot === 'function' ? getRequestLedgerSnapshot() : null,
         }), 'utf8')
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
@@ -378,6 +380,7 @@ export function createAdminRouter(deps) {
           netCounters: networkIntel.getCounters(),
           v17Perf: {
             eventLoopP99Ms: getLoopLagP99Ms(),
+            requestLedger: typeof getRequestLedgerSnapshot === 'function' ? getRequestLedgerSnapshot() : null,
             tunnelPool: tunnelPool.getStats(),
             dualView: dualViewLedger.getStats(),
             adaptiveLanes: adaptiveLaneMemory.getStats(),
