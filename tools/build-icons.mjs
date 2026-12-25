@@ -18,10 +18,10 @@ const SVG_PATH = join(ASSETS, 'icon.svg')
 
 function loadPlaywright() {
   const cands = [
+    process.env.PLAYWRIGHT_CORE_PATH || '',
     'playwright-core',
-    'Z:\\Users\\thoma\\node_modules\\playwright-core\\index.js',
     join(ROOT, 'node_modules', 'playwright-core', 'index.js'),
-  ]
+  ].filter(Boolean)
   for (const c of cands) {
     try { return require(c) } catch {}
   }
