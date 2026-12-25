@@ -44,6 +44,7 @@ function readDbMeta(dbPath) {
   let db = null
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
+    try { db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 1000;') } catch {}
     const stepRow = db.prepare('SELECT count(*) as c FROM steps').get()
     const stepsCount = Number(stepRow?.c || 0)
     const blobRow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get()
