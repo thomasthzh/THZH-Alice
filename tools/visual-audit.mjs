@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { createRequire } from 'node:module'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startAliceProxy } from '../src/proxy.mjs'
@@ -27,11 +27,18 @@ const SHOT_DIR = join(ROOT, 'state', 'verify-v14-shots')
 
 function loadPlaywright() {
   const candidates = [
+    process.env.PLAYWRIGHT_CORE_PATH || '',
     'playwright-core',
-    'Z:\\Users\\thoma\\node_modules\\playwright-core\\index.js',
+    join(homedir(), 'node_modules', 'playwright-core', 'index.js'),
     join(ROOT, 'node_modules', 'playwright-core', 'index.js'),
   ]
-  for (const c of candidates) {
+  const userName = process.env.USERNAME || process.env.USER || ''
+  if (process.platform === 'win32' && userName) {
+    for (const drv of ['C:', 'D:', 'E:', 'Z:']) {
+      candidates.push(join(`${drv}\\`, 'Users', userName, 'node_modules', 'playwright-core', 'index.js'))
+    }
+  }
+  for (const c of candidates.filter(Boolean)) {
     try { return require(c) } catch {}
   }
   throw new Error('playwright-core not found')
@@ -85,7 +92,7 @@ async function main() {
   const brainDir = join(dir, 'brain')
   const codexSessionsDir = join(dir, 'codex-sessions', '2026', '12', '07')
   const minimaxSessionsDir = join(dir, 'mm-sessions', '2026', '12', '07', '12-10-00-session_demo01')
-  const dshSessionsDir = join(dir, 'dsh-sessions', '--C-Users-thoma-Desktop-THZH-Alice--', 'session-33333333-3333-3333-3333-333333333333')
+  const dshSessionsDir = join(dir, 'dsh-sessions', '--C-Users-demo-Desktop-THZH-Alice--', 'session-33333333-3333-3333-3333-333333333333')
   const agId1 = '11111111-1111-1111-1111-111111111111'
   const agId2 = '22222222-2222-2222-2222-222222222222'
   mkdirSync(join(brainDir, agId1, '.system_generated', 'logs'), { recursive: true })
@@ -337,6 +344,9 @@ async function main() {
     assert.ok(armoryItems >= 9, `Expected >=9 official plugins in Armory (incl. clash-mihomo), got ${armoryItems}`)
     const morphPills = await page.locator('.al-nav > .al-morph-pill').count()
     assert.equal(morphPills, 1, 'Expected FLIP liquid morph pill mounted inside sidebar .al-nav')
+    const mpTrustTxt = await page.textContent('[data-mp-trust-strip]')
+    assert.match(mpTrustTxt || '', /thzh-alice-2026-ed25519-1/i, 'Armory trust strip must show pinned Ed25519 keyId')
+    assert.match(mpTrustTxt || '', /ed25519/i, 'Armory trust strip must mention ed25519')
     await page.screenshot({ path: join(SHOT_DIR, '11-console-dark-armory.png') })
 
     // 断言 D: 遥测页按稳定 requestId 锁定旧柱条 -> 注入新请求后锁定 ID 绝不漂移！
@@ -411,6 +421,14 @@ async function main() {
     await page.waitForSelector('.al-mihomo-card', { timeout: 6000 })
     await page.waitForTimeout(250)
     await checkContrastAndOverflow('console-dark-540-network')
+
+    // 390×844 移动端视口 + prefers-reduced-motion 零溢出零报错验收
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.click('.al-tabs [data-nav="armory"]')
+    await page.waitForSelector('[data-mp-trust-strip]', { timeout: 6000 })
+    await page.waitForTimeout(200)
+    await checkContrastAndOverflow('console-dark-390-reduced-motion')
 
     await ctx.close()
 

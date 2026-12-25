@@ -256,7 +256,36 @@ export function createArmoryView({ store, transport }) {
   )
   drawerEl.append(drHead, drBody)
 
-  root.append(hero, esmWarnBar, kpiRow, sectionsBox, tracksCard, cardsBox, drawerMask, drawerEl)
+  // Phase 5C-1 插件市场供应链安全信任条（纯 DOM el() + setText()，零 innerHTML）
+  const mpTrustKeyEl = el('code', { class: 'al-mono' }, 'thzh-alice-2026-ed25519-1')
+  const mpTrustStatusEl = el('span', { class: 'al-pill is-ok' }, 'Ed25519 · SHA-256 · DNS-Pinned · Fail-Closed')
+  const mpTrustVerifyBtn = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, '核验信任根')
+  const mpTrustStrip = el('div', { class: 'al-card al-mp-trust-strip', dataset: { mpTrustStrip: '1' } },
+    el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap' },
+      el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' },
+        el('strong', { style: 'font-size:13px' }, '插件市场供应链信任根'),
+        mpTrustKeyEl,
+        mpTrustStatusEl,
+      ),
+      mpTrustVerifyBtn,
+    ),
+  )
+  const onMpVerify = async () => {
+    mpTrustVerifyBtn.disabled = true
+    const r = await transport.fetchJson('/__alice/marketplace/catalog')
+    mpTrustVerifyBtn.disabled = false
+    if (r?.ok) {
+      const kList = Array.isArray(r.pinnedKeyIds) && r.pinnedKeyIds.length ? r.pinnedKeyIds.join(', ') : 'thzh-alice-2026-ed25519-1'
+      setText(mpTrustKeyEl, kList)
+      setText(mpTrustStatusEl, 'Ed25519 · SHA-256 · DNS-Pinned · Fail-Closed')
+      store.showToast(`供应链信任根已核验（${r.officialKeysCount || 1} 枚钉扎公钥）`)
+    } else {
+      store.showToast(fmtErrorToast('信任根核验失败', r?.error || '控制面不可用'))
+    }
+  }
+  mpTrustVerifyBtn.addEventListener('click', onMpVerify)
+
+  root.append(hero, mpTrustStrip, esmWarnBar, kpiRow, sectionsBox, tracksCard, cardsBox, drawerMask, drawerEl)
 
   // 稳定节点缓存 & UI 临时状态
   const pluginNodeMap = new Map() // pluginId -> refs
@@ -1020,6 +1049,7 @@ export function createArmoryView({ store, transport }) {
   const dispose = () => {
     rescanBtn.removeEventListener('click', onRescan)
     refreshBtn.removeEventListener('click', onRefresh)
+    mpTrustVerifyBtn.removeEventListener('click', onMpVerify)
     sectionsBox.removeEventListener('click', onSectionsClick)
     cardsBox.removeEventListener('click', onCardsClick)
     drawerMask.removeEventListener('click', onDrawerClick)

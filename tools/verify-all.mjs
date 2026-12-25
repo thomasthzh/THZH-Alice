@@ -94,8 +94,8 @@ if (skipFlags.length > 0) {
     logGate(1, 'Armory 零 innerHTML', false, 'src/ui/views/armory.mjs 检测到 .innerHTML =')
   }
 
-  // 公开仓 PII / 硬编码本机路径扫描（排除 tests/）
-  const piiRe = /[A-Za-z]:\\Users\\thoma|\/Users\/thoma|tailb8f499\.ts\.net/i
+  // 公开仓 PII / 硬编码本机路径扫描（排除 tests/；同时捕获转义反斜杠）
+  const piiRe = /[A-Za-z]:\\\\?Users\\\\?thoma|\/Users\/thoma|tailb8f499\.ts\.net/i
   const piiHits = []
   for (const sub of ['src', 'tools', 'desktop/src-tauri/src']) {
     const subFiles = []

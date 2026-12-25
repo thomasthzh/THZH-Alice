@@ -193,7 +193,7 @@ export function createNetworkView({ store, transport }) {
       mh?.updatedAt,
       mh?.nodes?.length,
       (mh?.nodes || []).slice(0, 6).map((n) => n.delay),
-      (mh?.agentRoutes || []).map((r) => `${r.agent}:${r.mode}:${r.effectiveNode}:${r.dedicatedActive}`),
+      (mh?.agentRoutes || []).map((r) => `${r.agent}:${r.mode}:${r.effectiveNode}:${r.dedicatedActive}:${r.circuitState || 'healthy'}:${r.failures || 0}`),
     ])
     if (mhSig === lastMihomoSig) return
     lastMihomoSig = mhSig
@@ -242,6 +242,9 @@ export function createNetworkView({ store, transport }) {
         : r.dedicatedActive && r.mode === 'node'
           ? `<span class="al-pill is-accent al-mono">独立 :${r.dedicatedPort}</span>`
           : `<span class="al-pill al-mono">:${Number(mh?.mixedPort || 7897)}</span>`
+      const circuitPill = r.circuitState === 'open'
+        ? `<span class="al-pill is-danger al-mono">熔断回退${r.failures ? ` ×${Number(r.failures)}` : ''}</span>`
+        : (r.dedicatedActive ? '<span class="al-pill is-ok">物理隔离</span>' : '')
       const delayPill = typeof activeDelay === 'number' && activeDelay > 0
         ? `<span class="al-pill al-mono ${delayTone(activeDelay)}">${activeDelay}ms</span>`
         : (r.mode === 'direct' ? '<span class="al-pill al-mono is-ok">0 hop</span>' : '<span class="al-pill al-mono">--</span>')
@@ -267,6 +270,7 @@ export function createNetworkView({ store, transport }) {
           </div>
           <div class="al-mihomo-badges">
             ${portBadge}
+            ${circuitPill}
             ${delayPill}
           </div>
           <select class="al-select al-mihomo-select" data-mihomo-agent="${escHtml(r.agent)}" data-prev-val="${escHtml(selVal)}" aria-label="选择 ${escHtml(r.label)} 专属代理节点">
