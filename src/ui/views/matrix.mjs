@@ -546,18 +546,18 @@ export function createMatrixView({ store, transport }) {
           <span class="al-pill is-ok">全链路击穿 · 随爱丽丝在线恒定激活</span>
           <span class="al-pill is-info">管理面反代/CSRF 强校验 · 已启用</span>
         </div>
-        <button type="button" class="al-btn al-btn-sm" data-act="gen-pair">生成 10 分钟手机配对链接</button>
+        <button type="button" class="al-btn al-btn-sm" data-act="gen-pair">生成 60 秒一次性手机配对链接</button>
       </div>
       <div class="al-setting-row">
         <div>
           <div style="font-weight:600;font-size:13px">Tailscale 局域网 / 手机远控</div>
-          <div style="font-size:12px;color:var(--ink-3)">开启后支持生成 10 分钟一次性安全配对链接，从手机浏览器随时巡检全部 Agent</div>
+          <div style="font-size:12px;color:var(--ink-3)">开启后支持生成 60 秒一次性安全配对链接，从手机浏览器随时巡检全部 Agent</div>
         </div>
         <button type="button" class="al-switch" role="switch" aria-label="Tailscale 局域网 / 手机远控" aria-checked="${cfg.remoteTailscale ? 'true' : 'false'}" data-sw="remoteTailscale"></button>
       </div>
       ${pair?.ok ? `
         <div class="al-diff-box" style="margin-top:10px">
-          <div><strong>一次性配对链接（10 分钟有效）</strong></div>
+          <div><strong>一次性配对链接（60 秒有效）</strong></div>
           <div style="margin-top:4px;word-break:break-all">${escHtml(pair.tailscaleUrl || pair.localUrl)}</div>
           ${pair.restartHint ? `<div style="color:var(--warn);margin-top:4px">${escHtml(pair.restartHint)}</div>` : ''}
           <button type="button" class="al-btn al-btn-sm" style="margin-top:6px" data-act="copy-pair">复制配对链接</button>

@@ -265,10 +265,7 @@ export function createAdminRouter(deps) {
         const pairCode = u.searchParams.get('pair') || ''
         let pairedOk = false
         if (!isLocal && pairCode) {
-          prunePairingCodes()
-          const rec = pairingCodes.get(pairCode)
-          if (rec && rec.expiresAt > Date.now()) {
-            pairingCodes.delete(pairCode)
+          if (authManager.consumePairingCode(pairCode)) {
             pairedOk = true
             say('TAILSCALE-PAIR-CONSUMED')
           }
@@ -1092,21 +1089,15 @@ export function createAdminRouter(deps) {
       }
 
       if (reqUrl === '/__alice/pair' && req.method === 'POST') {
-        prunePairingCodes()
-        if (pairingCodes.size >= 8) {
-          const oldestKey = pairingCodes.keys().next().value
-          if (oldestKey) pairingCodes.delete(oldestKey)
-        }
-        const code = randomBytes(12).toString('hex')
-        const expiresAt = Date.now() + 10 * 60 * 1000
-        pairingCodes.set(code, { expiresAt })
+        const { code, expiresAt, ttlMs } = authManager.issuePairingCode()
         const activePort = getActivePort()
         const meta = scanInstalledAgents({ port: activePort, compatPort: cfg.astraCompatPort || 18899, codexHome: options.codexHome, cfg })
-        say(`TAILSCALE-PAIR-ISSUED ttl=10m remoteTailscale=${Boolean(cfg.remoteTailscale)}`)
+        say(`TAILSCALE-PAIR-ISSUED ttl=60s remoteTailscale=${Boolean(cfg.remoteTailscale)}`)
         sendJson(req, res, 200, {
           ok: true,
           code,
           expiresAt,
+          ttlMs,
           remoteTailscale: Boolean(cfg.remoteTailscale),
           localUrl: `http://127.0.0.1:${activePort}/?pair=${code}`,
           tailscaleUrl: `http://${meta.tailscaleHost}:${activePort}/?pair=${code}`,

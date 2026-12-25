@@ -12,7 +12,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJson, safeLoadJson } from '../../state-store.mjs'
-import { connectMihomoController, mihomoRequest, pingMihomoNodes } from './controller.mjs'
+import { connectMihomoController, mihomoRequest, pingMihomoNodes, probeLocalPort } from './controller.mjs'
 import {
   ALICE_AGENT_LISTENERS,
   inspectVergeListenersScript,
@@ -45,8 +45,20 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
   let activeEndpoint = null
   let activeMeta = null
   let delayCache = new Map() // nodeName -> ms
-  const deadDedicatedAgents = new Set()
+  const probePortFn = typeof runtimeDeps.probePortFn === 'function' ? runtimeDeps.probePortFn : probeLocalPort
+  const dedicatedHealth = new Map() // agentId -> { state: 'healthy'|'open', failures, openedAt, cooldownMs, lastProbeOk, lastProbeAt }
+  const routeQueues = new Map() // per-agent Promise serialization queue
   let lastFailReprobeAt = 0
+
+  const getHealth = (agentId) => {
+    let h = dedicatedHealth.get(agentId)
+    if (!h) {
+      h = { state: 'healthy', failures: 0, openedAt: 0, cooldownMs: 0, lastProbeOk: null, lastProbeAt: 0 }
+      dedicatedHealth.set(agentId, h)
+    }
+    return h
+  }
+  const isAgentCircuitOpen = (agentId) => dedicatedHealth.get(agentId)?.state === 'open'
 
   const loadPersistedRoutes = () => {
     if (!routeFile || !existsSync(routeFile)) return
@@ -139,7 +151,25 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
 
         groups.sort((a, b) => (b.isAliceDedicated - a.isAliceDedicated) || (a.name === 'GLOBAL' ? 1 : b.name === 'GLOBAL' ? -1 : 0))
         const dedicatedReady = ALICE_AGENT_LISTENERS.every((s) => groups.some((g) => g.name === s.group))
-        if (dedicatedReady) deadDedicatedAgents.clear()
+        // Phase 5B-3: 彻底移除 5s 无条件 deadDedicatedAgents.clear() 假复活！仅对已熔断 Agent 做真实 TCP 探活恢复
+        if (dedicatedReady) {
+          const nowTs = Date.now()
+          await Promise.all(ALICE_AGENT_LISTENERS.map(async (s) => {
+            const h = dedicatedHealth.get(s.agent)
+            if (!h || h.state !== 'open') return
+            if (!force && (nowTs - h.openedAt) < h.cooldownMs) return
+            let alive = false
+            try { alive = Boolean(await probePortFn(s.port)) } catch { alive = false }
+            h.lastProbeOk = alive
+            h.lastProbeAt = Date.now()
+            if (alive) {
+              h.state = 'healthy'
+              h.failures = 0
+              h.openedAt = 0
+              h.cooldownMs = 0
+            }
+          }))
+        }
         const defaultGroup = pickPreferredSelectorGroup(groups)
 
         lastSnapshot = {
@@ -183,12 +213,15 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
         : (dedicatedReady && saved.mode === 'node')
           ? `http://127.0.0.1:${spec.port}`
           : `http://127.0.0.1:${mixedPort}`
+      const h = dedicatedHealth.get(spec.agent)
       return {
         agent: spec.agent,
         label: spec.label,
         dedicatedGroup: spec.group,
         dedicatedPort: spec.port,
-        dedicatedActive: Boolean(dedicatedReady && dedicatedGrp),
+        dedicatedActive: Boolean(dedicatedReady && dedicatedGrp && h?.state !== 'open'),
+        circuitState: h?.state || 'healthy',
+        failures: h?.failures || 0,
         mode: saved.mode,
         group: saved.group || (dedicatedReady ? spec.group : ''),
         node: saved.node || effectiveNode,
@@ -211,27 +244,32 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
       return { proxyUrl: '', mode: 'direct', node: 'DIRECT' }
     }
     const mixedPort = lastSnapshot?.mixedPort || activeMeta?.mixedPort || 7897
-    if (lastSnapshot?.dedicatedListenersReady && !deadDedicatedAgents.has(id)) {
+    const circuitOpen = isAgentCircuitOpen(id)
+    if (lastSnapshot?.dedicatedListenersReady && !circuitOpen) {
       return { proxyUrl: `http://127.0.0.1:${spec.port}`, mode: 'dedicated-listener', node: saved.node, group: spec.group }
     }
-    return { proxyUrl: `http://127.0.0.1:${mixedPort}`, mode: deadDedicatedAgents.has(id) ? 'fallback-mixed' : 'shared-selector', node: saved.node, group: saved.group }
+    return { proxyUrl: `http://127.0.0.1:${mixedPort}`, mode: circuitOpen ? 'fallback-mixed' : 'shared-selector', node: saved.node, group: saved.group }
   }
 
-  /** 专用监听器遇 ECONNREFUSED 等故障时标记失活，立即回退 mixedPort 并触发限频异步重探 */
+  /** 专用监听器遇 ECONNREFUSED 等故障时按单 Agent 指数退避熔断，立即回退 mixedPort，严禁波及其他 Agent */
   function reportProxyFailure(agentId) {
     const id = String(agentId || '').toLowerCase()
     if (!id) return false
-    const wasDead = deadDedicatedAgents.has(id)
-    deadDedicatedAgents.add(id)
+    const h = getHealth(id)
+    const wasOpen = h.state === 'open'
+    h.failures++
+    h.state = 'open'
+    h.openedAt = Date.now()
+    h.cooldownMs = Math.min(60_000, 5_000 * Math.pow(2, Math.min(4, h.failures - 1)))
     const now = Date.now()
     if (now - lastFailReprobeAt >= 5000) {
       lastFailReprobeAt = now
       refreshTopology(true).catch(() => {})
     }
-    return !wasDead
+    return !wasOpen
   }
 
-  async function setAgentRoute({ agent, mode = 'clash-default', group = '', node = '' } = {}) {
+  async function setAgentRouteImpl({ agent, mode = 'clash-default', group = '', node = '' } = {}) {
     const id = String(agent || '').toLowerCase()
     const spec = ALICE_AGENT_LISTENERS.find((s) => s.agent === id)
     if (!spec) return { ok: false, error: `未知 Agent: ${agent}` }
@@ -277,10 +315,29 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
     routesMap = nextMap
     persistRoutes()
 
-    // 通知外部清空旧空闲隧道连接池，确保新节点立即生效
-    runtimeDeps.onRouteChanged?.({ agent: id, mode: normMode, group: switchedGroup, node })
+    const mixedPort = snap.mixedPort || activeMeta?.mixedPort || 7897
+    const effectiveProxyUrl = normMode === 'direct'
+      ? ''
+      : (snap.dedicatedListenersReady && normMode === 'node')
+        ? `http://127.0.0.1:${spec.port}`
+        : `http://127.0.0.1:${mixedPort}`
+
+    // 仅通知外部清空该 Agent 所属代理端口的旧空闲隧道池与租约世代，绝不波及其他 Agent！
+    runtimeDeps.onRouteChanged?.({ agent: id, mode: normMode, group: switchedGroup, node, proxyUrl: effectiveProxyUrl })
     const updated = await refreshTopology(true)
-    return { ok: true, agent: id, mode: normMode, group: switchedGroup, node, status: updated }
+    return { ok: true, agent: id, mode: normMode, group: switchedGroup, node, proxyUrl: effectiveProxyUrl, status: updated }
+  }
+
+  function setAgentRoute(params = {}) {
+    const id = String(params.agent || '').toLowerCase()
+    if (!id) return setAgentRouteImpl(params)
+    const prev = routeQueues.get(id) || Promise.resolve()
+    const next = prev.catch(() => {}).then(() => setAgentRouteImpl(params))
+    routeQueues.set(id, next)
+    next.finally(() => {
+      if (routeQueues.get(id) === next) routeQueues.delete(id)
+    })
+    return next
   }
 
   async function pingNodes({ nodes = [], group = '' } = {}) {
