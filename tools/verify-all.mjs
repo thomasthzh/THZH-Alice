@@ -1,14 +1,15 @@
 /**
- * THZH：上吧爱丽丝！v24.0 — 七道机械硬验收门禁 (npm run verify:all)
+ * THZH：上吧爱丽丝！v24.0 — 八道机械硬验收门禁 (npm run verify:all)
  *
- * Phase 5A-5 硬红线：彻底废除 --skip-visual / --skip-release / --skip-perf 等一切跳测旁路！
+ * Phase 5A-5 / 5B-2 硬红线：彻底废除 --skip-visual / --skip-release / --skip-perf 等一切跳测旁路！
  *   Gate 1: 静态代码审计（零 !important、零同步 Git、vm.Script、Micro-Bootstrap <4.5KB、零旧品牌、零 PII/本机路径、proxy.mjs <=2500L、CSP、armory 零 innerHTML）
  *   Gate 2: 全量单元与集成测试（tests/*.test.mjs，串行全过）
  *   Gate 3: 真实 Chromium 交互硬断言 + WCAG AA 对比度 + 视觉回归截图 (tools/visual-audit.mjs)
  *   Gate 4: 只读零写入验证 + 本机 10 项体检零 FAIL + 安装器 dry-run
  *   Gate 5: 隐私金丝雀审计（日志与错误响应绝不泄露秘钥字段）
  *   Gate 6: 跨平台发行包构建与内容完整性校验
- *   Gate 7: 隔离性能门禁（61 并发 SSE + 64MiB + resolution:1 原始直方图 + 零账本漂移）
+ *   Gate 7: 隔离性能门禁（61 并发 SSE + 64MiB + resolution:1 原始直方图 + P99<=20ms + 零账本漂移）
+ *   Gate 8: Streaming FST 100,000 次随机 UTF-8 字节边界 Fuzz 门禁（0 失配）
  */
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -249,4 +250,27 @@ if (skipFlags.length > 0) {
   }
 }
 
-console.log(`\n=== ALL 7 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)
+// === Gate 8: Streaming FST 100,000 次随机 UTF-8 字节边界 Fuzz 门禁 ===
+{
+  try {
+    const out = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-streaming-fst.mjs')], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    process.stdout.write(out)
+    const m = out.match(/FST_FUZZ_JSON=(\{[^\r\n]+\})/)
+    if (!m) logGate(8, 'Streaming FST 100k Fuzz 门禁', false, '缺少 FST_FUZZ_JSON 输出')
+    const data = JSON.parse(m[1])
+    if (!data.ok || data.cases < 100000 || data.mismatches !== 0 || data.sseMismatches !== 0) {
+      logGate(8, 'Streaming FST 100k Fuzz 门禁', false, `Fuzz 未通过: ${m[1]}`)
+    }
+    logGate(8, 'Streaming FST 100k Fuzz 门禁', true, `${data.cases} UTF-8 splits + ${data.sseCases} SSE splits, 0 mismatches (${data.elapsedMs}ms)`)
+  } catch (e) {
+    if (e.stdout) process.stdout.write(String(e.stdout))
+    if (e.stderr) process.stderr.write(String(e.stderr))
+    logGate(8, 'Streaming FST 100k Fuzz 门禁', false, e.message)
+  }
+}
+
+console.log(`\n=== ALL 8 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)

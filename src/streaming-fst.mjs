@@ -351,12 +351,47 @@ export function compileFstBlueprint(literalPairs = [], macros = {}, opts = {}) {
 /**
  * 轻量有状态流式替换实例（每条 SSE 流独享 O(1) 内存，共享只读 blueprint）
  */
+const CJK_LEFT_RE = /[\u4e00-\u9fa5，。！？、：“”‘’]/
+const CJK_RIGHT_RE = /[\u4e00-\u9fa5]/
+
 export class StreamingFstReplacer {
   constructor(blueprint) {
     this.bp = blueprint
     this.state = 0
     this.macro = null
     this.lineHead = '' // 追踪当前行首以识别 #define / def / function / 注释上下文，避免误展声明或注释
+    this.pendingHighSurrogate = ''
+    this._cjkPrevMatch = false
+    this._cjkPendingSpaces = 0
+  }
+
+  _filterCjkSpaces(str) {
+    if (!this.bp.cleanCjkSpaces || !str) return str
+    let out = ''
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i)
+      let ch = str[i]
+      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+        const nextCode = str.charCodeAt(i + 1)
+        if (nextCode >= 0xDC00 && nextCode <= 0xDFFF) {
+          ch = str.slice(i, i + 2)
+          i++
+        }
+      }
+      if (ch === ' ' && this._cjkPrevMatch) {
+        this._cjkPendingSpaces++
+        continue
+      }
+      if (this._cjkPendingSpaces > 0) {
+        if (!CJK_RIGHT_RE.test(ch)) {
+          out += ' '.repeat(this._cjkPendingSpaces)
+        }
+        this._cjkPendingSpaces = 0
+      }
+      out += ch
+      this._cjkPrevMatch = CJK_LEFT_RE.test(ch)
+    }
+    return out
   }
 
   _updateLineHead(chunk) {
@@ -434,19 +469,29 @@ export class StreamingFstReplacer {
   push(text) {
     if (!text) return ''
     if (!this.bp.hasRules) return text
+    let input = this.pendingHighSurrogate ? (this.pendingHighSurrogate + text) : text
+    this.pendingHighSurrogate = ''
+    if (input.length > 0) {
+      const lastCode = input.charCodeAt(input.length - 1)
+      if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+        this.pendingHighSurrogate = input[input.length - 1]
+        input = input.slice(0, -1)
+        if (!input) return ''
+      }
+    }
     const table = this.bp.table
     const flush = this.bp.flush
     const startChars = this.bp.startChars
     const asciiStartMask = this.bp.asciiStartMask
     const flatAsciiNext = this.bp.flatAsciiNext
     const asciiTransPool = this.bp.asciiTransPool
-    const len = text.length
+    const len = input.length
     const parts = []
     let plainStart = -1
 
     const flushPlain = (endIdx) => {
       if (plainStart !== -1 && endIdx > plainStart) {
-        const seg = text.slice(plainStart, endIdx)
+        const seg = input.slice(plainStart, endIdx)
         parts.push(seg)
         this._updateLineHead(seg)
       }
@@ -454,17 +499,28 @@ export class StreamingFstReplacer {
     }
 
     for (let i = 0; i < len; i++) {
-      const code = text.charCodeAt(i)
+      const code = input.charCodeAt(i)
+      let ch = input[i]
+      let step = 1
+      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < len) {
+        const nextCode = input.charCodeAt(i + 1)
+        if (nextCode >= 0xDC00 && nextCode <= 0xDFFF) {
+          ch = input.slice(i, i + 2)
+          step = 2
+        }
+      }
       if (this.macro) {
         flushPlain(i)
-        const emitted = this._consumeMacroChar(text[i])
+        const emitted = this._consumeMacroChar(ch)
         if (emitted) parts.push(emitted)
+        if (step === 2) i++
         continue
       }
       // v18.0 零分配 ASCII 位图快路径：state === 0 且非首字符直接 O(1) 延长纯文本切片！
       if (this.state === 0) {
-        if (code < 128 ? asciiStartMask[code] === 0 : !startChars.has(text[i])) {
+        if (code < 128 ? asciiStartMask[code] === 0 : !startChars.has(ch)) {
           if (plainStart === -1) plainStart = i
+          if (step === 2) i++
           continue
         }
       }
@@ -474,13 +530,14 @@ export class StreamingFstReplacer {
         const idx = flatAsciiNext[(this.state << 7) | code]
         if (idx >= 0) t = asciiTransPool[idx]
       } else {
-        t = table[this.state].get(text[i])
+        t = table[this.state].get(ch)
       }
       if (!t) {
-        const emitted = flush[this.state] + text[i]
+        const emitted = flush[this.state] + ch
         parts.push(emitted)
         this._updateLineHead(emitted)
         this.state = 0
+        if (step === 2) i++
         continue
       }
       this.state = t[0]
@@ -499,18 +556,20 @@ export class StreamingFstReplacer {
           inNonCall: this._isInNonCallContext(),
         }
       }
+      if (step === 2) i++
     }
     flushPlain(len)
 
-    let out = parts.length === 0 ? '' : (parts.length === 1 ? parts[0] : parts.join(''))
-    if (this.bp.cleanCjkSpaces && out.includes(' ')) {
-      out = out.replace(/([\u4e00-\u9fa5，。！？、：“”‘’]) +([\u4e00-\u9fa5])/g, '$1$2')
-    }
-    return out
+    const out = parts.length === 0 ? '' : (parts.length === 1 ? parts[0] : parts.join(''))
+    return this._filterCjkSpaces(out)
   }
 
   end() {
     let out = ''
+    if (this.pendingHighSurrogate) {
+      out += this.pendingHighSurrogate
+      this.pendingHighSurrogate = ''
+    }
     if (this.macro) {
       const m = this.macro
       this.macro = null
@@ -524,10 +583,13 @@ export class StreamingFstReplacer {
     out += this.bp.flush[this.state]
     this.state = 0
     this.lineHead = ''
-    if (this.bp.cleanCjkSpaces && out.includes(' ')) {
-      out = out.replace(/([\u4e00-\u9fa5，。！？、：“”‘’]) +([\u4e00-\u9fa5])/g, '$1$2')
+    let filtered = this._filterCjkSpaces(out)
+    if (this._cjkPendingSpaces > 0) {
+      filtered += ' '.repeat(this._cjkPendingSpaces)
+      this._cjkPendingSpaces = 0
     }
-    return out
+    this._cjkPrevMatch = false
+    return filtered
   }
 
   static runOnce(blueprint, text) {
