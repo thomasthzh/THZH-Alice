@@ -134,7 +134,8 @@ export function isScopedUiAllowed(reqUrl, method = 'GET') {
     pathOnly === '/__alice/ops' ||
     pathOnly === '/__alice/tokscale' ||
     pathOnly === '/__alice/vibe-projects' ||
-    pathOnly === '/__alice/plugins/ui-manifest'
+    pathOnly === '/__alice/plugins/ui-manifest' ||
+    pathOnly === '/__alice/marketplace/catalog'
   )
 }
 

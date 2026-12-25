@@ -41,6 +41,7 @@ import {
   sendJson,
 } from './security-guard.mjs'
 import { computeTelemetryAnalytics } from './telemetry-math.mjs'
+import { OFFICIAL_MARKETPLACE_KEYS, verifyRegistryEnvelope } from '../../kernel/marketplace-client.mjs'
 
 const MIGRATED_PLUGIN_PATHS = new Set([
   '/__alice/mihomo/status',
@@ -1084,6 +1085,44 @@ export function createAdminRouter(deps) {
           sendJson(req, res, 200, data, allowTs)
         } catch (e) {
           sendJson(req, res, 400, { ok: false, error: e.message }, allowTs)
+        }
+        return true
+      }
+
+      if (reqUrl === '/__alice/marketplace/catalog' && req.method === 'GET') {
+        const cacheFile = join(stateDir, 'marketplace-catalog.json')
+        let cached = null
+        if (existsSync(cacheFile)) {
+          try { cached = JSON.parse(readFileSync(cacheFile, 'utf8')) } catch {}
+        }
+        sendJson(req, res, 200, {
+          ok: true,
+          pinnedKeyIds: OFFICIAL_MARKETPLACE_KEYS.map((k) => k.keyId),
+          officialKeysCount: OFFICIAL_MARKETPLACE_KEYS.length,
+          securityPolicy: {
+            algorithm: 'ed25519',
+            integrity: 'sha256',
+            dnsPinned: true,
+            failClosed: true,
+          },
+          plugins: Array.isArray(cached?.plugins) ? cached.plugins : [],
+          cachedAt: cached?.cachedAt || null,
+        }, allowTs)
+        return true
+      }
+
+      if (reqUrl === '/__alice/marketplace/verify' && req.method === 'POST') {
+        try {
+          const raw = (await readBoundedBody(req, DEFAULT_MAX_ADMIN_BODY_BYTES)).toString('utf8').trim()
+          const bodyObj = raw ? JSON.parse(raw) : {}
+          const result = verifyRegistryEnvelope({
+            registryRaw: bodyObj.registryRaw,
+            sigEnvelope: bodyObj.sigEnvelope,
+            minSeq: Number(bodyObj.minSeq || 0),
+          })
+          sendJson(req, res, result.ok ? 200 : 400, result, allowTs)
+        } catch (e) {
+          sendJson(req, res, e.statusCode || 400, { ok: false, error: e.message }, allowTs)
         }
         return true
       }
