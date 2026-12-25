@@ -20,7 +20,7 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 function getUiDir() {
   if (process.env.ALICE_ROOT) {
     const candidate = join(resolve(process.env.ALICE_ROOT), 'src', 'ui')
-    if (existsSync(join(candidate, 'app.mjs'))) return candidate
+    if (existsSync(join(candidate, 'app.mjs')) || existsSync(join(candidate, 'console.min.js'))) return candidate
   }
   return MODULE_DIR
 }
@@ -1033,6 +1033,14 @@ function finalizeAssetRecord(mtimeSig, css, js) {
 
 export function getUiBundleAssets() {
   const uiDir = getUiDir()
+  const prebuiltJs = join(uiDir, 'console.min.js')
+  const prebuiltCss = join(uiDir, 'console.min.css')
+  if (!existsSync(join(uiDir, 'app.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+    const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-console'
+    if (cachedBundle && cachedBundle.mtimeSig === mtimeSig) return cachedBundle
+    cachedBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
+    return cachedBundle
+  }
   // 自动发现 src/ui/ 下新增的辅助模块（排除 bundle.mjs 与已在 JS_FILES 中排序的模块），杜绝跨版本热更缺模块黑屏！
   const jsList = [...JS_FILES]
   try {
@@ -1071,6 +1079,14 @@ ${jsBody}
  */
 export function getPetBundleAssets() {
   const uiDir = getUiDir()
+  const prebuiltJs = join(uiDir, 'pet.min.js')
+  const prebuiltCss = join(uiDir, 'pet.min.css')
+  if (!existsSync(join(uiDir, 'dom-patch.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+    const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-pet'
+    if (cachedPetBundle && cachedPetBundle.mtimeSig === mtimeSig) return cachedPetBundle
+    cachedPetBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
+    return cachedPetBundle
+  }
   const cssFiles = [join(uiDir, 'tokens.css')]
   const jsFiles = PET_JS_FILES.map((f) => join(uiDir, f))
   const mtimeSig = computeFileSig([...cssFiles, ...jsFiles]) + `|pet-inline:${PET_CSS.length}:${PET_SHELL_JS.length}`

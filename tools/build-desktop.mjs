@@ -12,7 +12,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { minifyCssSafe } from '../src/ui/bundle.mjs'
+import { Script } from 'node:vm'
+import { getPetBundleAssets, getUiBundleAssets } from '../src/ui/bundle.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -155,11 +156,84 @@ function minifyJsSafe(code) {
     i++
   }
 
-  return out
+  return collapseHorizontalSpacesOutsideLiterals(out)
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .join('\n')
+}
+
+function collapseHorizontalSpacesOutsideLiterals(code) {
+  const src = String(code || '')
+  const n = src.length
+  let out = ''
+  let i = 0
+  const tplStack = []
+  const REGEX_PREV_CHARS = new Set(['(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '~', '^', '+', '-', '*', '%', '<', '>'])
+  let allowRegex = true
+  const skipQuoted = (pos, q) => {
+    let p = pos + 1
+    while (p < n) {
+      if (src[p] === '\\') { p += 2; continue }
+      if (src[p] === q) return p + 1
+      p++
+    }
+    return n
+  }
+  const skipRegex = (pos) => {
+    let p = pos + 1
+    let inClass = false
+    while (p < n) {
+      const ch = src[p]
+      if (ch === '\\') { p += 2; continue }
+      if (ch === '\n' || ch === '\r') return -1
+      if (ch === '[') { inClass = true; p++; continue }
+      if (ch === ']') { inClass = false; p++; continue }
+      if (ch === '/' && !inClass) {
+        p++
+        while (p < n && /[a-z]/i.test(src[p])) p++
+        return p
+      }
+      p++
+    }
+    return -1
+  }
+  while (i < n) {
+    const c = src[i]
+    if (tplStack.length > 0 && tplStack[tplStack.length - 1] === -1) {
+      if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue }
+      if (c === '`') { out += c; i++; tplStack.pop(); allowRegex = false; continue }
+      if (c === '$' && src[i + 1] === '{') { out += '${'; i += 2; tplStack[tplStack.length - 1] = 0; allowRegex = true; continue }
+      out += c; i++; continue
+    }
+    if (c === '"' || c === "'") {
+      const end = skipQuoted(i, c)
+      out += src.slice(i, end); i = end; allowRegex = false; continue
+    }
+    if (c === '`') { out += c; i++; tplStack.push(-1); allowRegex = false; continue }
+    if (c === '/' && allowRegex) {
+      const end = skipRegex(i)
+      if (end > i) { out += src.slice(i, end); i = end; allowRegex = false; continue }
+    }
+    if (c === ' ' || c === '\t') {
+      while (i < n && (src[i] === ' ' || src[i] === '\t')) i++
+      if (out && out[out.length - 1] !== '\n') out += ' '
+      continue
+    }
+    if (tplStack.length > 0 && tplStack[tplStack.length - 1] >= 0) {
+      if (c === '{') tplStack[tplStack.length - 1]++
+      else if (c === '}') {
+        if (tplStack[tplStack.length - 1] === 0) tplStack[tplStack.length - 1] = -1
+        else tplStack[tplStack.length - 1]--
+      }
+    }
+    out += c
+    if (c === '\n') allowRegex = true
+    else if (REGEX_PREV_CHARS.has(c)) allowRegex = true
+    else allowRegex = false
+    i++
+  }
+  return out
 }
 
 function runTauriBuild(configOverridePath = '') {
@@ -196,10 +270,10 @@ function buildPlatformBundleIcons(baseConf) {
   if (IS_WIN) {
     const filtered = icons.filter((p) => {
       const low = String(p).toLowerCase()
-      return !low.endsWith('.icns') && !low.endsWith('128x128@2x.png')
+      return !low.endsWith('.icns') && !low.endsWith('128x128@2x.png') && !low.endsWith('128x128.png')
     })
     if (filtered.length !== icons.length) {
-      console.log('[TRIM] Windows 构建剔除 icons/icon.icns 与 icons/128x128@2x.png')
+      console.log('[TRIM] Windows 构建剔除 icons/icon.icns、icons/128x128@2x.png 与 icons/128x128.png')
     }
     return filtered
   }
@@ -208,6 +282,7 @@ function buildPlatformBundleIcons(baseConf) {
 
 const OPTIONAL_LITE_RESOURCES = new Set([
   'resources/assets/icon-256.png',
+  'resources/src/transport/body-worker.bundle.mjs',
 ])
 
 function dedupeResources(resourcesObj = {}, { lite = false } = {}) {
@@ -227,13 +302,11 @@ function dedupeResources(resourcesObj = {}, { lite = false } = {}) {
   return out
 }
 
-function stageMinifiedLiteUiResources(resourcesObj, stageRootDir) {
+function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin) {
   mkdirSync(stageRootDir, { recursive: true })
   const out = {}
   let origUiBytes = 0
-  let stagedUiBytes = 0
   let assetsBytes = 0
-  const uiFiles = {}
 
   for (const [srcRel, dst] of Object.entries(resourcesObj)) {
     const normDst = String(dst).replace(/\\/g, '/')
@@ -243,24 +316,70 @@ function stageMinifiedLiteUiResources(resourcesObj, stageRootDir) {
       process.exit(1)
     }
     const origSize = statSync(absSrc).size
-    if (normDst.startsWith('resources/src/ui/') && (normDst.endsWith('.css') || normDst.endsWith('.mjs'))) {
-      const subRel = normDst.replace(/^resources\/src\/ui\//, '')
-      const stageFile = join(stageRootDir, subRel)
-      mkdirSync(dirname(stageFile), { recursive: true })
-      const raw = readFileSync(absSrc, 'utf8')
-      const minified = normDst.endsWith('.css') ? minifyCssSafe(raw) : minifyJsSafe(raw)
-      writeFileSync(stageFile, minified, 'utf8')
-      const stagedSize = statSync(stageFile).size
+    if (normDst.startsWith('resources/src/ui/')) {
       origUiBytes += origSize
-      stagedUiBytes += stagedSize
-      uiFiles[subRel] = { origBytes: origSize, stagedBytes: stagedSize }
-      out[`.lite-ui-stage/${subRel}`] = dst
-    } else {
-      if (normDst.startsWith('resources/assets/')) assetsBytes += origSize
-      out[srcRel] = dst
+      continue
     }
+    if (normDst.startsWith('resources/assets/')) assetsBytes += origSize
+    out[srcRel] = dst
   }
-  console.log(`[TRIM] Lite UI 纯 Node 压缩 staging: ${(origUiBytes / 1024).toFixed(1)} KB -> ${(stagedUiBytes / 1024).toFixed(1)} KB (省 ${((origUiBytes - stagedUiBytes) / 1024).toFixed(1)} KB)`)
+
+  const ui = getUiBundleAssets()
+  const pet = getPetBundleAssets()
+  const tmpDir = join(tmpdir(), `thzh-alice-lite-ui-${process.pid}`)
+  mkdirSync(tmpDir, { recursive: true })
+
+  const minifyBundle = (name, jsCode) => {
+    const tmpIn = join(tmpDir, `${name}.in.js`)
+    const outFile = join(stageRootDir, `${name}.min.js`)
+    writeFileSync(tmpIn, jsCode, 'utf8')
+    const res = spawnSync(bunBin, ['build', tmpIn, '--target=browser', '--minify', '--outfile', outFile], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+    if (res.status !== 0 || !existsSync(outFile)) {
+      console.error(`[FATAL] Prebuilt Lite UI minify failed for ${name}: ${res.stderr || res.stdout || res.status}`)
+      process.exit(1)
+    }
+    const minifiedJs = readFileSync(outFile, 'utf8')
+    try {
+      new Script(minifiedJs, { filename: `lite-prebuilt:${name}.min.js` })
+    } catch (err) {
+      console.error(`[FATAL] Prebuilt Lite UI syntax check failed for ${name}.min.js: ${err?.message || err}`)
+      process.exit(1)
+    }
+    return statSync(outFile).size
+  }
+
+  let consoleJsBytes = 0
+  let petJsBytes = 0
+  try {
+    consoleJsBytes = minifyBundle('console', ui.js)
+    petJsBytes = minifyBundle('pet', pet.js)
+  } finally {
+    try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
+  }
+
+  const consoleCssPath = join(stageRootDir, 'console.min.css')
+  const petCssPath = join(stageRootDir, 'pet.min.css')
+  writeFileSync(consoleCssPath, ui.css, 'utf8')
+  writeFileSync(petCssPath, pet.css, 'utf8')
+  const consoleCssBytes = statSync(consoleCssPath).size
+  const petCssBytes = statSync(petCssPath).size
+  const stagedUiBytes = consoleJsBytes + consoleCssBytes + petJsBytes + petCssBytes
+
+  out['.lite-ui-stage/console.min.js'] = 'resources/src/ui/console.min.js'
+  out['.lite-ui-stage/console.min.css'] = 'resources/src/ui/console.min.css'
+  out['.lite-ui-stage/pet.min.js'] = 'resources/src/ui/pet.min.js'
+  out['.lite-ui-stage/pet.min.css'] = 'resources/src/ui/pet.min.css'
+
+  const uiFiles = {
+    'console.min.js': { origBytes: ui.jsBuf.length, stagedBytes: consoleJsBytes },
+    'console.min.css': { origBytes: ui.cssBuf.length, stagedBytes: consoleCssBytes },
+    'pet.min.js': { origBytes: pet.jsBuf.length, stagedBytes: petJsBytes },
+    'pet.min.css': { origBytes: pet.cssBuf.length, stagedBytes: petCssBytes },
+  }
+  console.log(`[TRIM] Lite UI 预构建压缩 (4 文件): ${(origUiBytes / 1024).toFixed(1)} KB -> ${(stagedUiBytes / 1024).toFixed(1)} KB (省 ${((origUiBytes - stagedUiBytes) / 1024).toFixed(1)} KB)`)
   return { resources: out, breakdown: { origUiBytes, stagedUiBytes, assetsBytes, uiFiles } }
 }
 
@@ -291,9 +410,37 @@ function reportLiteSizeBudget(filePath, extraBreakdown = {}) {
   }
 }
 
+function assertCleanLiteNsi() {
+  if (!IS_WIN) return
+  const nsiPath = join(TAURI_DIR, 'target', 'release', 'nsis', 'x64', 'installer.nsi')
+  if (!existsSync(nsiPath)) return
+  const nsi = readFileSync(nsiPath, 'utf8')
+  const errors = []
+  if (/icon-256\.png/i.test(nsi)) errors.push('contains icon-256.png')
+  if (/body-worker\.bundle\.mjs/i.test(nsi)) errors.push('contains body-worker.bundle.mjs')
+  if (/\.\.\\src\\ui\\/i.test(nsi)) errors.push('contains raw ..\\..\\src\\ui\\ file')
+  for (const reqFile of ['console.min.js', 'console.min.css', 'pet.min.js', 'pet.min.css']) {
+    if (!nsi.includes(reqFile)) errors.push(`missing prebuilt ${reqFile}`)
+  }
+  const seen = new Set()
+  const dupes = []
+  for (const m of nsi.matchAll(/\/oname=([^"\s]+)/gi)) {
+    const k = m[1].toLowerCase()
+    if (seen.has(k)) dupes.push(m[1])
+    seen.add(k)
+  }
+  if (dupes.length > 0) errors.push(`duplicate /oname targets: ${dupes.join(', ')}`)
+  if (errors.length > 0) {
+    console.error(`[FATAL] Lite NSIS resource audit failed: ${errors.join(' | ')}`)
+    process.exit(1)
+  }
+  console.log(`[OK] Lite NSIS resource audit passed (${seen.size} unique /oname entries, 0 dupes, 0 bloat)`)
+}
+
 function collectBundleOutput(suffix = '', liteBreakdown = {}) {
   const bundleRoot = join(TAURI_DIR, 'target', 'release', 'bundle')
   let matched = 0
+  let liteOutPath = ''
   if (IS_WIN) {
     const nsisDir = join(bundleRoot, 'nsis')
     if (existsSync(nsisDir)) {
@@ -305,7 +452,7 @@ function collectBundleOutput(suffix = '', liteBreakdown = {}) {
           matched++
           const mb = (statSync(outPath).size / 1048576).toFixed(2)
           console.log(`[OK] Windows 原生安装程序${suffix || ' (standalone)'}: ${outPath} (${mb} MB)`)
-          if (suffix === '-lite') reportLiteSizeBudget(outPath, liteBreakdown)
+          if (suffix === '-lite') liteOutPath = outPath
         }
       }
     }
@@ -320,7 +467,7 @@ function collectBundleOutput(suffix = '', liteBreakdown = {}) {
           matched++
           const mb = (statSync(outPath).size / 1048576).toFixed(2)
           console.log(`[OK] macOS 原生镜像${suffix || ' (standalone)'}: ${outPath} (${mb} MB)`)
-          if (suffix === '-lite') reportLiteSizeBudget(outPath, liteBreakdown)
+          if (suffix === '-lite') liteOutPath = outPath
         }
       }
     }
@@ -329,6 +476,7 @@ function collectBundleOutput(suffix = '', liteBreakdown = {}) {
     console.error(`[FATAL] Expected bundle output missing (version=${PKG.version}, suffix="${suffix}") under ${bundleRoot}`)
     process.exit(1)
   }
+  return liteOutPath
 }
 
 function main() {
@@ -388,30 +536,39 @@ function main() {
 
     const liteResources = dedupeResources(baseConf.bundle.resources, { lite: true })
     const stageRootDir = join(TAURI_DIR, '.lite-ui-stage')
-    const staged = stageMinifiedLiteUiResources(liteResources, stageRootDir)
+    const staged = stagePrebuiltLiteUi(liteResources, stageRootDir, bunBin)
+    // RFC 7396 JSON Merge Patch: keys omitted from override remain in baseConf, so explicitly null-prune removed/replaced keys!
+    const liteNullPrune = {}
+    for (const srcKey of Object.keys(baseConf.bundle.resources || {})) {
+      if (!(srcKey in staged.resources)) liteNullPrune[srcKey] = null
+    }
     const liteConfPath = join(TAURI_DIR, 'tauri.lite.conf.json')
     writeFileSync(liteConfPath, JSON.stringify({
       bundle: {
         icon: platformIcons,
         externalBin: [],
         resources: {
+          ...liteNullPrune,
           ...staged.resources,
           'alice-core.bundle.mjs': 'resources/alice-core.bundle.mjs',
         },
       },
     }, null, 2), 'utf8')
+    let liteOutPath = ''
     try {
-      console.log('[4/4] 编译 Tauri 2 Lite 极速轻量安装包 (1,530,921 B 硬红线)...')
+      console.log(`[4/4] 编译 Tauri 2 Lite 极速轻量安装包 (1,530,921 B 硬红线, null-pruned ${Object.keys(liteNullPrune).length} keys)...`)
       runTauriBuild(liteConfPath)
-      collectBundleOutput('-lite', {
-        aliceCoreBytes: liteCoreBytes,
-        bodyWorkerBytes: workerBytes,
-        ...staged.breakdown,
-      })
+      liteOutPath = collectBundleOutput('-lite')
     } finally {
       try { rmSync(liteConfPath, { force: true }) } catch {}
       try { rmSync(stageRootDir, { recursive: true, force: true }) } catch {}
     }
+    assertCleanLiteNsi()
+    reportLiteSizeBudget(liteOutPath, {
+      aliceCoreBytes: liteCoreBytes,
+      bodyWorkerBytes: workerBytes,
+      ...staged.breakdown,
+    })
   }
 }
 

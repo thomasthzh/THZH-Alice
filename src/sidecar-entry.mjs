@@ -8,6 +8,8 @@
  */
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { isMainThread, parentPort, workerData } from 'node:worker_threads'
+import { attachBodyWorker } from './transport/body-worker.mjs'
 import { startAliceProxy } from './proxy.mjs'
 import { createUpgradeSupervisor } from './runtime/supervisor.mjs'
 import { safeLoadJson } from './state-store.mjs'
@@ -18,6 +20,14 @@ import {
   runRollback,
   updateRules,
 } from './install.mjs'
+
+if (!isMainThread && workerData?.__aliceBodyWorker && parentPort) {
+  attachBodyWorker(parentPort)
+} else {
+runSidecarMain()
+}
+
+function runSidecarMain() {
 
 const args = process.argv.slice(2)
 const hasFlag = (f) => args.includes(f)
@@ -156,4 +166,5 @@ if (hasFlag('--rollback')) {
     }, 3000)
     watchTimer.unref?.()
   }
+}
 }
