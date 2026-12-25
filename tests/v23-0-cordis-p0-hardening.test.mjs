@@ -564,9 +564,11 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     assert.equal(sb.status, 200)
     assert.equal(sb.text.includes(masterTok), false, 'safe-boot must NOT leak master ipcToken')
 
-    // 5g. examples/plugin-header-guard pre-route hook: strip x-debug-trace, protect x-alice-*, inject non-protected custom header, clean unload
+    // 5g. examples/plugin-header-guard pre-route hook: external plugins default stopped on rescan, then explicit start -> strip x-debug-trace, protect x-alice-*, inject non-protected custom header, clean unload
     const rescan1 = await httpReq({ port, method: 'POST', path: '/__alice/plugins/rescan', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: {} })
     assert.equal(rescan1.status, 200)
+    const startHg = await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/start', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: {} })
+    assert.equal(startHg.status, 200)
     // Reload with both non-protected inject and protected x-alice-ext attempt
     const rl = await httpReq({
       port,

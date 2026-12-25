@@ -271,6 +271,17 @@ export default {
     assert.equal(scanRes.ok, true)
     assert.deepEqual(scanRes.added, ['custom-track13'])
 
+    // v24 5A-4: 外部插件扫描后默认停用（零执行），必须显式 start 才挂载
+    const beforeStart = JSON.parse((await reqApi('GET', '/__alice/plugins')).text)
+    const extBefore = beforeStart.plugins.find((p) => p.id === 'custom-track13')
+    assert.equal(extBefore.desiredEnabled, false)
+    assert.equal(extBefore.runtimeState, 'stopped')
+    assert.equal(extBefore.loaded, false)
+    assert.equal(extBefore.filePath, '')
+    const startRes = JSON.parse((await reqApi('POST', '/__alice/plugins/custom-track13/start', {})).text)
+    assert.equal(startRes.ok, true)
+    assert.equal(startRes.runtimeState, 'active')
+
     // 验证 UI 清单 ETag + 304 + XSS 清洗
     const mf1 = await reqApi('GET', '/__alice/plugins/ui-manifest')
     assert.equal(mf1.status, 200)

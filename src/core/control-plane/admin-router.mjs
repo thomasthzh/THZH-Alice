@@ -541,7 +541,7 @@ export function createAdminRouter(deps) {
           if (raw.length) parsedBody = JSON.parse(raw.toString('utf8'))
         } catch {}
         if (action === 'start') {
-          const r = pluginLoader.startPlugin(pluginId)
+          const r = await pluginLoader.startPlugin(pluginId)
           sendJson(req, res, r.ok ? 200 : 400, r, allowTs)
           return true
         }

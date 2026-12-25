@@ -7,6 +7,37 @@
  *  - route() 返回幂等 dispose()，可直接传入 ctx.effect() 随插件热卸载零残留回收。
  */
 
+import { CapabilityDeniedError } from '../../kernel/cordis.mjs'
+
+export const RESERVED_CORE_PREFIXES = Object.freeze([
+  '/__alice/plugins',
+  '/__alice/admin',
+  '/__alice/config',
+  '/__alice/shutdown',
+  '/__alice/healthz',
+  '/__alice/alive',
+  '/__alice/stream',
+  '/__alice/tasks',
+  '/__alice/stats',
+  '/__alice/agents',
+  '/__alice/market',
+  '/__alice/security',
+  '/__alice/reload',
+  '/__alice/ops',
+  '/__alice/network',
+  '/__alice/mihomo',
+  '/__alice/sword',
+  '/__alice/telemetry',
+])
+
+function isReservedCorePath(pathname) {
+  if (pathname === '/') return true
+  for (const prefix of RESERVED_CORE_PREFIXES) {
+    if (pathname === prefix || pathname.startsWith(prefix + '/')) return true
+  }
+  return false
+}
+
 function normalizeMethod(method) {
   return String(method || 'GET').trim().toUpperCase() || 'GET'
 }
@@ -70,8 +101,19 @@ export function createHttpRouter({ log = () => {} } = {}) {
     const normPath = normalizePathPattern(pathPattern)
     const exact = opts.exact !== false
     const owner = String(opts.owner || 'kernel').trim() || 'kernel'
+    const isExternal = Boolean(opts.isExternal || opts.external)
     const auth = String(opts.auth || 'admin').trim() || 'admin'
     const scope = String(opts.scope || auth).trim() || 'admin'
+
+    if (isExternal) {
+      const extPrefix = `/__alice/ext/${owner}/`
+      if (isReservedCorePath(normPath) || !normPath.startsWith(extPrefix) || normPath.includes('..')) {
+        throw new CapabilityDeniedError(
+          `external plugin "${owner}" may only register routes under "${extPrefix}", rejected "${normPath}"`,
+        )
+      }
+    }
+
     const key = routeKey(normMethod, normPath, exact)
 
     const paramMatcher = exact ? compileParamMatcher(normPath) : null

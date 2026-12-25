@@ -33,6 +33,9 @@ export class CapabilityDeniedError extends Error {
 const FAULT_WINDOW_MS = 60_000
 const FAULT_MAX_HITS = 3
 const MAX_RECONCILE_ROUNDS = 16
+// Module-private kernel handle map: prevents plugins from inspecting ctx.kernel._services or bypassing sealed guards.
+const _kernelMap = new WeakMap()
+const kOf = (obj) => _kernelMap.get(obj)
 
 class EventBus {
   constructor(reportError) {
@@ -76,7 +79,7 @@ class EventBus {
 
 export class Context {
   constructor(kernel, opts = {}) {
-    this.kernel = kernel
+    _kernelMap.set(this, kernel)
     this.parent = opts.parent || null
     this.id = opts.id || `ctx_${++kernel._ctxSeq}`
     this.pluginId = opts.pluginId || this.parent?.pluginId || 'kernel'
@@ -87,7 +90,7 @@ export class Context {
   }
 
   get revision() {
-    return this.kernel.revision
+    return kOf(this).revision
   }
 
   _assertActive(op) {
@@ -102,7 +105,7 @@ export class Context {
     const cleanup = fn()
     if (typeof cleanup === 'function') {
       if (this.state !== LIFECYCLE.ACTIVE) {
-        try { cleanup() } catch (e) { this.kernel._reportFault(this.pluginId, e) }
+        try { cleanup() } catch (e) { kOf(this)._reportFault(this.pluginId, e) }
         return () => {}
       }
       let done = false
@@ -126,7 +129,7 @@ export class Context {
   onDispose(fn) {
     if (typeof fn !== 'function') return () => {}
     if (this.state !== LIFECYCLE.ACTIVE) {
-      try { fn() } catch (e) { this.kernel._reportFault(this.pluginId, e) }
+      try { fn() } catch (e) { kOf(this)._reportFault(this.pluginId, e) }
       return () => {}
     }
     let done = false
@@ -147,17 +150,17 @@ export class Context {
   /** 订阅内核事件（dispose 时自动退订，零泄漏） */
   on(event, fn) {
     this._assertActive('on')
-    return this.effect(() => this.kernel._bus.on(event, (...args) => {
+    return this.effect(() => kOf(this)._bus.on(event, (...args) => {
       try {
         fn(...args)
       } catch (e) {
-        this.kernel.recordPluginFault(this.pluginId, e, `event:${event}`)
+        kOf(this).recordPluginFault(this.pluginId, e, `event:${event}`)
       }
     }))
   }
 
   emit(event, ...args) {
-    this.kernel._bus.emit(event, ...args)
+    kOf(this)._bus.emit(event, ...args)
   }
 
   /** 托管定时器：dispose 时自动 clearInterval / clearTimeout */
@@ -165,7 +168,7 @@ export class Context {
     this._assertActive('setInterval')
     return this.effect(() => {
       const t = setInterval(() => {
-        try { fn() } catch (e) { this.kernel.recordPluginFault(this.pluginId, e, 'timer:interval') }
+        try { fn() } catch (e) { kOf(this).recordPluginFault(this.pluginId, e, 'timer:interval') }
       }, ms)
       t.unref?.()
       return () => clearInterval(t)
@@ -176,7 +179,7 @@ export class Context {
     this._assertActive('setTimeout')
     return this.effect(() => {
       const t = setTimeout(() => {
-        try { fn() } catch (e) { this.kernel.recordPluginFault(this.pluginId, e, 'timer:timeout') }
+        try { fn() } catch (e) { kOf(this).recordPluginFault(this.pluginId, e, 'timer:timeout') }
       }, ms)
       t.unref?.()
       return () => clearTimeout(t)
@@ -188,21 +191,21 @@ export class Context {
     this._assertActive('provide')
     const svcName = String(name || '').trim()
     if (!svcName) throw new Error('provide(name): service name required')
-    const record = this.kernel._registerService(svcName, value, this, opts)
+    const record = kOf(this)._registerService(svcName, value, this, opts)
     this._provided.add(svcName)
     return this.onDispose(() => {
       this._provided.delete(svcName)
-      this.kernel._unregisterService(svcName, this, record.version)
+      kOf(this)._unregisterService(svcName, this, record.version)
     })
   }
 
   /** 读取当前已激活的服务（若不存在返回 undefined） */
   get(name) {
-    return this.kernel.getService(name)
+    return kOf(this).getService(name)
   }
 
   has(name) {
-    return this.kernel.hasService(name)
+    return kOf(this).hasService(name)
   }
 
   /**
@@ -225,11 +228,11 @@ export class Context {
     } else if (deps) {
       depList = [String(deps)].filter(Boolean)
     }
-    const fiber = new Fiber(this.kernel, this, depList, callback, {
+    const fiber = new Fiber(kOf(this), this, depList, callback, {
       optional: optionalList,
       onOptionalChange: typeof opts.onOptionalChange === 'function' ? opts.onOptionalChange : null,
     })
-    this.kernel._registerFiber(fiber)
+    kOf(this)._registerFiber(fiber)
     this.onDispose(() => fiber.dispose())
     return fiber
   }
@@ -237,7 +240,7 @@ export class Context {
   /** 在当前作用域挂载一个子插件，返回 Fork 句柄（支持 dispose / update / meta.autoStart） */
   plugin(pluginDef, config = {}, meta = {}) {
     this._assertActive('plugin')
-    const fork = new Fork(this.kernel, this, pluginDef, config, meta)
+    const fork = new Fork(kOf(this), this, pluginDef, config, meta)
     this.onDispose(() => fork.dispose())
     if (meta.autoStart !== false) {
       fork.start()
@@ -248,7 +251,7 @@ export class Context {
   /** 创建托管子作用域 */
   createChild(opts = {}) {
     this._assertActive('createChild')
-    const child = new Context(this.kernel, {
+    const child = new Context(kOf(this), {
       parent: this,
       pluginId: opts.pluginId || this.pluginId,
       id: opts.id,
@@ -270,7 +273,7 @@ export class Context {
       try {
         fn()
       } catch (e) {
-        this.kernel._reportFault(this.pluginId, e)
+        kOf(this)._reportFault(this.pluginId, e)
       }
     }
     this._children.clear()
@@ -281,7 +284,7 @@ export class Context {
 
 export class Fiber {
   constructor(kernel, parentCtx, deps, callback, opts = {}) {
-    this.kernel = kernel
+    _kernelMap.set(this, kernel)
     this.parentCtx = parentCtx
     this.pluginId = parentCtx.pluginId
     this.deps = deps
@@ -308,19 +311,23 @@ export class Fiber {
     const optVersions = []
     const services = Object.create(null)
     for (const name of this.deps) {
-      const rec = this.kernel._getActiveServiceRec(name)
+      const rec = kOf(this)._getActiveServiceRec(name)
       if (!rec) {
         missing.push(name)
       } else {
         versions.push(rec.version)
-        services[name] = rec.value
+        services[name] = name === 'http' && typeof kOf(this)._scopeHttpForPlugin === 'function'
+          ? kOf(this)._scopeHttpForPlugin(this.pluginId, rec.value)
+          : rec.value
       }
     }
     for (const name of this.optionalDeps) {
-      const rec = this.kernel._getActiveServiceRec(name)
+      const rec = kOf(this)._getActiveServiceRec(name)
       if (rec) {
         optVersions.push(rec.version)
-        services[name] = rec.value
+        services[name] = name === 'http' && typeof kOf(this)._scopeHttpForPlugin === 'function'
+          ? kOf(this)._scopeHttpForPlugin(this.pluginId, rec.value)
+          : rec.value
       } else {
         optVersions.push(0)
       }
@@ -353,7 +360,7 @@ export class Fiber {
   reconcile() {
     if (this.state === LIFECYCLE.DEAD || this.parentCtx.state !== LIFECYCLE.ACTIVE) return
     // 若所属插件已进入故障隔离态，不再重挂
-    if (this.kernel.isQuarantined(this.pluginId)) {
+    if (kOf(this).isQuarantined(this.pluginId)) {
       this._teardownSub()
       this.state = LIFECYCLE.PENDING
       return
@@ -372,7 +379,7 @@ export class Fiber {
         this.boundOptVersions = snap.optVersions
         if (this._onOptionalChange) {
           try { this._onOptionalChange(this.subCtxProxy, this._liveServices) } catch (err) {
-            this.kernel.recordPluginFault(this.pluginId, err, 'fiber:optional-change')
+            kOf(this).recordPluginFault(this.pluginId, err, 'fiber:optional-change')
           }
         }
       }
@@ -382,7 +389,7 @@ export class Fiber {
     // 先完整销毁旧子作用域，再按最新依赖版本重建
     this._teardownSub()
     const gen = ++this.generation
-    const child = new Context(this.kernel, {
+    const child = new Context(kOf(this), {
       parent: this.parentCtx,
       pluginId: this.pluginId,
       id: `${this.pluginId}:fiber:${gen}`,
@@ -390,10 +397,12 @@ export class Fiber {
     const liveServices = Object.create(null)
     Object.assign(liveServices, snap.services)
     // 把声明的 required 与 optional 依赖投影到子 Context，支持可选服务原地热同步
+    // 注意：方法必须绑定到真实 target，避免 Proxy receiver 导致 WeakMap 私有内核句柄失配
     const ctxProxy = new Proxy(child, {
-      get(target, prop, receiver) {
+      get(target, prop) {
         if (typeof prop === 'string' && prop in liveServices) return liveServices[prop]
-        return Reflect.get(target, prop, receiver)
+        const val = Reflect.get(target, prop, target)
+        return typeof val === 'function' ? val.bind(target) : val
       },
     })
     this.subCtx = child
@@ -412,7 +421,7 @@ export class Fiber {
           (err) => {
             if (gen === this.generation) this._teardownSub()
             this.state = LIFECYCLE.PENDING
-            this.kernel.recordPluginFault(this.pluginId, err, 'fiber:async-apply')
+            kOf(this).recordPluginFault(this.pluginId, err, 'fiber:async-apply')
           },
         )
       }
@@ -420,7 +429,7 @@ export class Fiber {
       // 事务边界：子插件回调失败仅回滚自身子作用域，绝不拖垮服务提供者！
       this._teardownSub()
       this.state = LIFECYCLE.PENDING
-      this.kernel.recordPluginFault(this.pluginId, err, 'fiber:apply')
+      kOf(this).recordPluginFault(this.pluginId, err, 'fiber:apply')
     }
   }
 
@@ -441,13 +450,13 @@ export class Fiber {
     this.state = LIFECYCLE.DEAD
     this.generation++
     this._teardownSub()
-    this.kernel._unregisterFiber(this)
+    kOf(this)._unregisterFiber(this)
   }
 }
 
 export class Fork {
   constructor(kernel, parentCtx, pluginDef, config = {}, meta = {}) {
-    this.kernel = kernel
+    _kernelMap.set(this, kernel)
     this.parentCtx = parentCtx
     this.pluginDef = pluginDef
     this.pluginId = String(meta.id || pluginDef?.name || `plugin_${++kernel._ctxSeq}`)
@@ -482,12 +491,12 @@ export class Fork {
 
   get missingDeps() {
     if (this.fiber) return [...this.fiber.missingDeps]
-    return this.injectDeps.filter((d) => !this.kernel.hasService(d))
+    return this.injectDeps.filter((d) => !kOf(this).hasService(d))
   }
 
   start() {
     if (this.disposed) return false
-    if (this.kernel.isQuarantined(this.pluginId)) {
+    if (kOf(this).isQuarantined(this.pluginId)) {
       this.runtimeState = 'quarantined'
       return false
     }
@@ -509,7 +518,7 @@ export class Fork {
     // 挂载前对全量已跟踪 Fork 跑依赖环检测（涵盖自环与多节点传递环）
     const graphEntries = []
     let seenSelf = false
-    for (const f of this.kernel._forks.values()) {
+    for (const f of kOf(this)._forks.values()) {
       if (f.pluginId === this.pluginId) {
         seenSelf = true
         graphEntries.push({ id: this.pluginId, provides, deps })
@@ -522,14 +531,14 @@ export class Fork {
       }
     }
     if (!seenSelf) graphEntries.push({ id: this.pluginId, provides, deps })
-    const cyc = this.kernel.detectDependencyCycle(graphEntries)
+    const cyc = kOf(this).detectDependencyCycle(graphEntries)
     if (cyc && cyc.includes(this.pluginId)) {
       this.lastError = `circular dependency detected for ${this.pluginId}: ${cyc.join(' -> ')}`
       this.runtimeState = 'blocked'
       return false
     }
 
-    const ctx = new Context(this.kernel, {
+    const ctx = new Context(kOf(this), {
       parent: this.parentCtx,
       pluginId: this.pluginId,
       id: `fork:${this.pluginId}`,
@@ -552,24 +561,24 @@ export class Fork {
           this.lastError = String(err?.message || err)
           ctx.dispose()
           if (this.ctx === ctx) this.ctx = null
-          this.runtimeState = this.kernel.isQuarantined(this.pluginId) ? 'quarantined' : 'error'
-          this.kernel.recordPluginFault(this.pluginId, err, 'fork:async-apply')
+          this.runtimeState = kOf(this).isQuarantined(this.pluginId) ? 'quarantined' : 'error'
+          kOf(this).recordPluginFault(this.pluginId, err, 'fork:async-apply')
         })
       }
-      this.kernel.bumpRevision(`plugin:start:${this.pluginId}`)
+      kOf(this).bumpRevision(`plugin:start:${this.pluginId}`)
       return true
     } catch (err) {
       this.lastError = String(err?.message || err)
       ctx.dispose()
       this.ctx = null
-      this.kernel.recordPluginFault(this.pluginId, err, 'fork:apply')
-      this.runtimeState = this.kernel.isQuarantined(this.pluginId) ? 'quarantined' : 'error'
+      kOf(this).recordPluginFault(this.pluginId, err, 'fork:apply')
+      this.runtimeState = kOf(this).isQuarantined(this.pluginId) ? 'quarantined' : 'error'
       return false
     }
   }
 
   _syncStateFromFiber() {
-    if (this.kernel.isQuarantined(this.pluginId)) {
+    if (kOf(this).isQuarantined(this.pluginId)) {
       this.runtimeState = 'quarantined'
       return
     }
@@ -600,15 +609,15 @@ export class Fork {
         if (ret && typeof ret.then === 'function') {
           ret.catch((err) => {
             this.lastError = String(err?.message || err)
-            this.kernel.recordPluginFault(this.pluginId, err, 'fork:async-config-update')
+            kOf(this).recordPluginFault(this.pluginId, err, 'fork:async-config-update')
           })
         }
         this.lastError = ''
-        this.kernel.bumpRevision(`plugin:config:${this.pluginId}`)
+        kOf(this).bumpRevision(`plugin:config:${this.pluginId}`)
         return true
       } catch (err) {
         this.lastError = String(err?.message || err)
-        this.kernel.recordPluginFault(this.pluginId, err, 'fork:config-update')
+        kOf(this).recordPluginFault(this.pluginId, err, 'fork:config-update')
         return false
       }
     }
@@ -629,10 +638,10 @@ export class Fork {
       this.ctx = null
       old.dispose()
     }
-    if (!this.kernel.isQuarantined(this.pluginId)) {
+    if (!kOf(this).isQuarantined(this.pluginId)) {
       this.runtimeState = 'stopped'
     }
-    this.kernel.bumpRevision(`plugin:stop:${this.pluginId}`)
+    kOf(this).bumpRevision(`plugin:stop:${this.pluginId}`)
   }
 
   dispose() {
@@ -653,10 +662,32 @@ export class Kernel {
     this._reconcileScheduled = false
     this._reconcileMutations = null
     this._forks = new Map()         // pluginId -> Fork
+    this._externalIds = new Set()   // external pluginIds requiring scoped http routes
     this._faults = new Map()        // pluginId -> { timestamps: number[], count: number, lastError: string, lastPhase: string, quarantined: boolean, quarantinedAt: number }
     this._onLog = typeof opts.log === 'function' ? opts.log : () => {}
     this._bus = new EventBus((phase, err) => this._reportFault('kernel', err, phase))
     this.root = new Context(this, { id: 'root', pluginId: 'kernel' })
+  }
+
+  markExternalPlugin(pluginId) {
+    if (pluginId) this._externalIds.add(String(pluginId))
+  }
+
+  isExternalPlugin(pluginId) {
+    return this._externalIds.has(String(pluginId))
+  }
+
+  _scopeHttpForPlugin(pluginId, httpRouter) {
+    if (!httpRouter || !this.isExternalPlugin(pluginId)) return httpRouter
+    return Object.freeze({
+      route: (method, pathPattern, handler, opts = {}) => httpRouter.route(method, pathPattern, handler, {
+        ...opts,
+        owner: pluginId,
+        isExternal: true,
+      }),
+      match: () => null,
+      listRoutes: () => [],
+    })
   }
 
   get revision() {
