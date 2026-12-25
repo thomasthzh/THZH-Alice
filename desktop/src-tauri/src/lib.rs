@@ -39,7 +39,7 @@ struct AliveInfo {
     #[serde(default)]
     pid: u32,
     #[serde(default)]
-    active: u32,
+    active: Option<u32>,
     #[serde(default)]
     name: String,
 }
@@ -606,9 +606,10 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
         CoreProbe::ForeignListener => return CoreProbe::ForeignListener,
         // 同版本或更高版本已在线：安全无感附着
         CoreProbe::VerifiedAlice(info) => return CoreProbe::VerifiedAlice(info),
-        // 旧版本在线：仅当无活跃流 (active == 0) 且持有合法 token 时优雅停机并平滑升级
+        // 旧版本在线：仅当明确确认无活跃流 (active == Some(0)) 且持有合法 token 时优雅停机并平滑升级
+        // 缺字段 (None) 或未知活性绝不误判空闲！
         CoreProbe::LegacyAlice(info) => {
-            if info.active > 0 {
+            if info.active != Some(0) {
                 return CoreProbe::LegacyAlice(info);
             }
             let tokens = if let Ok(g) = state.lock() {
@@ -656,9 +657,7 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
             &guard.data_dir,
             &["--serve", "--port", &port_str, "--parent-pid", &parent_pid_str],
         ) {
-            if let Some(ref job) = guard.job {
-                let _ = job.assign_pid(child.id());
-            }
+            // Long-lived proxy daemon MUST NOT be killed on tray exit via KILL_ON_JOB_CLOSE while live streams drain.
             guard.child = Some(child);
             guard.spawned_by_us = true;
         }
@@ -676,12 +675,22 @@ fn shutdown_owned_core(state: &Arc<Mutex<CoreState>>) {
     if !guard.spawned_by_us {
         return;
     }
-    // 发送 token 前先确认端口仍是已验证的 Alice Core
-    if matches!(probe_alice_core(ALICE_PORT), CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
-        let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
-        if !token.is_empty() {
-            let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown?force=1", &token);
+    // 发送 token 前先确认端口仍是已验证的 Alice Core；若有在途活跃流或活性未知 (None)，绝不强杀！
+    match probe_alice_core(ALICE_PORT) {
+        CoreProbe::VerifiedAlice(ref info) | CoreProbe::LegacyAlice(ref info) => {
+            if info.active != Some(0) {
+                let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
+                if !token.is_empty() {
+                    let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown", &token);
+                }
+                return;
+            }
+            let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
+            if !token.is_empty() {
+                let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown", &token);
+            }
         }
+        _ => {}
     }
     if let Some(ref mut child) = guard.child {
         let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_DRAIN_MS);
@@ -715,10 +724,13 @@ fn show_main_window(app: &AppHandle) {
 
 fn format_probe_status(probe: &CoreProbe) -> (String, String) {
     match probe {
-        CoreProbe::VerifiedAlice(info) => (
-            format!("● 内核在线 v{} · {} 活跃流 (PID {})", info.version, info.active, info.pid),
-            format!("THZH：上吧爱丽丝！ v{} · 代理在线 (:50100)", info.version),
-        ),
+        CoreProbe::VerifiedAlice(info) => {
+            let act = info.active.map(|n| n.to_string()).unwrap_or_else(|| "?".to_string());
+            (
+                format!("● 内核在线 v{} · {} 活跃流 (PID {})", info.version, act, info.pid),
+                format!("THZH：上吧爱丽丝！ v{} · 代理在线 (:50100)", info.version),
+            )
+        }
         CoreProbe::LegacyAlice(info) => (
             format!("◐ 旧版内核 v{} 运行中 (待空闲升级 v{})", info.version, APP_VERSION),
             format!("THZH：上吧爱丽丝！ · 附着旧核 v{} (:50100)", info.version),
@@ -1022,7 +1034,7 @@ pub fn run() {
                             }
                             p
                         }
-                        CoreProbe::LegacyAlice(ref info) if info.active == 0 => {
+                        CoreProbe::LegacyAlice(ref info) if info.active == Some(0) => {
                             if restart_times.len() >= WATCHDOG_MAX_RESTARTS {
                                 CoreProbe::LegacyAlice(info.clone())
                             } else {
@@ -1085,5 +1097,17 @@ mod tests {
     fn sidecar_job_creates_and_drops_cleanly() {
         let job = SidecarJob::create_kill_on_close();
         assert!(job.is_some());
+    }
+
+    #[test]
+    fn alive_info_missing_active_is_none_not_zero() {
+        let missing: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"22.1.0","pid":123}"#).unwrap();
+        assert_eq!(missing.active, None);
+
+        let idle: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"24.0.0","pid":123,"active":0}"#).unwrap();
+        assert_eq!(idle.active, Some(0));
+
+        let busy: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"24.0.0","pid":123,"active":61}"#).unwrap();
+        assert_eq!(busy.active, Some(61));
     }
 }

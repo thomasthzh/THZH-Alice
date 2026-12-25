@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { startAliceProxy } from './proxy.mjs'
+import { createUpgradeSupervisor } from './runtime/supervisor.mjs'
 import { safeLoadJson } from './state-store.mjs'
 import {
   archiveConflictingStartups,
@@ -97,6 +98,28 @@ if (hasFlag('--rollback')) {
   runRollback(apply, { rootDir, stateDir })
     .then(() => process.exit(0))
     .catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
+} else if (hasFlag('--supervisor')) {
+  const pubPort = Number(getArg('--port', '0')) || effectivePort
+  const sup = createUpgradeSupervisor({ listenHost: '127.0.0.1', listenPort: pubPort, stateDir })
+  const childServer = startAliceProxy({
+    port: 0,
+    allowSelfReplace: false,
+    disableSignals: true,
+    stateDir,
+    logDir,
+    configPath: userCfg,
+  })
+  sup.start().then(() => {
+    childServer.once('listening', () => {
+      const addr = childServer.address()
+      sup.promoteGeneration({
+        version: String(cfgObj?.version || '24.0.0'),
+        port: typeof addr === 'object' && addr ? addr.port : 0,
+        pid: process.pid,
+        closeFn: () => childServer.close(),
+      })
+    })
+  }).catch((e) => { console.error('[SUPERVISOR-ERR]', e.message); process.exit(1) })
 } else {
   const portOverride = Number(getArg('--port', '0'))
   const compatArg = getArg('--compat-port', '')
