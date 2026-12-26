@@ -132,7 +132,7 @@ test('proxy integration: UTF-8 跨分片流式遥测 + 末行无换行冲刷 + 5
     const setRes = await httpCall(proxyPort, '/__alice/settings', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-alice-token': 'secret-test-token-123456' },
-      body: JSON.stringify({ petAnimate: false, thinkingBudget: 2048 }),
+      body: JSON.stringify({ petAnimate: false, thinkingBudget: 2048, expectedRevision: 0 }),
     })
     assert.equal(setRes.status, 200)
     assert.equal(JSON.parse(setRes.body).settings.thinkingBudget, 2048)
@@ -534,7 +534,7 @@ test('proxy integration v13: Astra 6.2 gzip解压 + Pass1 refusal事件 -> Pass2
     const updRes = await httpCall(proxyPort, '/__alice/agents/update', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-alice-token': 'v13-tok-123456' },
-      body: JSON.stringify({ agent: 'codex', reasoningEffort: 'max', gatewayMode: 'alice-unified' }),
+      body: JSON.stringify({ agent: 'codex', reasoningEffort: 'max', gatewayMode: 'alice-unified', expectedRevision: 0 }),
     })
     assert.equal(updRes.status, 200)
     const tomlAfter = readFileSync(join(codexHome, 'config.toml'), 'utf8')

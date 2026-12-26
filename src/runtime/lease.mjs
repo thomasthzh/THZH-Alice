@@ -8,7 +8,7 @@
  */
 import net from 'node:net'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, lstatSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 function hmacHex(key, msg) {
@@ -45,8 +45,9 @@ function safeUnlinkMatchingSocket(filePath, expectedStat = null) {
   }
 }
 
-export function buildLeaseEndpoint(stateDir, port) {
-  const hash = createHash('sha256').update(`${stateDir}:${port}`).digest('hex').slice(0, 12)
+export function buildLeaseEndpoint(stateDir, port, scope = '') {
+  const key = scope ? `${stateDir}:${port}:${scope}` : `${stateDir}:${port}`
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 12)
   if (process.platform === 'win32') {
     return `\\\\.\\pipe\\thzh-alice-${hash}`
   }
@@ -108,9 +109,15 @@ export function probeLeaseOwner(endpoint, timeoutMs = 600, authToken = '') {
   })
 }
 
-export async function acquireInstanceLease({ stateDir, port, getStatus, authToken = '' }) {
-  const endpoint = buildLeaseEndpoint(stateDir, port)
-  const expectedToken = String(authToken || '')
+export async function acquireInstanceLease({ stateDir, port, getStatus, authToken = '', scope = '' }) {
+  const endpoint = buildLeaseEndpoint(stateDir, port, scope)
+  let expectedToken = String(authToken || '').trim()
+  if (!expectedToken && stateDir) {
+    try {
+      const tokFile = join(stateDir, 'alice-ipc.token')
+      if (existsSync(tokFile)) expectedToken = readFileSync(tokFile, 'utf8').trim()
+    } catch {}
+  }
   let ownedSocketStat = null
 
   // 若 Unix Socket 文件残留但无活进程，按 inode 校验安全清理陈旧套接字，防并发竞态误删新主进程套接字
@@ -129,18 +136,10 @@ export async function acquireInstanceLease({ stateDir, port, getStatus, authToke
   }
 
   return new Promise((resolve) => {
-    const respondStatus = (sock) => {
-      try {
-        const info = typeof getStatus === 'function' ? getStatus() : { pid: process.pid }
-        sock.end(JSON.stringify(info) + '\n')
-      } catch {
-        try { sock.end() } catch {}
-      }
-    }
-
     const srv = net.createServer((sock) => {
       if (!expectedToken) {
-        respondStatus(sock)
+        // Fail-closed: never downgrade to unauthenticated plaintext status disclosure
+        try { sock.end(JSON.stringify({ error: 'unauthorized' }) + '\n') } catch {}
         return
       }
       const serverNonce = randomBytes(16).toString('hex')

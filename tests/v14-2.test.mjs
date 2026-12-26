@@ -139,6 +139,7 @@ test('v14.2: 常开自动全击穿（后端锁死 + 前端与托盘零击穿开�
       stripOfficialSystem: false,
       prependFrame: false,
       neonRoute: 'carbon',
+      expectedRevision: 0,
     }, { 'x-alice-token': 'tok-v142-alwayson' })
     assert.equal(s1.status, 200)
     const j1 = JSON.parse(s1.body)
@@ -150,6 +151,7 @@ test('v14.2: 常开自动全击穿（后端锁死 + 前端与托盘零击穿开�
       extremeBypass: false,
       refusalRetry: false,
       crossCloudFallback: false,
+      expectedRevision: 1,
     }, { 'x-alice-token': 'tok-v142-alwayson' })
     assert.equal(s2.status, 200)
     const j2 = JSON.parse(s2.body)

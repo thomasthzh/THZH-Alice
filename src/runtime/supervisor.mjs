@@ -1,16 +1,50 @@
 /**
  * THZH：上吧爱丽丝！v24.0 — 单轨纯 Node 零断连热升级监管器 (UpgradeSupervisor)
  *
- * Phase 5A-3 唯一权威入口（严禁新建 Rust 双轨 supervisor.rs）：
  *  1. 持有唯一稳定公网/本地监听端口与代际表 { epoch, pid, port, version, active, draining, state }；
- *  2. 全量 HTTP/SSE 采用原生 req.pipe/upRes.pipe 有界流式背压转发（物理诚实：不缓冲整包，不虚标跨进程零复制）；
- *  3. promoteGeneration() 持单写者 cutoverLock：候选健康探测就绪后原子切换 activeEpoch，
- *     旧代立即停接新单并自然排空（active > 0 时绝不强杀！），候选失败自动回切旧代；
- *  4. 原子落盘 upgrade-receipt.json，记录代际切换、回滚与排空证据。
+ *  2. 全量 HTTP/SSE/WS Upgrade 采用原生 req.pipe/upRes.pipe & socket.pipe 有界流式背压转发；
+ *  3. promoteGeneration() 持单写者 cutoverLock：健康探测就绪后原子切换 activeEpoch，
+ *     旧代停接新单并自然排空（active > 0 绝不强杀），排空后保留 60s 温备支持 atomic rollbackTo()；
+ *  4. 原子落盘 upgrade-receipt.json v2.0.0（含 version / commitSha / bundleSha256）。
  */
+import net from 'node:net'
 import { createServer, request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { atomicWriteJson } from '../state-store.mjs'
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'upgrade',
+])
+
+export function stripHopByHopHeaders(rawHeaders = {}, preserveUpgrade = false) {
+  const connTokens = new Set()
+  const rawConn = rawHeaders.connection || rawHeaders.Connection
+  if (rawConn) {
+    for (const part of String(rawConn).split(',')) {
+      const tok = part.trim().toLowerCase()
+      if (tok) connTokens.add(tok)
+    }
+  }
+  const out = {}
+  for (const [k, v] of Object.entries(rawHeaders)) {
+    if (v === undefined) continue
+    const lk = k.toLowerCase()
+    if (preserveUpgrade && (lk === 'upgrade' || lk === 'connection')) {
+      out[k] = v
+      continue
+    }
+    if (HOP_BY_HOP_HEADERS.has(lk) || connTokens.has(lk)) continue
+    out[k] = v
+  }
+  return out
+}
 
 function probeCandidateHealth(port, healthPath = '/__alice/healthz', timeoutMs = 5000) {
   const deadline = Date.now() + Math.max(300, timeoutMs)
@@ -49,18 +83,16 @@ function probeCandidateHealth(port, healthPath = '/__alice/healthz', timeoutMs =
   })()
 }
 
-/**
- * 首次纳管旧版忙实例时落盘明确维护预约，绝不强杀在途长流。
- */
 export function recordPendingLegacyUpgrade(stateDir, legacyInfo = {}) {
   if (!stateDir) return null
   const receipt = {
+    schemaVersion: '2.0.0',
     mode: 'pending_legacy_maintenance',
     scheduledAt: new Date().toISOString(),
     legacyVersion: String(legacyInfo.version || 'unknown'),
     legacyPid: Number(legacyInfo.pid || 0),
-    legacyActive: legacyInfo.active === undefined ? null : Number(legacyInfo.active),
-    note: 'Pre-v24 busy instance cannot adopt TCP sockets retroactively; upgrade scheduled for idle maintenance window.',
+    legacyActive: legacyInfo.active === undefined || legacyInfo.active === null ? null : Number(legacyInfo.active),
+    note: 'Pre-v24 busy or unknown instance cannot adopt TCP sockets retroactively; upgrade deferred to idle maintenance window.',
   }
   atomicWriteJson(join(stateDir, 'upgrade-receipt.json'), receipt)
   return receipt
@@ -72,9 +104,12 @@ export function createUpgradeSupervisor({
   stateDir = '',
   healthTimeoutMs = 5000,
   drainWarnMs = 30000,
+  warmStandbyMs = 60_000,
+  commitSha = '',
+  bundleSha256 = '',
   log = () => {},
 } = {}) {
-  const generations = new Map() // epoch -> { epoch, pid, port, version, active, draining, state, startedAt, drainedAt, closeFn, drainWaiters }
+  const generations = new Map()
   let nextEpoch = 0
   let activeEpoch = 0
   let previousEpoch = 0
@@ -82,6 +117,7 @@ export function createUpgradeSupervisor({
   let lastReceipt = null
   let totalProxied = 0
   let droppedOnCutover = 0
+  let pendingCloseResolve = null
 
   const receiptPath = stateDir ? join(stateDir, 'upgrade-receipt.json') : ''
 
@@ -98,12 +134,17 @@ export function createUpgradeSupervisor({
   }))
 
   const persistReceipt = (status, extra = {}) => {
+    const activeGen = generations.get(activeEpoch)
+    const ver = activeGen?.version || '24.0.0'
     const receipt = {
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       mode: 'supervisor',
       status,
+      version: ver,
+      commitSha: String(extra.commitSha ?? commitSha ?? ''),
+      bundleSha256: String(extra.bundleSha256 ?? bundleSha256 ?? ''),
       activeEpoch,
-      activeVersion: generations.get(activeEpoch)?.version || '',
+      activeVersion: activeGen?.version || '',
       previousEpoch,
       updatedAt: new Date().toISOString(),
       totalProxied,
@@ -118,24 +159,67 @@ export function createUpgradeSupervisor({
     return receipt
   }
 
-  const notifyDrainComplete = (gen) => {
+  const getTotalActive = () => {
+    let total = 0
+    for (const g of generations.values()) total += g.active
+    return total
+  }
+
+  const finalizeStop = (gen) => {
     if (!gen || gen.state === 'stopped') return
-    gen.drainedAt = Date.now()
+    if (gen.warnTimer) { clearTimeout(gen.warnTimer); gen.warnTimer = null }
+    if (gen.standbyTimer) { clearTimeout(gen.standbyTimer); gen.standbyTimer = null }
     gen.state = 'stopped'
     gen.draining = false
-    if (gen.warnTimer) { clearTimeout(gen.warnTimer); gen.warnTimer = null }
     try {
       const res = gen.closeFn?.()
       if (res && typeof res.catch === 'function') res.catch(() => {})
     } catch {}
     const waiters = gen.drainWaiters.splice(0)
     for (const w of waiters) w(true)
-    persistReceipt('drained', { drainedEpoch: gen.epoch, drainedAt: gen.drainedAt })
-    log(`SUPERVISOR-DRAINED epoch=${gen.epoch} version=${gen.version}`)
+  }
+
+  const maybeFinishPendingClose = () => {
+    if (pendingCloseResolve && getTotalActive() === 0) {
+      const done = pendingCloseResolve
+      pendingCloseResolve = null
+      for (const g of generations.values()) finalizeStop(g)
+      publicServer.closeIdleConnections?.()
+      publicServer.close(() => done())
+    }
+  }
+
+  const notifyDrainComplete = (gen) => {
+    if (!gen || gen.state === 'stopped' || gen.state === 'standby') return
+    gen.drainedAt = Date.now()
+    gen.draining = false
+    if (gen.warnTimer) { clearTimeout(gen.warnTimer); gen.warnTimer = null }
+    const waiters = gen.drainWaiters.splice(0)
+    for (const w of waiters) w(true)
+
+    if (!pendingCloseResolve && gen.epoch !== activeEpoch && warmStandbyMs > 0) {
+      gen.state = 'standby'
+      if (gen.standbyTimer) clearTimeout(gen.standbyTimer)
+      gen.standbyTimer = setTimeout(() => {
+        if (gen.state === 'standby' && gen.epoch !== activeEpoch && gen.active === 0) {
+          finalizeStop(gen)
+          log(`SUPERVISOR-STANDBY-REAPED epoch=${gen.epoch} version=${gen.version}`)
+        }
+      }, warmStandbyMs)
+      gen.standbyTimer.unref?.()
+      persistReceipt('drained', { drainedEpoch: gen.epoch, drainedAt: gen.drainedAt, standby: true })
+      log(`SUPERVISOR-STANDBY epoch=${gen.epoch} version=${gen.version} ttlMs=${warmStandbyMs}`)
+    } else {
+      finalizeStop(gen)
+      persistReceipt('drained', { drainedEpoch: gen.epoch, drainedAt: gen.drainedAt })
+      log(`SUPERVISOR-DRAINED epoch=${gen.epoch} version=${gen.version}`)
+    }
+    maybeFinishPendingClose()
   }
 
   const scheduleDrain = (gen) => {
     if (!gen) return
+    if (gen.standbyTimer) { clearTimeout(gen.standbyTimer); gen.standbyTimer = null }
     gen.draining = true
     gen.state = 'draining'
     if (gen.active === 0) {
@@ -169,13 +253,15 @@ export function createUpgradeSupervisor({
       gen.active = Math.max(0, gen.active - 1)
       if (gen.draining && gen.active === 0) {
         notifyDrainComplete(gen)
+      } else {
+        maybeFinishPendingClose()
       }
     }
 
     res.once('finish', release)
     res.once('close', release)
 
-    const headers = { ...req.headers }
+    const headers = stripHopByHopHeaders(req.headers, false)
     headers['x-alice-supervisor-epoch'] = String(gen.epoch)
     const upReq = httpRequest({
       host: '127.0.0.1',
@@ -184,7 +270,7 @@ export function createUpgradeSupervisor({
       method: req.method || 'GET',
       headers,
     }, (upRes) => {
-      const respHeaders = { ...upRes.headers }
+      const respHeaders = stripHopByHopHeaders(upRes.headers, false)
       if (!respHeaders['x-alice-generation-epoch']) {
         respHeaders['x-alice-generation-epoch'] = String(gen.epoch)
       }
@@ -205,11 +291,94 @@ export function createUpgradeSupervisor({
       release()
     })
 
-    req.once('aborted', () => {
-      try { upReq.destroy() } catch {}
-      release()
+    req.once('close', () => {
+      if (!req.complete) {
+        try { upReq.destroy() } catch {}
+        release()
+      }
     })
     req.pipe(upReq)
+  })
+
+  // WebSocket / Upgrade bidirectional TCP pipe with native backpressure
+  publicServer.on('upgrade', (req, clientSocket, head) => {
+    const gen = generations.get(activeEpoch)
+    if (!gen || gen.state === 'stopped') {
+      try { clientSocket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n') } catch {}
+      try { clientSocket.destroy() } catch {}
+      return
+    }
+
+    totalProxied++
+    gen.active++
+    let decremented = false
+    const release = () => {
+      if (decremented) return
+      decremented = true
+      gen.active = Math.max(0, gen.active - 1)
+      if (gen.draining && gen.active === 0) {
+        notifyDrainComplete(gen)
+      } else {
+        maybeFinishPendingClose()
+      }
+    }
+
+    const upSocket = net.connect(gen.port, '127.0.0.1')
+    upSocket.setNoDelay?.(true)
+    clientSocket.setNoDelay?.(true)
+
+    let connected = false
+    let failed = false
+    const teardown = (isCutoverError = false) => {
+      if (!failed && isCutoverError && gen.draining) droppedOnCutover++
+      failed = true
+      try { clientSocket.destroy() } catch {}
+      try { upSocket.destroy() } catch {}
+      release()
+    }
+
+    upSocket.once('connect', () => {
+      connected = true
+      const headers = stripHopByHopHeaders(req.headers, true)
+      headers.connection = 'Upgrade'
+      headers.upgrade = headers.upgrade || req.headers.upgrade || 'websocket'
+      headers['x-alice-supervisor-epoch'] = String(gen.epoch)
+      const lines = [`${req.method || 'GET'} ${req.url || '/'} HTTP/1.1`]
+      for (const [k, v] of Object.entries(headers)) {
+        if (Array.isArray(v)) {
+          for (const item of v) lines.push(`${k}: ${item}`)
+        } else {
+          lines.push(`${k}: ${v}`)
+        }
+      }
+      lines.push('', '')
+      try {
+        upSocket.write(lines.join('\r\n'))
+        if (head && head.length > 0) upSocket.write(head)
+      } catch {
+        return teardown(true)
+      }
+      clientSocket.pipe(upSocket)
+      upSocket.pipe(clientSocket)
+    })
+
+    upSocket.on('error', () => {
+      if (!connected && !clientSocket.destroyed) {
+        try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n') } catch {}
+      }
+      teardown(true)
+    })
+    clientSocket.on('error', () => teardown(false))
+    clientSocket.once('end', () => { try { upSocket.end() } catch {} })
+    upSocket.once('end', () => { try { clientSocket.end() } catch {} })
+    clientSocket.once('close', () => {
+      try { upSocket.destroy() } catch {}
+      release()
+    })
+    upSocket.once('close', () => {
+      try { clientSocket.end() } catch {}
+      release()
+    })
   })
 
   const start = () => new Promise((resolve, reject) => {
@@ -220,12 +389,8 @@ export function createUpgradeSupervisor({
     })
   })
 
-  /**
-   * Single-writer atomic cutover to a candidate generation.
-   * Rejects overlapping promotions; rolls back cleanly if health check fails; never kills draining streams.
-   */
   const promoteGeneration = async ({
-    version = '0.0.0',
+    version = '24.0.0',
     port,
     pid = process.pid,
     closeFn = null,
@@ -240,6 +405,7 @@ export function createUpgradeSupervisor({
     }
     cutoverInFlight = true
     try {
+      let probeInfo = null
       if (!skipHealthCheck) {
         const probe = await probeCandidateHealth(Number(port), healthPath, healthTimeoutMs)
         if (!probe.ok) {
@@ -251,6 +417,7 @@ export function createUpgradeSupervisor({
           })
           return { ok: false, rolledBack: true, reason: probe.error || `http_${probe.status || 0}`, activeEpoch }
         }
+        probeInfo = probe.info || null
       }
 
       const epoch = ++nextEpoch
@@ -258,7 +425,7 @@ export function createUpgradeSupervisor({
         epoch,
         pid: Number(pid || process.pid),
         port: Number(port),
-        version: String(version || '0.0.0'),
+        version: String(version || probeInfo?.version || '24.0.0'),
         active: 0,
         draining: false,
         state: 'active',
@@ -267,6 +434,7 @@ export function createUpgradeSupervisor({
         closeFn,
         drainWaiters: [],
         warnTimer: null,
+        standbyTimer: null,
       }
       generations.set(epoch, gen)
 
@@ -274,7 +442,12 @@ export function createUpgradeSupervisor({
       previousEpoch = activeEpoch
       activeEpoch = epoch
       const switchedAt = Date.now()
-      persistReceipt('promoted', { switchedAt, candidateVersion: gen.version })
+      persistReceipt('promoted', {
+        switchedAt,
+        candidateVersion: gen.version,
+        commitSha: probeInfo?.commitSha || commitSha || '',
+        bundleSha256: probeInfo?.bundleSha256 || bundleSha256 || '',
+      })
       log(`SUPERVISOR-PROMOTED epoch=${epoch} version=${gen.version} port=${gen.port} prev=${previousEpoch}`)
 
       if (oldGen) {
@@ -286,9 +459,45 @@ export function createUpgradeSupervisor({
     }
   }
 
+  const rollbackTo = async (targetEpoch = previousEpoch, { healthPath = '/__alice/healthz', skipHealthCheck = false } = {}) => {
+    if (cutoverInFlight) {
+      return { ok: false, error: 'cutover_in_progress', activeEpoch }
+    }
+    const target = generations.get(Number(targetEpoch))
+    if (!target || target.state === 'stopped') {
+      return { ok: false, error: 'rollback-target-unavailable', activeEpoch }
+    }
+    if (target.epoch === activeEpoch) {
+      return { ok: true, alreadyActive: true, activeEpoch, previousEpoch, version: target.version }
+    }
+    cutoverInFlight = true
+    try {
+      if (!skipHealthCheck) {
+        const probe = await probeCandidateHealth(target.port, healthPath, healthTimeoutMs)
+        if (!probe.ok) {
+          return { ok: false, error: 'rollback-target-unhealthy', reason: probe.error || `http_${probe.status || 0}`, activeEpoch }
+        }
+      }
+      if (target.standbyTimer) { clearTimeout(target.standbyTimer); target.standbyTimer = null }
+      if (target.warnTimer) { clearTimeout(target.warnTimer); target.warnTimer = null }
+      const oldGen = generations.get(activeEpoch) || null
+      previousEpoch = activeEpoch
+      activeEpoch = target.epoch
+      target.state = 'active'
+      target.draining = false
+      const rolledBackAt = Date.now()
+      persistReceipt('rolled_back', { rolledBackAt, targetEpoch: target.epoch })
+      log(`SUPERVISOR-ROLLED-BACK epoch=${target.epoch} version=${target.version} prev=${previousEpoch}`)
+      if (oldGen) scheduleDrain(oldGen)
+      return { ok: true, activeEpoch, previousEpoch, version: target.version, rolledBackAt }
+    } finally {
+      cutoverInFlight = false
+    }
+  }
+
   const waitForDrain = (epoch, timeoutMs = 10000) => {
     const gen = generations.get(Number(epoch))
-    if (!gen || gen.state === 'stopped' || gen.active === 0) return Promise.resolve(true)
+    if (!gen || gen.state === 'stopped' || gen.state === 'standby' || gen.active === 0) return Promise.resolve(true)
     return new Promise((resolve) => {
       const timer = setTimeout(() => resolve(gen.active === 0), timeoutMs)
       timer.unref?.()
@@ -296,37 +505,50 @@ export function createUpgradeSupervisor({
     })
   }
 
-  const getStatus = () => {
-    let totalActive = 0
-    for (const g of generations.values()) totalActive += g.active
-    return {
-      ok: true,
-      mode: 'supervisor',
-      activeEpoch,
-      previousEpoch,
-      active: totalActive,
-      totalProxied,
-      droppedOnCutover,
-      generations: serializeGenerations(),
-      receipt: lastReceipt,
-    }
-  }
+  const getStatus = () => ({
+    ok: true,
+    mode: 'supervisor',
+    activeEpoch,
+    previousEpoch,
+    active: getTotalActive(),
+    totalProxied,
+    droppedOnCutover,
+    generations: serializeGenerations(),
+    receipt: lastReceipt,
+  })
 
-  const close = () => new Promise((resolve) => {
+  const close = ({ force = false } = {}) => new Promise((resolve) => {
     for (const g of generations.values()) {
       if (g.warnTimer) { clearTimeout(g.warnTimer); g.warnTimer = null }
-      try { g.closeFn?.() } catch {}
-      g.state = 'stopped'
-      for (const w of g.drainWaiters.splice(0)) w(false)
+      if (g.standbyTimer) { clearTimeout(g.standbyTimer); g.standbyTimer = null }
     }
-    try { publicServer.closeAllConnections?.() } catch {}
-    publicServer.close(() => resolve())
+    const totalActive = getTotalActive()
+    publicServer.closeIdleConnections?.()
+    if (force || totalActive === 0) {
+      for (const g of generations.values()) finalizeStop(g)
+      if (force) {
+        try { publicServer.closeAllConnections?.() } catch {}
+      }
+      publicServer.close(() => resolve())
+      return
+    }
+    log(`SUPERVISOR-CLOSE-DRAINING active=${totalActive} (NOT force-killing)`)
+    pendingCloseResolve = resolve
+    for (const g of generations.values()) {
+      if (g.active > 0) {
+        g.draining = true
+        g.state = 'draining'
+      } else {
+        finalizeStop(g)
+      }
+    }
   })
 
   return {
     server: publicServer,
     start,
     promoteGeneration,
+    rollbackTo,
     waitForDrain,
     getStatus,
     address: () => publicServer.address(),

@@ -8,7 +8,7 @@ export function createOpsPlugin(runtimeDeps = {}) {
     displayName: '端口观测·本地服务',
     description: 'Vibe 开发端口可视化地图、PID 聚合多端口树、0.0.0.0 LAN 暴露预警与安全两步终止',
     category: 'feature',
-    version: '23.1.0',
+    version: '24.0.0',
     inject: { required: ['ui'], optional: ['http'] },
     provides: ['ops'],
     apply(ctx) {
@@ -45,6 +45,17 @@ export function createOpsPlugin(runtimeDeps = {}) {
         ctx.effect(() => http.route('POST', '/__alice/ops/kill', async ({ req, res, allowTs, sendJson, readBody }) => {
           try {
             const { pid, startTime } = JSON.parse((await readBody(req)).toString('utf8'))
+            const snap = await opsSvc.getSnapshot({ includeInternal: true })
+            const inSnap = (snap?.services || []).find((s) => Number(s.pid) === Number(pid))
+            if (!inSnap) {
+              return sendJson(req, res, 404, { ok: false, error: 'unknown-pid-not-in-snapshot' }, allowTs)
+            }
+            if (startTime === undefined || startTime === null || String(startTime).trim() === '') {
+              return sendJson(req, res, 400, { ok: false, error: 'missing-start-time' }, allowTs)
+            }
+            if (inSnap.startTime && String(inSnap.startTime) !== String(startTime)) {
+              return sendJson(req, res, 409, { ok: false, error: 'pid-start-time-mismatch' }, allowTs)
+            }
             const r = await opsSvc.killProcess(pid, startTime)
             return sendJson(req, res, r.status || (r.ok ? 200 : 400), r.body || r, allowTs)
           } catch (e) {

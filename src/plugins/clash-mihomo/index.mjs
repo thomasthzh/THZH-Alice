@@ -98,21 +98,23 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
         const scriptInfo = inspectVergeListenersScript(conn.meta?.scriptPath || '')
         if (!conn.ok) {
           lastSnapshot = {
+            ...(lastSnapshot || {}),
             ok: true,
             connected: false,
+            stale: true,
             transport: conn.transport,
-            version: '',
+            version: lastSnapshot?.version || '',
             error: conn.error || 'Mihomo 未在线',
-            mixedPort: conn.meta?.mixedPort || 7897,
-            clashDir: conn.meta?.dir || '',
+            mixedPort: conn.meta?.mixedPort || lastSnapshot?.mixedPort || 7897,
+            clashDir: '',
             tunEnabled: Boolean(conn.meta?.tunEnabled),
             sysProxyEnabled: Boolean(conn.meta?.sysProxyEnabled),
             dedicatedListenersReady: false,
             scriptInstalled: scriptInfo.installed,
-            defaultGroup: '',
-            groups: [],
-            nodes: [],
-            agentRoutes: buildAgentRoutesSummary(false, conn.meta?.mixedPort || 7897, []),
+            defaultGroup: lastSnapshot?.defaultGroup || '',
+            groups: Array.isArray(lastSnapshot?.groups) ? lastSnapshot.groups : [],
+            nodes: Array.isArray(lastSnapshot?.nodes) ? lastSnapshot.nodes : [],
+            agentRoutes: buildAgentRoutesSummary(false, conn.meta?.mixedPort || lastSnapshot?.mixedPort || 7897, Array.isArray(lastSnapshot?.groups) ? lastSnapshot.groups : []),
             updatedAt: Date.now(),
           }
           activeEndpoint = null
@@ -175,10 +177,11 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
         lastSnapshot = {
           ok: true,
           connected: true,
+          stale: false,
           transport: conn.transport,
           version: conn.version || '',
           mixedPort: conn.meta?.mixedPort || 7897,
-          clashDir: conn.meta?.dir || '',
+          clashDir: '',
           tunEnabled: Boolean(conn.meta?.tunEnabled),
           sysProxyEnabled: Boolean(conn.meta?.sysProxyEnabled),
           dedicatedListenersReady: dedicatedReady,

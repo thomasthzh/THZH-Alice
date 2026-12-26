@@ -17,6 +17,7 @@ import { clearAntigravityCache, DEFAULT_BRAIN_DIR, DEFAULT_CONV_DIR, detectSessi
 import { clearCodexCache, DEFAULT_CODEX_SESSIONS_DIR, scanCodexSessions } from './adapters/codex.mjs'
 import { clearMiniMaxCache, DEFAULT_MINIMAX_SESSIONS_DIR, scanMiniMaxSessions } from './adapters/minimax.mjs'
 import { clearDshCache, DEFAULT_DSH_SESSIONS_DIR, scanDshSessions } from './adapters/dsh.mjs'
+import { buildDecisionTokens } from './decisions.mjs'
 
 export { normalizeWorkspacePath, detectSessionState }
 
@@ -345,23 +346,13 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
   const collisionTaskIds = new Set(collisions.flatMap((c) => c.sessionIds))
 
   // 全量真实有效待决队列 vs 超过 24h 的历史待核验收件箱（正交分离）
-  const decisions = finalPool
-    .filter((t) => t.state === 'asking' && !t.staleAsking)
-    .map((t) => ({
-      decisionId: t.decisionId || `dec_${t.id.slice(0, 10)}_${t.mtime}`,
-      generation: Number(t.leaseGeneration || 1),
-      status: 'pending',
-      expiresAt: Number(t.mtime || nowMs) + DEFAULT_FOCUS_WINDOW_MS,
-      taskId: t.id,
-      agent: t.agent,
-      agentLabel: t.agentLabel,
-      title: t.title,
-      workspace: t.workspace,
-      workspacePath: t.workspacePath,
-      stateNote: t.stateNote || '等待决策',
-      question: t.attentionQuestion || t.stateNote || t.title,
-      mtime: t.mtime,
-    }))
+  const decisions = buildDecisionTokens(finalPool, { nowMs, revision: globalRevision, ttlMs: DEFAULT_FOCUS_WINDOW_MS })
+  facets.validDecisionCount = decisions.length
+  const decisionByTask = new Map(decisions.map((d) => [d.taskId, d]))
+  for (const t of finalPool) {
+    const dec = decisionByTask.get(t.id)
+    if (dec) t.decision = { decisionId: dec.decisionId, generation: dec.generation, status: dec.status, expiresAt: dec.expiresAt }
+  }
 
   const staleDecisions = archivedRows
     .filter((t) => t.staleAsking)

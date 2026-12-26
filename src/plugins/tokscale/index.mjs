@@ -8,7 +8,7 @@ export function createTokscalePlugin(runtimeDeps = {}) {
     displayName: '星穹计量·Token 遥测',
     description: '10 类上下文构成拆解、Rust Tokscale 全机账单归集、缓存省费与燃烧率配额 Pacing',
     category: 'feature',
-    version: '23.1.0',
+    version: '24.0.0',
     inject: { required: ['ui'], optional: ['http'] },
     provides: ['tokscale'],
     apply(ctx) {

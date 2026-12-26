@@ -102,6 +102,7 @@ test('v23.1 Dynamic plugin HTTP routes: stop -> 404 -> start -> 200 for ops, tok
       },
     ]
 
+    let pluginRev = 0
     for (const c of cases) {
       const r1 = await c.probe()
       assert.equal(r1.status, 200, `${c.plugin} initial route must return 200`)
@@ -111,7 +112,7 @@ test('v23.1 Dynamic plugin HTTP routes: stop -> 404 -> start -> 200 for ops, tok
         method: 'POST',
         path: `/__alice/plugins/${c.plugin}/stop`,
         headers: { ...authHeaders, 'content-type': 'application/json' },
-        body: {},
+        body: { expectedRevision: pluginRev++ },
       })
       assert.equal(stop.status, 200, `stopping ${c.plugin} failed`)
 
@@ -123,7 +124,7 @@ test('v23.1 Dynamic plugin HTTP routes: stop -> 404 -> start -> 200 for ops, tok
         method: 'POST',
         path: `/__alice/plugins/${c.plugin}/start`,
         headers: { ...authHeaders, 'content-type': 'application/json' },
-        body: {},
+        body: { expectedRevision: pluginRev++ },
       })
       assert.equal(start.status, 200, `restarting ${c.plugin} failed`)
 

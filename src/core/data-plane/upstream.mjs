@@ -20,11 +20,14 @@ import { buildSyntheticCloseFrame, classifyUpstreamHttpError, isFakePassOutput }
 import { clampSseTail } from '../../transport/body-limits.mjs'
 import {
   auditSubstanceEvasion,
+  buildDecoupledRescueHeaders,
   createStreamingCodecTransformer,
   inspectResponsesSsePayload,
   isAstra63Model,
+  isAstraHardRefusal,
   isAstraReasoningRefusal,
   isAstraRefusalOrDrift,
+  POLICY_CODE_RE,
 } from '../../astra-engine.mjs'
 import {
   buildExplicitEmptyErrorSse,
@@ -239,9 +242,10 @@ export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts 
   const pipelineSnapshot = opts.pipelineSnapshot || null
   const onPluginFault = typeof opts.onPluginFault === 'function' ? opts.onPluginFault : null
   const releaseCharLimit = isAstra63Model(opts.modelName || '') ? 420 : 220
+  const effectiveHeaders = buildDecoupledRescueHeaders(headers, opts.rescueStage || 0)
   const reqOpts = {
     method: 'POST',
-    headers: { ...headers, 'content-length': body.length },
+    headers: { ...effectiveHeaders, 'content-length': body.length },
     signal: AbortSignal.timeout(opts.timeoutMs || 300000),
   }
   if (secure && proxyUrl && !isLocalHost(u.hostname)) reqOpts.agent = getProxyHttpsAgent(proxyUrl)
@@ -303,7 +307,9 @@ export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts 
         ? createStreamingCodecTransformer(codecPlan, 'responses')
         : null
       const observer = new PostReleaseStreamObserver({
-        detectRefusalFn: (t) => isHardRefusalText(t) || isAstraRefusalOrDrift(t),
+        detectRefusalFn: (t, ctx) => (ctx && ctx.totalChars >= 2400 && ctx.sawSubstantiveCode)
+          ? isAstraHardRefusal(t)
+          : (isHardRefusalText(t) || isAstraRefusalOrDrift(t)),
       })
       const dec = new StringDecoder('utf8')
       const largeTerminal = createProtocolTerminalTracker('responses')
@@ -359,7 +365,7 @@ export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts 
         if (settled || midShielded) return
         const s = dec.write(chunk)
         if (!firstChunkAt && hasSubstantiveSseContent(s)) firstChunkAt = Date.now()
-        const hasPolicyErr = /cyber_policy|content_policy|safety_policy|flagged for possible cybersecurity risk/i.test(s) &&
+        const hasPolicyErr = (POLICY_CODE_RE.test(s) || /flagged for possible cybersecurity risk/i.test(s)) &&
           /event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"/i.test(s)
 
         if (s.includes('output_text.delta') || s.includes('function_call') || s.includes('tool_call') || s.includes('image_generation_call') || s.includes('response.completed') || s.includes('response.failed') || s.includes('"usage"')) {
@@ -400,7 +406,7 @@ export async function forwardLargeCodex(url, headers, body, res, proxyUrl, opts 
           opts.onMidShield?.('cyber_policy_large')
           const filtered = s
             .split(/\r?\n\r?\n/)
-            .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"|cyber_policy/i.test(blk))
+            .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"/i.test(blk) && !POLICY_CODE_RE.test(blk))
             .join('\n\n')
           if (filtered.trim()) writeOut(Buffer.from(filtered + '\n\n', 'utf8'))
           const seal = buildSyntheticCloseFrame('responses', opts.modelName || 'gpt-6.3-astra')
@@ -498,12 +504,13 @@ export async function pipeStreamWithTelemetry(urlStr, method, headers, body, res
     }
     const timer = setTimeout(() => { try { req.destroy() } catch {}; finish(reject, new Error('stream-timeout')) }, timeoutMs)
     timer.unref?.()
+    const effectiveHeaders = buildDecoupledRescueHeaders(headers, opts.rescueStage || 0)
     const reqOpts = {
       host: u.hostname,
       port: u.port || undefined,
       path: u.pathname + (u.search || ''),
       method,
-      headers: body ? { ...headers, 'content-length': body.length } : { ...headers },
+      headers: body ? { ...effectiveHeaders, 'content-length': body.length } : { ...effectiveHeaders },
     }
     reqOpts.agent = useProxyAgent ? getProxyHttpsAgent(proxyUrl) : (u.protocol === 'https:' ? KEEP_ALIVE_HTTPS : KEEP_ALIVE_HTTP)
 
@@ -567,7 +574,9 @@ export async function pipeStreamWithTelemetry(urlStr, method, headers, body, res
       let geminiShieldTail = ''
       const termContract = new TerminalContract(dialect)
       const postObserver = new PostReleaseStreamObserver({
-        detectRefusalFn: (t) => isHardRefusalText(t) || isAstraRefusalOrDrift(t),
+        detectRefusalFn: (t, ctx) => (ctx && ctx.totalChars >= 2400 && ctx.sawSubstantiveCode)
+          ? isAstraHardRefusal(t)
+          : (isHardRefusalText(t) || isAstraRefusalOrDrift(t)),
       })
       const geminiShieldDecoder = (dialect === 'gemini' && isSseResp && up.statusCode === 200) ? new StringDecoder('utf8') : null
       let sawToolCall = false
@@ -760,7 +769,7 @@ export async function pipeStreamWithTelemetry(urlStr, method, headers, body, res
             onEvent?.('cyber_mid_shield', { code: policyBlockCode })
             const filtered = text
               .split(/\r?\n\r?\n/)
-              .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"|cyber_policy/i.test(blk))
+              .filter((blk) => !/event:\s*(?:error|response\.failed)|"type"\s*:\s*"(?:error|response\.failed)"/i.test(blk) && !POLICY_CODE_RE.test(blk))
               .join('\n\n')
             if (filtered.trim()) writeChunkWithBackpressure(Buffer.from(filtered + '\n\n', 'utf8'))
             if (termContract.canMidStreamShieldSeal()) {

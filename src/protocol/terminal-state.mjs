@@ -85,7 +85,7 @@ export function extractNormalizedUsage(j, dialectHint = '') {
   return null
 }
 
-const POLICY_ERROR_CODE_RE = /(?:cyber_policy|content_policy|safety_policy|policy_violation|content_filter|safety_block|moderation|usage_policy|daybreak)/i
+const POLICY_ERROR_CODE_RE = /(?:cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|policy_capacity_unavailable|too_many_denials|content_policy|safety_policy|policy_violation|content_filter|safety_block|moderation|usage_policy|daybreak)/i
 
 /** 协议终态追踪器：按方言精确判定是否见到合法协议终态 + 捕获 Astra 6.3 cyber_policy 流中阻断 */
 export function createProtocolTerminalTracker(dialect = 'responses') {
@@ -179,7 +179,7 @@ export function createProtocolTerminalTracker(dialect = 'responses') {
       } else if (t === 'response.incomplete') {
         state = 'provider_incomplete'
         const reason = String(j?.response?.incomplete_details?.reason || '')
-        if (/content_filter|policy|safety|cyber/i.test(reason)) {
+        if (/content_filter|policy|safety|cyber|bio|misalignment|inference_hook|denials/i.test(reason)) {
           sawPolicyBlock = true
           sawExplicitRefusal = true
           policyErrorCode = reason

@@ -6,12 +6,14 @@
  *   alice-core --install [--dry-run]     -> 退出码 0=成功 / 2=Antigravity 占用需关闭 / 1=失败
  *   alice-core --rollback [--dry-run]    -> 完整无损回滚（Rules + Codex + Antigravity app.asar）
  */
-import { existsSync, mkdirSync, copyFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, copyFileSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { attachBodyWorker } from './transport/body-worker.mjs'
-import { startAliceProxy } from './proxy.mjs'
+import { ALICE_VERSION, startAliceProxy } from './proxy.mjs'
 import { createUpgradeSupervisor } from './runtime/supervisor.mjs'
+import { getUiBundleAssets } from './ui/bundle.mjs'
 import { safeLoadJson } from './state-store.mjs'
 import {
   archiveConflictingStartups,
@@ -110,7 +112,36 @@ if (hasFlag('--rollback')) {
     .catch((e) => { console.error('[ERR]', e.message); process.exit(1) })
 } else if (hasFlag('--supervisor')) {
   const pubPort = Number(getArg('--port', '0')) || effectivePort
-  const sup = createUpgradeSupervisor({ listenHost: '127.0.0.1', listenPort: pubPort, stateDir })
+  let commitSha = String(process.env.ALICE_COMMIT_SHA || '').trim()
+  if (!/^[0-9a-f]{40}$/i.test(commitSha)) {
+    commitSha = ''
+    try {
+      const headFile = join(rootDir, '.git', 'HEAD')
+      if (existsSync(headFile)) {
+        const h = readFileSync(headFile, 'utf8').trim()
+        if (/^[0-9a-f]{40}$/i.test(h)) commitSha = h.toLowerCase()
+        else if (h.startsWith('ref:')) {
+          const rf = join(rootDir, '.git', h.slice(4).trim())
+          if (existsSync(rf)) {
+            const rs = readFileSync(rf, 'utf8').trim()
+            if (/^[0-9a-f]{40}$/i.test(rs)) commitSha = rs.toLowerCase()
+          }
+        }
+      }
+    } catch {}
+  }
+  let bundleSha256 = ''
+  try {
+    const b = getUiBundleAssets()
+    if (b?.jsBuf) bundleSha256 = createHash('sha256').update(b.jsBuf).digest('hex')
+  } catch {}
+  const sup = createUpgradeSupervisor({
+    listenHost: '127.0.0.1',
+    listenPort: pubPort,
+    stateDir,
+    commitSha,
+    bundleSha256,
+  })
   const childServer = startAliceProxy({
     port: 0,
     allowSelfReplace: false,
@@ -119,17 +150,27 @@ if (hasFlag('--rollback')) {
     logDir,
     configPath: userCfg,
   })
-  sup.start().then(() => {
-    childServer.once('listening', () => {
-      const addr = childServer.address()
-      sup.promoteGeneration({
-        version: String(cfgObj?.version || '24.0.0'),
-        port: typeof addr === 'object' && addr ? addr.port : 0,
-        pid: process.pid,
-        closeFn: () => childServer.close(),
-      })
+  const promoteChild = () => {
+    const addr = childServer.address()
+    const childPort = typeof addr === 'object' && addr ? addr.port : 0
+    if (childPort <= 0) return
+    sup.promoteGeneration({
+      version: ALICE_VERSION,
+      port: childPort,
+      pid: process.pid,
+      closeFn: () => childServer.close(),
     })
+  }
+  sup.start().then(() => {
+    if (childServer.listening) promoteChild()
+    else childServer.once('listening', promoteChild)
   }).catch((e) => { console.error('[SUPERVISOR-ERR]', e.message); process.exit(1) })
+  const onStop = () => {
+    try { childServer?.flushStats?.() } catch {}
+    sup.close({ force: false }).then(() => process.exit(0)).catch(() => process.exit(0))
+  }
+  process.once('SIGTERM', onStop)
+  process.once('SIGINT', onStop)
 } else {
   const portOverride = Number(getArg('--port', '0'))
   const compatArg = getArg('--compat-port', '')

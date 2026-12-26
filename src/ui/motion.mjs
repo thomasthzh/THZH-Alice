@@ -1,10 +1,23 @@
 /* THZH：上吧爱丽丝！v23.0 — 零依赖临界阻尼动效微内核 (纯合成器 WAAPI + 脏矩形 FLIP + Sonner) */
 
 const _motionJobs = new WeakMap()
+const _activeAnims = new Set()
+
+export function cancelAllAnimations() {
+  for (const anim of [..._activeAnims]) {
+    _activeAnims.delete(anim)
+    try { anim.cancel() } catch {}
+  }
+}
+
+export function getActiveAnimationCount() {
+  return _activeAnims.size
+}
 
 let _mqInitialized = false
 let _reducedMq = null
 let _hoverMq = null
+let _visBound = false
 let _reducedMatches = false
 let _hoverMatches = false
 
@@ -16,14 +29,25 @@ function _bindMqChange(mq, onChange) {
   } catch {}
 }
 
+function _onVisibilityCancel() {
+  if (typeof document !== 'undefined' && document.hidden) cancelAllAnimations()
+}
+
 function _ensureMediaQueries() {
   if (_mqInitialized) return
   _mqInitialized = true
+  if (typeof document !== 'undefined' && !_visBound && typeof document.addEventListener === 'function') {
+    _visBound = true
+    document.addEventListener('visibilitychange', _onVisibilityCancel)
+  }
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
   try {
     _reducedMq = window.matchMedia('(prefers-reduced-motion: reduce)')
     _reducedMatches = Boolean(_reducedMq.matches)
-    _bindMqChange(_reducedMq, (e) => { _reducedMatches = Boolean(e?.matches) })
+    _bindMqChange(_reducedMq, (e) => {
+      _reducedMatches = Boolean(e?.matches)
+      if (_reducedMatches) cancelAllAnimations()
+    })
   } catch {}
   try {
     _hoverMq = window.matchMedia('(hover: hover)')
@@ -82,8 +106,12 @@ export function runSpring(node, keyframes, { duration = 220, easing = 'out-expo'
     easing: EASE_MAP[easing] || easing,
     fill: 'none',
   })
+  _activeAnims.add(anim)
   _motionJobs.set(node, anim)
-  const clear = () => { if (_motionJobs.get(node) === anim) _motionJobs.delete(node) }
+  const clear = () => {
+    _activeAnims.delete(anim)
+    if (_motionJobs.get(node) === anim) _motionJobs.delete(node)
+  }
   anim.onfinish = clear
   anim.oncancel = clear
   return anim

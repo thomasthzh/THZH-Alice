@@ -221,10 +221,49 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     }
     const items = []
     const rejected = []
-    let entries = []
-    try { entries = readdirSync(extRootReal) } catch { return { extRootReal, items, rejected } }
+    const entries = (() => { try { return readdirSync(extRootReal) } catch { return [] } })()
+    const pointerIds = new Set()
+    const pointersDir = join(extRootReal, 'pointers')
+    const versionsDir = join(extRootReal, 'versions')
+    if (existsSync(pointersDir) && existsSync(versionsDir)) {
+      try {
+        const pRootSt = lstatSync(pointersDir)
+        const vRootSt = lstatSync(versionsDir)
+        if (!pRootSt.isSymbolicLink() && pRootSt.isDirectory() && !vRootSt.isSymbolicLink() && vRootSt.isDirectory()) {
+          for (const pid of readdirSync(pointersDir).sort()) {
+            if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(pid)) continue
+            const pFile = join(pointersDir, pid, 'current.json')
+            if (!existsSync(pFile)) continue
+            try {
+              const pfSt = lstatSync(pFile)
+              if (pfSt.isSymbolicLink() || !pfSt.isFile()) { rejected.push({ id: pid, error: 'pointer symlink forbidden' }); continue }
+              const ptr = JSON.parse(readFileSync(pFile, 'utf8'))
+              if (!ptr || !/^[0-9a-f]{64}$/i.test(String(ptr.digest || ''))) continue
+              const verDir = join(versionsDir, pid, ptr.digest)
+              if (!existsSync(verDir)) continue
+              const vdSt = lstatSync(verDir)
+              if (vdSt.isSymbolicLink() || !vdSt.isDirectory()) { rejected.push({ id: pid, error: 'version symlink forbidden' }); continue }
+              const realVerDir = realpathSync(verDir)
+              if (!isInsideDir(extRootReal, realVerDir)) { rejected.push({ id: pid, error: 'version escapes pluginsDir' }); continue }
+              const manifestPath = join(realVerDir, 'alice-plugin.json')
+              const entryRel = String(ptr.entry || 'index.mjs').replace(/\\/g, '/')
+              items.push({
+                id: pid,
+                filePath: resolve(realVerDir, entryRel),
+                dirPath: realVerDir,
+                manifestPath: existsSync(manifestPath) ? resolve(manifestPath) : '',
+                pointerEnabled: ptr.enabled === true,
+              })
+              pointerIds.add(pid)
+            } catch {
+              rejected.push({ id: pid, error: 'invalid version pointer' })
+            }
+          }
+        }
+      } catch {}
+    }
     for (const name of entries.sort()) {
-      if (name.startsWith('.') || name.startsWith('_')) continue
+      if (name.startsWith('.') || name.startsWith('_') || name === 'pointers' || name === 'versions' || pointerIds.has(name)) continue
       const full = join(extRootReal, name)
       let st = null
       try { st = lstatSync(full) } catch { continue }
@@ -379,7 +418,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
       foundIds.add(id)
       const saved = persisted.plugins[id]
       // External plugins default strictly to disabled (NO import/execution during discovery!).
-      const desiredEnabled = saved?.enabled === true
+      const desiredEnabled = typeof item.pointerEnabled === 'boolean' ? item.pointerEnabled : (saved?.enabled === true)
       const rec = {
         id,
         displayName: String(manifest?.displayName || id),
@@ -601,6 +640,21 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     return items
   }
 
+  const uninstallPlugin = async (id) => {
+    const rec = registry.get(id)
+    if (!rec) return { ok: true, id, removed: false }
+    if (rec.source === 'builtin') return { ok: false, id, error: 'cannot-uninstall-builtin' }
+    rec.desiredEnabled = false
+    try { rec.fork?.stop?.({ keepDesired: false }) } catch {}
+    try { rec.fork?.dispose?.() } catch {}
+    kernel.untrackFork(id)
+    registry.delete(id)
+    kernel.flush()
+    saveState()
+    const rev = notifyChanged(`plugin:uninstall:${id}`)
+    return { ok: true, id, removed: true, revision: rev }
+  }
+
   return {
     extDir,
     registerBuiltin,
@@ -608,6 +662,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     startPlugin,
     stopPlugin,
     reloadPlugin,
+    uninstallPlugin,
     listPlugins,
     getPlugin: (id) => registry.get(id) || null,
   }

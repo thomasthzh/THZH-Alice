@@ -10,17 +10,20 @@
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { mkdirSync, rmSync, renameSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, normalize, resolve } from 'node:path'
-import { resolveAndPinEgressHost } from '../net/egress-guard.mjs'
+import { pinnedHttpsGet } from '../net/pinned-https.mjs'
 
 export const OFFICIAL_MARKETPLACE_KEYS = Object.freeze([
   Object.freeze({
     keyId: 'thzh-alice-2026-ed25519-1',
     algorithm: 'ed25519',
-    publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAn2CusKUAQiJLRK9LWf04cK3leeU+wAcS5MIMjxNRLIc=\n-----END PUBLIC KEY-----\n',
+    publicKeyPem: '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA1hnT7yGF7j2MgEjekqL4RUOHiZfDUewQc/6c9DPwJE4=\n-----END PUBLIC KEY-----\n',
   }),
 ])
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const SHA256_64_RE = /^[0-9a-f]{64}$/i
+const COMMIT_SHA_40_RE = /^[0-9a-f]{40}$/i
+const MAX_SIG_TTL_MS = 90 * 24 * 3600 * 1000
 
 export function isValidPluginId(id) {
   return typeof id === 'string' && PLUGIN_ID_RE.test(id)
@@ -56,6 +59,8 @@ export function verifyRegistryEnvelope({
   sigEnvelope,
   publicKeys = OFFICIAL_MARKETPLACE_KEYS,
   minSeq = 0,
+  cachedSha256 = '',
+  requireCommitSha = false,
   nowMs = Date.now(),
 } = {}) {
   if (!sigEnvelope || typeof sigEnvelope !== 'object') {
@@ -68,16 +73,27 @@ export function verifyRegistryEnvelope({
   if (!Number.isInteger(seq) || seq < 1) {
     return { ok: false, error: 'invalid-seq' }
   }
-  if (seq < Number(minSeq || 0)) {
-    return { ok: false, error: `rollback-detected:seq=${seq}<minSeq=${minSeq}` }
+  const normMinSeq = Number(minSeq || 0)
+  if (seq < normMinSeq) {
+    return { ok: false, error: `rollback-detected:seq=${seq}<minSeq=${normMinSeq}` }
+  }
+  const commitSha = String(sigEnvelope.commitSha || '').trim()
+  if ((requireCommitSha || commitSha) && !COMMIT_SHA_40_RE.test(commitSha)) {
+    return { ok: false, error: `invalid-commit-sha:${commitSha || 'missing'}` }
   }
   const expMs = Date.parse(String(sigEnvelope.expiresAt || ''))
   if (!Number.isFinite(expMs) || expMs <= nowMs) {
     return { ok: false, error: 'signature-expired' }
   }
+  if (expMs - nowMs > MAX_SIG_TTL_MS + 60_000) {
+    return { ok: false, error: 'signature-ttl-too-long:>90d' }
+  }
   const expectedSha = computeRegistrySha256(registryRaw)
   if (sigEnvelope.registrySha256 !== expectedSha) {
     return { ok: false, error: 'registry-sha256-mismatch' }
+  }
+  if (cachedSha256 && normMinSeq > 0 && seq === normMinSeq && expectedSha !== cachedSha256) {
+    return { ok: false, error: `replay-detected:seq=${seq}-digest-mismatch` }
   }
   const keyRec = (publicKeys || []).find((k) => k && k.keyId === sigEnvelope.keyId && k.algorithm === 'ed25519')
   if (!keyRec || !keyRec.publicKeyPem) {
@@ -94,7 +110,7 @@ export function verifyRegistryEnvelope({
     if (!verify(null, msg, pubKey, sigBuf)) {
       return { ok: false, error: 'invalid-ed25519-signature' }
     }
-    return { ok: true, seq, keyId: sigEnvelope.keyId, registrySha256: expectedSha, expiresAt: sigEnvelope.expiresAt }
+    return { ok: true, seq, keyId: sigEnvelope.keyId, commitSha, registrySha256: expectedSha, expiresAt: sigEnvelope.expiresAt }
   } catch (err) {
     return { ok: false, error: `verify-error:${err?.message || err}` }
   }
@@ -118,7 +134,11 @@ export function verifyPluginFilesIntegrity(pluginEntry, filesMap = {}) {
     return { ok: false, error: 'missing-integrity-manifest' }
   }
   const lines = []
-  const sorted = [...integrity.files].sort((a, b) => String(a.path).localeCompare(String(b.path)))
+  const sorted = [...integrity.files].sort((a, b) => {
+    const pa = String(a?.path || '')
+    const pb = String(b?.path || '')
+    return pa < pb ? -1 : pa > pb ? 1 : 0
+  })
   for (const spec of sorted) {
     if (!isSafeRelativeFilePath(spec?.path)) {
       return { ok: false, error: `unsafe-file-path:${spec?.path}` }
@@ -132,48 +152,41 @@ export function verifyPluginFilesIntegrity(pluginEntry, filesMap = {}) {
     if (actualSha !== spec.sha256) {
       return { ok: false, error: `file-sha256-mismatch:${spec.path}` }
     }
-    lines.push(`${actualSha}  ${spec.path}\n`)
+    lines.push(`${spec.path}:${actualSha}\n`)
   }
-  if (integrity.digest) {
-    const combined = createHash('sha256').update(lines.join(''), 'utf8').digest('hex')
-    if (combined !== integrity.digest) {
-      return { ok: false, error: 'bundle-digest-mismatch' }
-    }
+  if (typeof integrity.digest !== 'string' || !SHA256_64_RE.test(integrity.digest)) {
+    return { ok: false, error: 'invalid-bundle-digest' }
   }
-  return { ok: true, id: pluginEntry.id, fileCount: sorted.length }
+  const combined = createHash('sha256').update(lines.join(''), 'utf8').digest('hex')
+  if (combined !== integrity.digest) {
+    return { ok: false, error: 'bundle-digest-mismatch' }
+  }
+  return { ok: true, id: pluginEntry.id, digest: combined, fileCount: sorted.length }
 }
 
 export async function fetchSignedCatalog({
   registryUrl,
   sigUrl,
   minSeq = 0,
+  cachedSha256 = '',
   publicKeys = OFFICIAL_MARKETPLACE_KEYS,
   lookupFn,
-  fetchFn = globalThis.fetch,
   maxBytes = 2 * 1024 * 1024,
   allowHttpForTest = false,
+  timeoutMs = 8000,
 } = {}) {
-  const urls = [registryUrl, sigUrl]
-  for (const uStr of urls) {
-    let parsed
-    try { parsed = new URL(String(uStr || '')) } catch { return { ok: false, error: `invalid-url:${uStr}` } }
-    if (parsed.protocol !== 'https:' && !(allowHttpForTest && parsed.protocol === 'http:')) {
-      return { ok: false, error: `disallowed-protocol:${parsed.protocol}` }
-    }
-    const pin = await resolveAndPinEgressHost(parsed.toString(), { lookupFn, allowLoopback: Boolean(allowHttpForTest) })
-    if (!pin.ok) return { ok: false, error: pin.error, blockedAddress: pin.blockedAddress || '' }
-  }
-  const [regRes, sigRes] = await Promise.all([fetchFn(registryUrl), fetchFn(sigUrl)])
-  if (!regRes?.ok) return { ok: false, error: `registry-fetch-failed:${regRes?.status || 0}` }
-  if (!sigRes?.ok) return { ok: false, error: `sig-fetch-failed:${sigRes?.status || 0}` }
-  const registryRaw = await regRes.text()
-  const sigRaw = await sigRes.text()
-  if (Buffer.byteLength(registryRaw, 'utf8') > maxBytes || Buffer.byteLength(sigRaw, 'utf8') > maxBytes) {
-    return { ok: false, error: 'catalog-too-large' }
-  }
+  const fetchOpts = { lookupFn, maxBytes, allowHttpForTest, timeoutMs }
+  const [regRes, sigRes] = await Promise.all([
+    pinnedHttpsGet(registryUrl, fetchOpts),
+    pinnedHttpsGet(sigUrl, fetchOpts),
+  ])
+  if (!regRes.ok) return { ok: false, error: regRes.error, blockedAddress: regRes.blockedAddress || '' }
+  if (!sigRes.ok) return { ok: false, error: sigRes.error, blockedAddress: sigRes.blockedAddress || '' }
+  const registryRaw = regRes.body.toString('utf8')
+  const sigRaw = sigRes.body.toString('utf8')
   let sigEnvelope, catalog
   try { sigEnvelope = JSON.parse(sigRaw) } catch { return { ok: false, error: 'invalid-sig-json' } }
-  const sigCheck = verifyRegistryEnvelope({ registryRaw, sigEnvelope, publicKeys, minSeq })
+  const sigCheck = verifyRegistryEnvelope({ registryRaw, sigEnvelope, publicKeys, minSeq, cachedSha256 })
   if (!sigCheck.ok) return sigCheck
   try { catalog = JSON.parse(registryRaw) } catch { return { ok: false, error: 'invalid-registry-json' } }
   return { ok: true, verification: sigCheck, catalog }
@@ -210,7 +223,7 @@ export function installVerifiedPlugin({
     }
     if (existsSync(finalDir)) rmSync(finalDir, { recursive: true, force: true })
     renameSync(stageDir, finalDir)
-    return { ok: true, id: pluginEntry.id, path: finalDir, fileCount: integrityCheck.fileCount }
+    return { ok: true, id: pluginEntry.id, digest: integrityCheck.digest, fileCount: integrityCheck.fileCount }
   } catch (err) {
     try { rmSync(stageDir, { recursive: true, force: true }) } catch {}
     return { ok: false, error: `install-failed:${err?.message || err}` }

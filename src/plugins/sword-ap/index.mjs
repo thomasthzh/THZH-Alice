@@ -32,8 +32,8 @@ export function createSwordApPlugin(runtimeDeps = {}) {
 
   return {
     name: 'sword-ap',
-    displayName: '光之剑·穿甲弹',
-    description: '旗舰 1 号核心武装：常态隐身零校准帧 + 深水区「⚡ 光之剑正在充能...」脉冲 + 12 领域函数调用 FST 同态引擎 + 4 阶有界救援',
+    displayName: '核心管道引擎',
+    description: '12 领域 FST 同态流式转导引擎 + 多阶有界重试 + RCU 热切换（保留 sword-ap ID 兼容）',
     category: 'flagship',
     version: '21.0.0',
     inject: ['pipeline', 'ui'],
@@ -126,12 +126,12 @@ export function createSwordApPlugin(runtimeDeps = {}) {
         customTrackMeta.clear()
       })
 
-      // 4. 向纯数据 UIRegistry 注册「光之剑·穿甲弹」状态胶囊、指令与武装舱卡片
+      // 4. 向纯数据 UIRegistry 注册核心管道状态胶囊、指令与卡片
       ctx.effect(() => ui.registerStatusPill({
         id: 'sword-ap.status',
         owner: 'sword-ap',
-        label: '光之剑·穿甲弹',
-        value: `${BUILTIN_SWORD_AP_TRACKS.length + customTrackMeta.size} 轨武装`,
+        label: '核心管道',
+        value: `${BUILTIN_SWORD_AP_TRACKS.length + customTrackMeta.size} 轨就绪`,
         tone: 'ok',
         order: 10,
       }))
@@ -139,7 +139,7 @@ export function createSwordApPlugin(runtimeDeps = {}) {
       ctx.effect(() => ui.registerCommand({
         id: 'sword-ap.open-armory',
         owner: 'sword-ap',
-        title: '查看光之剑·穿甲弹与武装舱',
+        title: '查看核心管道与插件中心',
         subtitle: '12 领域 FST 同态轨道 + 外部扩展热重载',
         tab: 'armory',
       }))
@@ -147,19 +147,19 @@ export function createSwordApPlugin(runtimeDeps = {}) {
       ctx.effect(() => ui.registerCard({
         id: 'sword-ap.hero',
         owner: 'sword-ap',
-        title: '光之剑·穿甲弹 (Sword of Light: AP)',
-        subtitle: '12 领域函数调用 FST 同态转导 + 双车道零污染 + Subtraction-First + 64 MiB SIMD 零拷贝引擎',
-        badge: 'FLAGSHIP',
+        title: '核心管道引擎 (sword-ap)',
+        subtitle: '12 领域函数调用 FST 同态转导 + 双车道零污染 + 64 MiB 零拷贝引擎',
+        badge: 'CORE',
         badgeTone: 'ok',
         order: 1,
         fields: [
-          { label: '常态人设协议', value: '爱丽丝零税模式（邦邦咔邦！Sensei / 老师）', tone: 'ok' },
-          { label: '深水区充能信号', value: config.chargePulse !== false ? '⚡ 光之剑正在充能...（流式 + 光带双联动）' : '已静音', tone: 'accent' },
+          { label: '常态协议模式', value: '低税直出模式', tone: 'ok' },
+          { label: '深水区状态信号', value: config.chargePulse !== false ? '流式状态脉冲已启用' : '已静音', tone: 'accent' },
           { label: '内置 / 扩展轨道', value: `12 领域内置 + ${customTrackMeta.size} 条第三方轨道`, tone: 'ok' },
           { label: '数据面热切换', value: 'RCU 不可变快照（在途流 0 断连）', tone: 'muted' },
         ],
         actions: [
-          { id: 'live-verify', label: '执行穿透自检', endpoint: '/__alice/live-verify', method: 'POST' },
+          { id: 'live-verify', label: '执行链路自检', endpoint: '/__alice/live-verify', method: 'POST' },
         ],
       }, 'sword-ap'))
     },

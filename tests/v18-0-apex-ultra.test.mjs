@@ -324,6 +324,9 @@ test('v18.0 APEX-ULTRA 端到端：image_generation_call 多模态产物流绝�
     crossCloudFallback: false,
     disableNetworkProbe: true,
     disableTokscale: true,
+    disableLocalModelProbe: true,
+    disableMihomoProbe: true,
+    pluginsDir: join(tmpDir, 'plugins'),
     rescueBudgetMs: 3200,
     stateDir: join(tmpDir, 'state'),
     logDir: join(tmpDir, 'logs'),
@@ -378,7 +381,9 @@ test('v18.0 APEX-ULTRA 端到端：image_generation_call 多模态产物流绝�
     assert.ok(attempts <= 3, `达到全局救援预算后必须立即止损收尾，实际尝试次数=${attempts}`)
     assert.ok(totalMs < 7000, `总耗时必须受限于全局预算，实际 ${totalMs}ms`)
   } finally {
+    proxy.closeAllConnections?.()
     proxy.close()
+    upstream.closeAllConnections?.()
     upstream.close()
     rmSync(tmpDir, { recursive: true, force: true })
   }

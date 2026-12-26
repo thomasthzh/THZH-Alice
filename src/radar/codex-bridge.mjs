@@ -10,29 +10,14 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { atomicWriteJson, safeLoadJson } from '../state-store.mjs'
+import { resolveCodexCommand } from '../plugins/watching/codex-resolver.mjs'
 
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const TURN_TIMEOUT_MS = 10 * 60 * 1000
 const APPROVAL_TIMEOUT_MS = 4 * 60 * 1000
-
-/** Windows 安全解析 codex 可执行文件（优先 .exe，避免 npm .cmd 导致 ENOENT 或终端闪窗） */
-function resolveCodexCommand(explicitBin = '') {
-  if (explicitBin) return { cmd: explicitBin, argsPrefix: [] }
-  if (process.platform !== 'win32') return { cmd: 'codex', argsPrefix: [] }
-  const dirs = String(process.env.PATH || '').split(delimiter).filter(Boolean)
-  for (const dir of dirs) {
-    const exe = join(dir, 'codex.exe')
-    if (existsSync(exe)) return { cmd: exe, argsPrefix: [] }
-  }
-  for (const dir of dirs) {
-    const cmdFile = join(dir, 'codex.cmd')
-    if (existsSync(cmdFile)) return { cmd: process.env.ComSpec || 'cmd.exe', argsPrefix: ['/d', '/s', '/c', cmdFile] }
-  }
-  return { cmd: 'codex', argsPrefix: [] }
-}
 
 function mapCodexPolicy(approval = 'ask') {
   switch (String(approval || 'ask')) {

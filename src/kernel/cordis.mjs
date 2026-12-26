@@ -762,6 +762,19 @@ export class Kernel {
       if (this._reconcileMutations && ownerCtx.pluginId && ownerCtx.pluginId !== 'kernel') {
         this._reconcileMutations.set(ownerCtx.pluginId, (this._reconcileMutations.get(ownerCtx.pluginId) || 0) + 1)
       }
+      // Reverse-dependency teardown: eagerly tear down active consumers when last provider is removed
+      if (stack.length === 0) {
+        const waiters = this._depIndex.get(name)
+        if (waiters && waiters.size > 0) {
+          for (const fiber of [...waiters]) {
+            if (fiber.deps?.includes?.(name) && fiber.state === LIFECYCLE.ACTIVE) {
+              fiber.generation++
+              fiber._teardownSub()
+              fiber.state = LIFECYCLE.PENDING
+            }
+          }
+        }
+      }
       this._markDepDirty(name)
       this.bumpRevision(stack.length > 0 ? `service:restore:${name}` : `service:revoke:${name}`)
     }
@@ -933,6 +946,12 @@ export class Kernel {
 
   untrackFork(pluginId) {
     this._forks.delete(pluginId)
+    this._externalIds.delete(pluginId)
+    this._faults.delete(pluginId)
+    for (const fiber of [...this._dirtyFibers]) {
+      if (fiber.pluginId === pluginId) this._dirtyFibers.delete(fiber)
+    }
+    this.flush()
   }
 
   getFork(pluginId) {

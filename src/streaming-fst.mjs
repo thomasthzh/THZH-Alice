@@ -18,6 +18,12 @@ const MACRO_FN_IDS = new WeakMap()
 let nextMacroFnId = 1
 const MAX_MACRO_RAW_LEN = 256
 
+/** Detach V8 SlicedString / ConsString backing buffers before retaining short tails across chunks. */
+function detachString(s) {
+  if (!s) return ''
+  return s.length > 0 ? Buffer.from(s, 'utf8').toString('utf8') : ''
+}
+
 function getMacroFnId(fn) {
   let id = MACRO_FN_IDS.get(fn)
   if (id === undefined) {
@@ -559,6 +565,9 @@ export class StreamingFstReplacer {
       if (step === 2) i++
     }
     flushPlain(len)
+    if (len > 4096 && this.lineHead.length > 0) {
+      this.lineHead = detachString(this.lineHead)
+    }
 
     const out = parts.length === 0 ? '' : (parts.length === 1 ? parts[0] : parts.join(''))
     return this._filterCjkSpaces(out)
@@ -787,7 +796,8 @@ export function createFastSseFstTransformer(blueprint, dialect = 'responses', op
       if (!s) return Buffer.alloc(0)
       const combined = sseLineTail + s
       const lines = combined.split('\n')
-      sseLineTail = lines.pop() || ''
+      const rawTail = lines.pop() || ''
+      sseLineTail = (rawTail && combined.length > 4096 && rawTail.length <= 4096) ? detachString(rawTail) : rawTail
       if (!lines.length) return Buffer.alloc(0)
       const outLines = lines.map(processLine)
       return Buffer.from(outLines.join('\n') + '\n', 'utf8')
@@ -807,6 +817,10 @@ export function createFastSseFstTransformer(blueprint, dialect = 'responses', op
           out += `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: rem })}\n\n`
         } else if (dialect === 'gemini') {
           out += `data: ${JSON.stringify({ response: { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: rem }] } }] } })}\n\n`
+        } else if (dialect === 'chat') {
+          out += `data: ${JSON.stringify({ object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: rem }, finish_reason: null }] })}\n\n`
+        } else if (dialect === 'anthropic') {
+          out += `data: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: rem } })}\n\n`
         }
       }
       commitDualViewOnce()

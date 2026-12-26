@@ -11,7 +11,7 @@
  *   Gate 7: 隔离性能门禁（61 并发 SSE + 64MiB + resolution:1 原始直方图 + P99<=20ms + 零账本漂移）
  *   Gate 8: Streaming FST 100,000 次随机 UTF-8 字节边界 Fuzz 门禁（0 失配）
  */
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { Script } from 'node:vm'
@@ -75,10 +75,22 @@ if (skipFlags.length > 0) {
     }
   }
 
-  // proxy.mjs 行数硬预算 (<= 2500L)
+  // proxy.mjs & control-plane 行数硬预算 (proxy <= 2500L, admin-router <= 600L, sub-routers <= 250L)
   const proxyLines = readFileSync(join(ROOT, 'src', 'proxy.mjs'), 'utf8').split(/\r?\n/).length
   if (proxyLines > 2500) {
     logGate(1, 'proxy.mjs 行数硬预算', false, `${proxyLines}L 超出 2500L`)
+  }
+  const routerLimits = [
+    ['src/core/control-plane/admin-router.mjs', 600],
+    ['src/core/control-plane/market-router.mjs', 250],
+    ['src/core/control-plane/task-router.mjs', 250],
+    ['src/core/control-plane/config-router.mjs', 250],
+  ]
+  for (const [rel, cap] of routerLimits) {
+    const abs = join(ROOT, rel)
+    if (!existsSync(abs)) logGate(1, '控制面子路由缺失', false, rel)
+    const n = readFileSync(abs, 'utf8').split(/\r?\n/).length
+    if (n > cap) logGate(1, `${rel} 行数硬预算`, false, `${n}L 超出 ${cap}L`)
   }
 
   // Tauri CSP 硬检查
@@ -88,10 +100,27 @@ if (skipFlags.length > 0) {
     logGate(1, 'Tauri CSP 硬策略', false, `CSP 缺少 object-src 'none' 或 frame-ancestors 'none'`)
   }
 
-  // Armory 零 innerHTML 强制检查
-  const armorySrc = readFileSync(join(ROOT, 'src', 'ui', 'views', 'armory.mjs'), 'utf8')
-  if (/\.innerHTML\s*=/.test(armorySrc)) {
-    logGate(1, 'Armory 零 innerHTML', false, 'src/ui/views/armory.mjs 检测到 .innerHTML =')
+  // Armory 零 innerHTML + 全 src/ui/** 零 innerHTML / document.activeElement / infinite / 10.5px / 14.5px
+  const uiFiles = []
+  walkFiles(join(ROOT, 'src', 'ui'), uiFiles)
+  for (const uf of uiFiles) {
+    if (!/\.(?:mjs|css)$/i.test(uf)) continue
+    const txt = readFileSync(uf, 'utf8')
+    const rel = relative(ROOT, uf).replace(/\\/g, '/')
+    if (/innerHTML\s*=/.test(txt)) logGate(1, 'UI 零 innerHTML', false, `${rel} 检测到 innerHTML =`)
+    if (/document\.activeElement/.test(txt)) logGate(1, 'UI 零 document.activeElement', false, `${rel} 检测到 document.activeElement`)
+    if (/\binfinite\b/.test(txt)) logGate(1, 'UI 零 infinite 动画', false, `${rel} 检测到 infinite`)
+    if (/10\.5px|14\.5px/.test(txt)) logGate(1, 'UI 零非标字号', false, `${rel} 检测到 10.5px/14.5px`)
+  }
+  // 4-file version sync === '24.0.0' & lib.rs zero dead_code
+  const pkgJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const cargoToml = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'Cargo.toml'), 'utf8')
+  const libRs = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'src', 'lib.rs'), 'utf8')
+  if (ALICE_VERSION !== '24.0.0' || pkgJson.version !== '24.0.0' || tauriConf.version !== '24.0.0' || !/^version\s*=\s*"24\.0\.0"/m.test(cargoToml)) {
+    logGate(1, '四处版本号单源一致', false, `proxy=${ALICE_VERSION} pkg=${pkgJson.version} tauri=${tauriConf.version}`)
+  }
+  if (/#\[allow\(dead_code\)\]/.test(libRs)) {
+    logGate(1, 'Rust lib.rs 零 dead_code 压制', false, 'desktop/src-tauri/src/lib.rs 含 #[allow(dead_code)]')
   }
 
   // 公开仓 PII / 硬编码本机路径扫描（排除 tests/；同时捕获转义反斜杠）
@@ -109,6 +138,26 @@ if (skipFlags.length > 0) {
   }
   if (piiHits.length) {
     logGate(1, '公开仓 PII/本机路径审计', false, `发现硬编码路径或私有域名: ${piiHits.join(', ')}`)
+  }
+
+  // state/lite-size-ledger.json 脱敏、唯一性与预算硬检（若存在）
+  const ledgerPath = join(ROOT, 'state', 'lite-size-ledger.json')
+  if (existsSync(ledgerPath)) {
+    const ledgerRaw = readFileSync(ledgerPath, 'utf8')
+    if (piiRe.test(ledgerRaw) || /[A-Za-z]:\\\\?Users\\\\?/i.test(ledgerRaw)) {
+      logGate(1, 'Lite 字节账本零 PII 审计', false, 'state/lite-size-ledger.json 含本机路径 PII')
+    }
+    const ledger = JSON.parse(ledgerRaw)
+    if (Number(ledger.installerBytes || 0) > 1_530_921) {
+      logGate(1, 'Lite 字节账本红线', false, `${ledger.installerBytes}B > 1,530,921B`)
+    }
+    const seenPaths = new Set()
+    for (const e of (ledger.entries || [])) {
+      if (!e?.path || seenPaths.has(e.path)) {
+        logGate(1, 'Lite 字节账本唯一性', false, `重复或空条目: ${e?.path}`)
+      }
+      seenPaths.add(e.path)
+    }
   }
 
   const allowedCleanupFiles = new Set([
@@ -273,4 +322,21 @@ if (skipFlags.length > 0) {
   }
 }
 
-console.log(`\n=== ALL 8 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)
+// === Gate 9: S6 离线专项取证（光学图标 + 短尾滞留 + Cordis Fuzz + 市场出口 + 3/3 反例自证） ===
+{
+  try {
+    const ic = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-icons.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const ret = execFileSync(process.execPath, ['--expose-gc', join(ROOT, 'tools', 'verify-retention.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const cf = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-cordis-fuzz.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const me = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-market-egress.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const ce = execFileSync(process.execPath, [join(ROOT, 'tools', 'visual-audit.mjs'), '--verify-counterexamples'], { cwd: ROOT, encoding: 'utf8' })
+    process.stdout.write(ic + ret + cf + me + ce)
+    logGate(9, 'S6 离线专项取证与 3/3 反例自证', true, 'icons/retention/cordis-fuzz/market-egress/counterexamples 全部通过')
+  } catch (e) {
+    if (e.stdout) process.stdout.write(String(e.stdout))
+    if (e.stderr) process.stderr.write(String(e.stderr))
+    logGate(9, 'S6 离线专项取证与 3/3 反例自证', false, e.message)
+  }
+}
+
+console.log(`\n=== ALL 9 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)

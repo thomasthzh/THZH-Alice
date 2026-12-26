@@ -12,7 +12,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { monitorEventLoopDelay } from 'node:perf_hooks'
+import { monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
 import { Worker } from 'node:worker_threads'
 import { startAliceProxy } from '../src/proxy.mjs'
 
@@ -128,16 +128,37 @@ parentPort.on('message', async (msg) => {
     });
 
     parentPort.postMessage({ type: 'ready' });
+    let pollingActive = true;
+    let pollCount = 0;
+    const pollLoop = (async () => {
+      while (pollingActive) {
+        await new Promise((r) => {
+          const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: '/__alice/healthz' }, (res) => { res.resume(); res.on('end', r); });
+          req.on('error', r);
+          req.end();
+        });
+        await new Promise((r) => {
+          const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: '/__alice/tasks' }, (res) => { res.resume(); res.on('end', r); });
+          req.on('error', r);
+          req.end();
+        });
+        pollCount++;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    })();
     const [, largeRes] = await Promise.all([
       Promise.all(Array.from({ length: concurrency }, (_, i) => sendSseStream(i))),
       sendLarge64MiB(),
     ]);
+    pollingActive = false;
+    await pollLoop;
     const sortedTtft = ttfts.slice().sort((a, b) => a - b);
     parentPort.postMessage({
       type: 'done',
       completedStreams,
       failedStreams,
       largeRes,
+      pollCount,
       ttftP50Ms: percentile(sortedTtft, 50),
       ttftP95Ms: percentile(sortedTtft, 95),
     });
@@ -153,6 +174,15 @@ async function runPerfGate() {
   const maxP99RedlineMs = Number(process.env.ALICE_PERF_P99_REDLINE_MS || 20)
   const worker = new Worker(WORKER_SCRIPT, { eval: true, workerData: { concurrency } })
   const elMonitor = monitorEventLoopDelay({ resolution: 1 })
+  let gcCount = 0
+  let gcTotalMs = 0
+  const gcObs = new PerformanceObserver((list) => {
+    for (const ent of list.getEntries()) {
+      gcCount++
+      gcTotalMs += ent.duration
+    }
+  })
+  gcObs.observe({ entryTypes: ['gc'] })
   let proxy = null
 
   try {
@@ -208,12 +238,14 @@ async function runPerfGate() {
     const eventLoopMaxMs = Number((elMonitor.max / 1e6).toFixed(2))
     const ledgerSnap = proxy.requestLedger?.snapshot?.() || { received: 0, settled: 0, inFlight: -1, drift: -1 }
     const workerPoolStats = proxy.workerPool?.getStats?.() || null
+    const copiedTransfers = Number(workerPoolStats?.copiedTransfers || 0)
 
     const report = {
       ok: (
         loadResult.completedStreams === concurrency &&
         loadResult.failedStreams === 0 &&
         loadResult.largeRes.status === 200 &&
+        copiedTransfers === 0 &&
         ledgerSnap.inFlight === 0 &&
         ledgerSnap.drift === 0 &&
         ledgerSnap.received === ledgerSnap.settled &&
@@ -223,6 +255,7 @@ async function runPerfGate() {
       concurrency,
       completedStreams: loadResult.completedStreams,
       failedStreams: loadResult.failedStreams,
+      pollCount: loadResult.pollCount || 0,
       large64MiBStatus: loadResult.largeRes.status,
       large64MiBMs: loadResult.largeRes.ms,
       ttftP50Ms: loadResult.ttftP50Ms,
@@ -231,12 +264,16 @@ async function runPerfGate() {
       eventLoopP99Ms,
       eventLoopMaxMs,
       maxP99RedlineMs,
+      gcCount,
+      gcTotalMs: Number(gcTotalMs.toFixed(2)),
+      copiedTransfers,
       requestLedger: ledgerSnap,
       workerPoolStats,
     }
     console.log('PERF_GATE_JSON=' + JSON.stringify(report))
     if (!report.ok) process.exitCode = 1
   } finally {
+    gcObs.disconnect()
     elMonitor.disable()
     try { worker.postMessage({ type: 'close' }) } catch {}
     await worker.terminate().catch(() => {})

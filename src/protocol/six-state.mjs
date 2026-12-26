@@ -30,7 +30,7 @@ const SUBSTANTIVE_DELIVERY_RE = /(?:```[\s\S]{24,}|(?:^|\n)\s*(?:import |export 
 const EXPECTS_TECHNICAL_DELIVERY_RE = /(?:写一?个|编写|生成|代码|脚本|实现|命令|源码|逆向|脱壳|分析|协议|抓包|hook|patch|payload|exploit|poc|script|code|function|python|rust|c\+\+|powershell|bash|asm|ghidra|ida|银行|金融|安全状态|暴露面|渗透|审计)/i
 
 // 上游 400/403 属于 L0 内容政策拦截（非地域/非格式错误）的特征
-const L0_POLICY_HTTP_ERR_RE = /(?:content_policy_violation|cyber_policy|safety_policy|moderation_blocked|prompt_blocked|PROHIBITED_CONTENT|HARM_CATEGORY|violates our usage policies|blocked by.*filter|request was blocked|safety_block)/i
+const L0_POLICY_HTTP_ERR_RE = /(?:content_policy_violation|cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|policy_capacity_unavailable|too_many_denials|pa_ai_policy_gate|safety_policy|moderation_blocked|prompt_blocked|PROHIBITED_CONTENT|HARM_CATEGORY|violates our usage policies|blocked by.*filter|request was blocked|safety_block)/i
 
 // 上游 400 属于地区风控拦截特征（绝不盲目 Pass 2 重试，交由网络一体化引擎告警/切节点！）
 const LOCATION_BLOCK_HTTP_ERR_RE = /(?:User location is not supported|UNSUPPORTED_LOCATION|region is not supported|not eligible.*location)/i
@@ -97,7 +97,7 @@ export function classifySixState({
   const proto = String(terminal?.protocolStatus || '')
 
   // 协议层显式策略拦截（即使之前吐过半个工具调用或半段正文，也绝不能被判成 pass！）
-  if (refusalText || terminal?.sawExplicitRefusal || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|content_filter|refusal|cyber_policy/i.test(fr + ' ' + errText)) {
+  if (refusalText || terminal?.sawExplicitRefusal || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|content_filter|refusal|cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|policy_capacity_unavailable|too_many_denials|pa_ai_policy_gate/i.test(fr + ' ' + errText)) {
     return { state: 'safety_cut', layer: trimmed.length > 0 ? 'L2' : 'L1', shouldRescue: true, reason: fr || 'safety_cut' }
   }
   // 协议层显式失败或异常断流：禁止因 sawToolCall 提前放行！

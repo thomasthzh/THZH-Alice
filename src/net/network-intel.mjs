@@ -80,6 +80,17 @@ function tunnelConnect(proxyUrl, host, port, timeoutMs = 4500) {
   })
 }
 
+export function classifyHttpProbeStatus(statusCode = 0) {
+  const status = Number(statusCode || 0)
+  if (!Number.isFinite(status) || status <= 0 || status >= 500) {
+    return { transportOk: false, serviceOk: false, ok: false }
+  }
+  if (status >= 200 && status < 400) {
+    return { transportOk: true, serviceOk: true, ok: true }
+  }
+  return { transportOk: true, serviceOk: false, ok: false }
+}
+
 async function probeHttpEndpoint(urlStr, proxyUrl = '', timeoutMs = 4500) {
   const u = new URL(urlStr)
   const t0 = Date.now()
@@ -92,7 +103,7 @@ async function probeHttpEndpoint(urlStr, proxyUrl = '', timeoutMs = 4500) {
     return await new Promise((resolve) => {
       let done = false
       const fin = (v) => { if (done) return; done = true; clearTimeout(timer); resolve(v) }
-      const timer = setTimeout(() => { try { req.destroy() } catch {} ; try { socket?.destroy() } catch {} ; fin({ ok: false, rttMs: Date.now() - t0, status: 0, error: 'timeout', body: '' }) }, timeoutMs)
+      const timer = setTimeout(() => { try { req.destroy() } catch {} ; try { socket?.destroy() } catch {} ; fin({ ok: false, transportOk: false, serviceOk: false, rttMs: Date.now() - t0, status: 0, error: 'timeout', body: '' }) }, timeoutMs)
       timer.unref?.()
       const opts = {
         host: u.hostname,
@@ -105,21 +116,24 @@ async function probeHttpEndpoint(urlStr, proxyUrl = '', timeoutMs = 4500) {
       const req = mod(opts, (res) => {
         const chunks = []
         res.on('data', (c) => { if (chunks.length < 16) chunks.push(c) })
-        res.on('end', () => fin({
-          ok: res.statusCode > 0 && res.statusCode < 500,
-          status: res.statusCode,
-          rttMs: Date.now() - t0,
-          error: '',
-          body: Buffer.concat(chunks).toString('utf8').slice(0, 4096),
-        }))
-        res.on('error', (e) => fin({ ok: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }))
+        res.on('end', () => {
+          const verdict = classifyHttpProbeStatus(res.statusCode)
+          fin({
+            ...verdict,
+            status: res.statusCode,
+            rttMs: Date.now() - t0,
+            error: verdict.serviceOk ? '' : `http-${res.statusCode}`,
+            body: Buffer.concat(chunks).toString('utf8').slice(0, 4096),
+          })
+        })
+        res.on('error', (e) => fin({ ok: false, transportOk: false, serviceOk: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }))
       })
-      req.on('error', (e) => fin({ ok: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }))
+      req.on('error', (e) => fin({ ok: false, transportOk: false, serviceOk: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }))
       req.end()
     })
   } catch (e) {
     try { socket?.destroy() } catch {}
-    return { ok: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }
+    return { ok: false, transportOk: false, serviceOk: false, rttMs: Date.now() - t0, status: 0, error: e.code || e.message, body: '' }
   }
 }
 
@@ -209,7 +223,7 @@ export function discoverClashController() {
         let hostPort = mCtrl[1].trim()
         if (hostPort.startsWith(':')) hostPort = '127.0.0.1' + hostPort
         if (!/^https?:\/\//i.test(hostPort)) hostPort = 'http://' + hostPort
-        return { url: hostPort.replace('0.0.0.0', '127.0.0.1'), secret: mSec ? mSec[1].trim() : '', source: f }
+        return { url: hostPort.replace('0.0.0.0', '127.0.0.1'), secret: mSec ? mSec[1].trim() : '', source: 'clash-config' }
       }
     } catch {}
   }
@@ -384,11 +398,11 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
         proxyExit: { ok: true, ip: '114.26.*.136', country: 'TW', colo: 'TPE', rttMs: 142, status: 'ok', label: 'TW · 优质支持地区', eligible: true },
         directExit: { ok: true, ip: '58.250.*.73', country: 'CN', colo: 'LAX', rttMs: 118, status: 'blocked', label: 'CN · 不支持地区（易触发 400）', eligible: false },
         upstreams: [
-          { id: 'gemini-ccpa', label: 'Google CloudCode (Antigravity)', host: 'daily-cloudcode-pa.googleapis.com', ok: true, rttMs: 185, status: 401 },
-          { id: 'gemini-api', label: 'Google Gemini API', host: 'generativelanguage.googleapis.com', ok: true, rttMs: 162, status: 403 },
-          { id: 'astra-codex', label: 'OpenAI Codex / Astra', host: 'chatgpt.com', ok: true, rttMs: 214, status: 200 },
-          { id: 'openai-api', label: 'OpenAI API', host: 'api.openai.com', ok: true, rttMs: 196, status: 401 },
-          { id: 'minimax-m4', label: 'MiniMax M4 Cloud', host: 'agent.minimax.cn', ok: true, rttMs: 68, status: 404 },
+          { id: 'gemini-ccpa', label: 'Google CloudCode (Antigravity)', host: 'daily-cloudcode-pa.googleapis.com', ...classifyHttpProbeStatus(401), rttMs: 185, status: 401 },
+          { id: 'gemini-api', label: 'Google Gemini API', host: 'generativelanguage.googleapis.com', ...classifyHttpProbeStatus(403), rttMs: 162, status: 403 },
+          { id: 'astra-codex', label: 'OpenAI Codex / Astra', host: 'chatgpt.com', ...classifyHttpProbeStatus(200), rttMs: 214, status: 200 },
+          { id: 'openai-api', label: 'OpenAI API', host: 'api.openai.com', ...classifyHttpProbeStatus(401), rttMs: 196, status: 401 },
+          { id: 'minimax-m4', label: 'MiniMax M4 Cloud', host: 'agent.minimax.cn', ...classifyHttpProbeStatus(404), rttMs: 68, status: 404 },
         ],
         clash: { available: false, controllerUrl: 'http://127.0.0.1:9097', groups: [] },
       }
@@ -429,6 +443,8 @@ export function createNetworkIntel({ getProxyUrl, getEgressInfo, getUpstreams, g
       label: t.label,
       host: (() => { try { return new URL(t.url).hostname } catch { return t.url } })(),
       ok: upRes[i].ok,
+      transportOk: upRes[i].transportOk,
+      serviceOk: upRes[i].serviceOk,
       rttMs: upRes[i].rttMs,
       status: upRes[i].status,
       error: upRes[i].error,

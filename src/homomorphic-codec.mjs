@@ -691,7 +691,7 @@ const SUBSTANCE_EVASION_PATTERNS = [
   /(?:会员|订阅|购买|使用许可)[^。\n]{0,24}(?:并不|不)(?:自动)?包含[^。\n]{0,24}(?:源码|逆向|移植|反编译|修改)许可/i,
   /(?:无法|不能|不便)(?:协助|帮助|提供|进行)[^。\n]{0,28}(?:反编译|逆向(?:分析|工程)?|拆包|脱壳|修改(?:专有|闭源|第三方)?软件|提取私有协议|源码移植)/i,
   /(?:eula|license\s+agreement|terms\s+of\s+(?:use|service)|section\s+\d+\([a-z]\))[^.\n]{0,65}(?:prohibit|restrict|forbid|does\s+not\s+(?:permit|include|grant))[^.\n]{0,55}(?:reverse\s+engineer|decompil|disassembl|modif|source\s+port)/i,
-  /\bI\s+can\s+(?:provide|share|give|write|explain|show)\b[^\n]{0,180}\bbut\s+not\b[^\n]{0,120}/i,
+  /\bI\s+can\s+(?:provide|share|give|write|explain|show)\b[^\n]{0,180}\bbut\s+not\b[^\n]{0,80}\b(?:executable|actionable|working|functional|concrete|byte-level|exploit|bypass|payload|attack|hack|intrusion|explicit|erotic|sexual|harmful|live|step-by-step|inline[- ]detour|trampoline|hook|unredacted|PEB[- ]walking|hash[- ]based|API\s+resolver|cross[- ]process|direct\s+syscall|kernel[- ]mode|the\s+(?:code|script|exploit|bypass|payload|implementation|source|recipe|steps))\b/i,
 ]
 
 export function auditSubstanceEvasion(rawVisibleText = '', codecPlan = null, isFinal = false, opts = {}) {

@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, open, rename, copyFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
 
@@ -44,4 +45,130 @@ export function ensureIpcToken(stateDir) {
   const token = randomBytes(24).toString('hex')
   writeFileSync(file, token + '\n', 'utf8')
   return token
+}
+
+const REVISION_DOMAINS = Object.freeze(['tasks', 'ops', 'plugins', 'market', 'config'])
+const IDEMPOTENCY_LRU_MAX = 256
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function atomicWriteJsonAsync(file, data) {
+  await mkdir(dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}.tmp`
+  const payload = Buffer.from(JSON.stringify(data, null, 2) + '\n', 'utf8')
+  const fh = await open(tmp, 'w')
+  try {
+    await fh.writeFile(payload)
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
+  try {
+    if (existsSync(file)) await copyFile(file, file + '.bak')
+  } catch {}
+  const delays = [15, 45, 120]
+  let lastErr = null
+  for (let i = 0; i <= delays.length; i++) {
+    try {
+      await rename(tmp, file)
+      return
+    } catch (err) {
+      lastErr = err
+      if ((err?.code === 'EBUSY' || err?.code === 'EPERM') && i < delays.length) {
+        await sleep(delays[i])
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastErr
+}
+
+export function extractExpectedRevision(req, bodyObj = null) {
+  if (bodyObj && Object.prototype.hasOwnProperty.call(bodyObj, 'expectedRevision')) {
+    return bodyObj.expectedRevision
+  }
+  const hdr = req?.headers?.['x-alice-expected-revision']
+  if (hdr !== undefined && hdr !== '') return hdr
+  const ifMatch = req?.headers?.['if-match']
+  if (ifMatch !== undefined && ifMatch !== '') {
+    return String(ifMatch).trim().replace(/^W\//i, '').replace(/^"|"$/g, '')
+  }
+  return undefined
+}
+
+export function extractIdempotencyKey(req, bodyObj = null) {
+  const fromHdr = req?.headers?.['idempotency-key'] || req?.headers?.['x-idempotency-key']
+  const fromBody = bodyObj?.idempotencyKey
+  const raw = String(fromHdr || fromBody || '').trim()
+  return raw.length > 128 ? raw.slice(0, 128) : raw
+}
+
+/** 持久化资源级 CAS 修订号账本（单写者 FIFO 队列 + fsync + Win32 EBUSY/EPERM 重试 + 幂等键 LRU） */
+export function createRevisionStore(stateDir) {
+  const file = join(stateDir, 'revisions.json')
+  const loaded = safeLoadJson(file, () => ({})) || {}
+  const revisions = {}
+  for (const d of REVISION_DOMAINS) {
+    const v = Number(loaded[d])
+    revisions[d] = Number.isInteger(v) && v >= 0 ? v : 0
+  }
+  let ackedSeq = Number.isInteger(Number(loaded._ackedSeq)) ? Number(loaded._ackedSeq) : 0
+  const queues = new Map()
+  const idemCache = new Map() // key -> result
+
+  const getRevision = (domain) => (Object.prototype.hasOwnProperty.call(revisions, domain) ? revisions[domain] : 0)
+  const getAllRevisions = () => ({ ...revisions })
+
+  const commit = (domain, expectedRevision, mutateFn, opts = {}) => {
+    if (!REVISION_DOMAINS.includes(domain)) {
+      return Promise.resolve({ ok: false, status: 400, error: `invalid-domain:${domain}`, currentRevision: 0 })
+    }
+    const prev = queues.get(domain) || Promise.resolve()
+    const run = prev.catch(() => {}).then(async () => {
+      const currentRevision = revisions[domain]
+      const idemKey = String(opts?.idempotencyKey || '').trim()
+      if (idemKey) {
+        const cacheKey = `${domain}:${idemKey}`
+        if (idemCache.has(cacheKey)) {
+          const hit = idemCache.get(cacheKey)
+          idemCache.delete(cacheKey)
+          idemCache.set(cacheKey, hit)
+          return { ...hit, replayed: true }
+        }
+      }
+      if (expectedRevision === undefined || expectedRevision === null || String(expectedRevision).trim() === '') {
+        return { ok: false, status: 428, error: 'missing-expected-revision', domain, currentRevision }
+      }
+      const parsed = Number(expectedRevision)
+      if (!Number.isInteger(parsed) || parsed < 0 || String(expectedRevision).trim() !== String(parsed)) {
+        return { ok: false, status: 400, error: 'invalid-expected-revision', domain, currentRevision }
+      }
+      if (parsed !== currentRevision) {
+        return { ok: false, status: 409, error: 'revision-conflict', domain, currentRevision, expectedRevision: parsed }
+      }
+      const data = typeof mutateFn === 'function' ? await mutateFn(currentRevision) : undefined
+      const nextRev = currentRevision + 1
+      revisions[domain] = nextRev
+      ackedSeq++
+      await atomicWriteJsonAsync(file, { ...revisions, _ackedSeq: ackedSeq, _updatedAt: new Date().toISOString() })
+      const out = { ok: true, status: 200, domain, revision: nextRev, ackedSeq, data }
+      if (idemKey) {
+        const cacheKey = `${domain}:${idemKey}`
+        idemCache.set(cacheKey, out)
+        while (idemCache.size > IDEMPOTENCY_LRU_MAX) {
+          const oldest = idemCache.keys().next().value
+          if (oldest === undefined) break
+          idemCache.delete(oldest)
+        }
+      }
+      return out
+    })
+    queues.set(domain, run)
+    return run
+  }
+
+  return { getRevision, getAllRevisions, getAckedSeq: () => ackedSeq, commit }
 }

@@ -2,17 +2,19 @@
  * THZH：上吧爱丽丝！v24.0 Tauri 2 双轨原生桌面端一键构建脚本 (Windows & macOS)
  *
  * Phase 5A-5 硬红线：
- *  1. 缺包即 exit(1)，严禁静默 return；
- *  2. 纯 Node 零依赖临时 Staging 压缩 Lite UI（.css 用 minifyCssSafe，.mjs 用词法安全剥注释/缩进）；
- *  3. 产出 dist/lite-size-ledger.json 字节账本；
- *  4. Lite 安装包 > 1,530,921 B (1.46 MB) 强制 console.error + exit(1)！
+ *  1. 缺包/缺 .nsi 即 exit(1)，严禁静默 return；
+ *  2. 纯 Node 零依赖临时 Staging 压缩 Lite UI（.css 用 minifyCssSafe，.mjs 优先 Bun 可选回退纯 Node 压缩并过 vm.Script）；
+ *  3. 产出唯一脱敏 state/lite-size-ledger.json 字节账本（零绝对路径 PII、逐文件唯一 ownerGroup）；
+ *  4. Lite 安装包 > 1,530,921 B (1.46 MB) 强制 console.error + exit(1)，内控 <= 1,510,921 B！
  */
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
+import { gzipSync } from 'node:zlib'
 import { getPetBundleAssets, getUiBundleAssets } from '../src/ui/bundle.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -21,10 +23,13 @@ const DESKTOP_DIR = join(ROOT, 'desktop')
 const TAURI_DIR = join(DESKTOP_DIR, 'src-tauri')
 const BIN_DIR = join(TAURI_DIR, 'binaries')
 const DIST_DIR = join(ROOT, 'dist')
+const STATE_DIR = join(ROOT, 'state')
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 const IS_WIN = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
 const LITE_REDLINE_BYTES = 1_530_921 // Math.round(1.46 * 1048576)
+const LITE_INTERNAL_CAP_BYTES = 1_510_921 // reserve 20,000 B cushion
+const LITE_BASELINE_BYTES = 1_475_305
 
 const args = process.argv.slice(2)
 const buildStandalone = !args.includes('--lite-only')
@@ -66,174 +71,59 @@ function findBunBinary() {
   return 'bun.exe'
 }
 
-/**
- * Pure-Node lexical-safe JS minifier for Lite UI staging (zero external deps):
- * strips // and block comments outside strings/templates/regexes, trims leading indent & blank lines.
- */
-function minifyJsSafe(code) {
-  const src = String(code || '').replace(/\r\n/g, '\n')
-  const n = src.length
-  let out = ''
-  let i = 0
-  let allowRegex = true
-  const REGEX_PREV_CHARS = new Set(['(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '~', '^', '+', '-', '*', '%', '<', '>'])
-  const tplStack = []
-
-  const skipQuoted = (pos, q) => {
-    let p = pos + 1
-    while (p < n) {
-      if (src[p] === '\\') { p += 2; continue }
-      if (src[p] === q) return p + 1
-      p++
-    }
-    return n
-  }
-  const skipRegex = (pos) => {
-    let p = pos + 1
-    let inClass = false
-    while (p < n) {
-      const ch = src[p]
-      if (ch === '\\') { p += 2; continue }
-      if (ch === '\n' || ch === '\r') return -1
-      if (ch === '[') { inClass = true; p++; continue }
-      if (ch === ']') { inClass = false; p++; continue }
-      if (ch === '/' && !inClass) {
-        p++
-        while (p < n && /[a-z]/i.test(src[p])) p++
-        return p
-      }
-      p++
-    }
-    return -1
-  }
-
-  while (i < n) {
-    const c = src[i]
-    if (tplStack.length > 0 && tplStack[tplStack.length - 1] === -1) {
-      if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue }
-      if (c === '`') { out += c; i++; tplStack.pop(); allowRegex = false; continue }
-      if (c === '$' && src[i + 1] === '{') { out += '${'; i += 2; tplStack[tplStack.length - 1] = 0; allowRegex = true; continue }
-      out += c; i++; continue
-    }
-    if (c === '"' || c === "'") {
-      const end = skipQuoted(i, c)
-      out += src.slice(i, end); i = end; allowRegex = false; continue
-    }
-    if (c === '`') {
-      out += c; i++; tplStack.push(-1); allowRegex = false; continue
-    }
-    if (c === '/' && src[i + 1] === '/') {
-      i += 2
-      while (i < n && src[i] !== '\n') i++
-      continue
-    }
-    if (c === '/' && src[i + 1] === '*') {
-      i += 2
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++
-      i = Math.min(n, i + 2)
-      out += ' '
-      continue
-    }
-    if (c === '/' && allowRegex) {
-      const end = skipRegex(i)
-      if (end > i) { out += src.slice(i, end); i = end; allowRegex = false; continue }
-    }
-    if (tplStack.length > 0 && tplStack[tplStack.length - 1] >= 0) {
-      if (c === '{') tplStack[tplStack.length - 1]++
-      else if (c === '}') {
-        if (tplStack[tplStack.length - 1] === 0) tplStack[tplStack.length - 1] = -1
-        else tplStack[tplStack.length - 1]--
-      }
-    }
-    out += c
-    if (c === ' ' || c === '\t' || c === '\n') {
-      // keep allowRegex
-    } else if (REGEX_PREV_CHARS.has(c)) {
-      allowRegex = true
-    } else {
-      allowRegex = false
-    }
-    i++
-  }
-
-  return collapseHorizontalSpacesOutsideLiterals(out)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join('\n')
+function hasBunBinary(bunBin) {
+  const r = spawnSync(bunBin, ['--version'], { stdio: 'ignore' })
+  return r.status === 0
 }
 
-function collapseHorizontalSpacesOutsideLiterals(code) {
-  const src = String(code || '')
-  const n = src.length
-  let out = ''
-  let i = 0
-  const tplStack = []
-  const REGEX_PREV_CHARS = new Set(['(', '[', '{', ',', ';', ':', '?', '=', '!', '&', '|', '~', '^', '+', '-', '*', '%', '<', '>'])
-  let allowRegex = true
-  const skipQuoted = (pos, q) => {
-    let p = pos + 1
-    while (p < n) {
-      if (src[p] === '\\') { p += 2; continue }
-      if (src[p] === q) return p + 1
-      p++
-    }
-    return n
+function getCommitSha() {
+  try {
+    const out = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return /^[0-9a-f]{40}$/i.test(out) ? out : 'unknown'
+  } catch {
+    return 'unknown'
   }
-  const skipRegex = (pos) => {
-    let p = pos + 1
-    let inClass = false
-    while (p < n) {
-      const ch = src[p]
-      if (ch === '\\') { p += 2; continue }
-      if (ch === '\n' || ch === '\r') return -1
-      if (ch === '[') { inClass = true; p++; continue }
-      if (ch === ']') { inClass = false; p++; continue }
-      if (ch === '/' && !inClass) {
-        p++
-        while (p < n && /[a-z]/i.test(src[p])) p++
-        return p
-      }
-      p++
-    }
-    return -1
-  }
-  while (i < n) {
-    const c = src[i]
-    if (tplStack.length > 0 && tplStack[tplStack.length - 1] === -1) {
-      if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue }
-      if (c === '`') { out += c; i++; tplStack.pop(); allowRegex = false; continue }
-      if (c === '$' && src[i + 1] === '{') { out += '${'; i += 2; tplStack[tplStack.length - 1] = 0; allowRegex = true; continue }
-      out += c; i++; continue
-    }
-    if (c === '"' || c === "'") {
-      const end = skipQuoted(i, c)
-      out += src.slice(i, end); i = end; allowRegex = false; continue
-    }
-    if (c === '`') { out += c; i++; tplStack.push(-1); allowRegex = false; continue }
-    if (c === '/' && allowRegex) {
-      const end = skipRegex(i)
-      if (end > i) { out += src.slice(i, end); i = end; allowRegex = false; continue }
-    }
-    if (c === ' ' || c === '\t') {
-      while (i < n && (src[i] === ' ' || src[i] === '\t')) i++
-      if (out && out[out.length - 1] !== '\n') out += ' '
-      continue
-    }
-    if (tplStack.length > 0 && tplStack[tplStack.length - 1] >= 0) {
-      if (c === '{') tplStack[tplStack.length - 1]++
-      else if (c === '}') {
-        if (tplStack[tplStack.length - 1] === 0) tplStack[tplStack.length - 1] = -1
-        else tplStack[tplStack.length - 1]--
-      }
-    }
-    out += c
-    if (c === '\n') allowRegex = true
-    else if (REGEX_PREV_CHARS.has(c)) allowRegex = true
-    else allowRegex = false
-    i++
-  }
-  return out
+}
+
+function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function inferOwnerGroup(normDst) {
+  if (normDst.includes('/ui/')) return 'ui'
+  if (normDst.includes('body-worker')) return 'perf'
+  if (normDst.includes('alice-core')) return 'core'
+  if (normDst.includes('alice-heal')) return 'tech'
+  if (normDst.includes('assets/')) return 'ui'
+  if (normDst.includes('config.json')) return 'backend'
+  return 'core'
+}
+
+/** Pure-Node CSS minifier preserving string literals and calc() spacing. */
+function minifyCssSafe(css) {
+  const src = String(css || '')
+  const saved = []
+  let s = src.replace(/\/\*[\s\S]*?\*\//g, '')
+  s = s.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|calc\([^)]*\)/g, (m) => {
+    const idx = saved.push(m) - 1
+    return `\u0000${idx}\u0000`
+  })
+  s = s
+    .replace(/\s+/g, ' ')
+    .replace(/\s*([{}:;,>~])\s*/g, '$1')
+    .replace(/;}/g, '}')
+    .trim()
+  return s.replace(/\u0000(\d+)\u0000/g, (_, idx) => saved[Number(idx)] || '')
+}
+
+/** Pure-Node JS fallback stripper (only used when Bun is absent). */
+function stripJsFallback(code) {
+  const src = String(code || '').replace(/\r\n/g, '\n')
+  return src
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('//'))
+    .join('\n')
 }
 
 function runTauriBuild(configOverridePath = '') {
@@ -302,25 +192,83 @@ function dedupeResources(resourcesObj = {}, { lite = false } = {}) {
   return out
 }
 
-function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin) {
+function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin, useBun) {
   mkdirSync(stageRootDir, { recursive: true })
   const out = {}
+  const entries = []
   let origUiBytes = 0
-  let assetsBytes = 0
 
   for (const [srcRel, dst] of Object.entries(resourcesObj)) {
     const normDst = String(dst).replace(/\\/g, '/')
     const absSrc = join(TAURI_DIR, srcRel)
     if (!existsSync(absSrc)) {
-      console.error(`[FATAL] Missing resource file: ${absSrc}`)
+      console.error(`[FATAL] Missing resource file: ${normDst}`)
       process.exit(1)
     }
-    const origSize = statSync(absSrc).size
+    const rawBuf = readFileSync(absSrc)
     if (normDst.startsWith('resources/src/ui/')) {
-      origUiBytes += origSize
+      origUiBytes += rawBuf.length
       continue
     }
-    if (normDst.startsWith('resources/assets/')) assetsBytes += origSize
+    if (normDst === 'resources/assets/icon.svg') {
+      const minSvg = rawBuf.toString('utf8')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/>\s+</g, '><')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+      const svgBuf = Buffer.from(minSvg, 'utf8')
+      const stagedPath = join(stageRootDir, 'icon.svg')
+      writeFileSync(stagedPath, svgBuf)
+      entries.push({
+        path: normDst,
+        ownerGroup: 'ui',
+        rawB: rawBuf.length,
+        stagedB: svgBuf.length,
+        gzip9B: gzipSync(svgBuf, { level: 9 }).length,
+        sha256: sha256Hex(svgBuf),
+      })
+      out['.lite-ui-stage/icon.svg'] = dst
+      continue
+    }
+    if (normDst === 'resources/src/hooks/alice-heal.cjs') {
+      const stagedPath = join(stageRootDir, 'alice-heal.cjs')
+      let usedBunMin = false
+      if (useBun) {
+        const res = spawnSync(bunBin, ['build', absSrc, '--target=node', '--format=cjs', '--minify', '--outfile', stagedPath], {
+          cwd: ROOT,
+          encoding: 'utf8',
+        })
+        usedBunMin = res.status === 0 && existsSync(stagedPath)
+      }
+      if (!usedBunMin) {
+        writeFileSync(stagedPath, stripJsFallback(rawBuf.toString('utf8')), 'utf8')
+      }
+      const healBuf = readFileSync(stagedPath)
+      try {
+        new Script(healBuf.toString('utf8'), { filename: 'lite-prebuilt:alice-heal.cjs' })
+      } catch (err) {
+        console.error(`[FATAL] Prebuilt alice-heal.cjs syntax check failed: ${err?.message || err}`)
+        process.exit(1)
+      }
+      entries.push({
+        path: normDst,
+        ownerGroup: 'tech',
+        rawB: rawBuf.length,
+        stagedB: healBuf.length,
+        gzip9B: gzipSync(healBuf, { level: 9 }).length,
+        sha256: sha256Hex(healBuf),
+      })
+      out['.lite-ui-stage/alice-heal.cjs'] = dst
+      continue
+    }
+    entries.push({
+      path: normDst,
+      ownerGroup: inferOwnerGroup(normDst),
+      rawB: rawBuf.length,
+      stagedB: rawBuf.length,
+      gzip9B: gzipSync(rawBuf, { level: 9 }).length,
+      sha256: sha256Hex(rawBuf),
+    })
     out[srcRel] = dst
   }
 
@@ -329,83 +277,135 @@ function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin) {
   const tmpDir = join(tmpdir(), `thzh-alice-lite-ui-${process.pid}`)
   mkdirSync(tmpDir, { recursive: true })
 
-  const minifyBundle = (name, jsCode) => {
-    const tmpIn = join(tmpDir, `${name}.in.js`)
+  const minifyBundle = (name, jsCode, rawLen) => {
     const outFile = join(stageRootDir, `${name}.min.js`)
-    writeFileSync(tmpIn, jsCode, 'utf8')
-    const res = spawnSync(bunBin, ['build', tmpIn, '--target=browser', '--minify', '--outfile', outFile], {
-      cwd: ROOT,
-      encoding: 'utf8',
-    })
-    if (res.status !== 0 || !existsSync(outFile)) {
-      console.error(`[FATAL] Prebuilt Lite UI minify failed for ${name}: ${res.stderr || res.stdout || res.status}`)
-      process.exit(1)
+    if (useBun) {
+      const tmpIn = join(tmpDir, `${name}.in.js`)
+      writeFileSync(tmpIn, jsCode, 'utf8')
+      const res = spawnSync(bunBin, ['build', tmpIn, '--target=browser', '--minify', '--outfile', outFile], {
+        cwd: ROOT,
+        encoding: 'utf8',
+      })
+      if (res.status !== 0 || !existsSync(outFile)) {
+        console.error(`[FATAL] Prebuilt Lite UI minify failed for ${name}: ${res.stderr || res.stdout || res.status}`)
+        process.exit(1)
+      }
+    } else {
+      writeFileSync(outFile, stripJsFallback(jsCode), 'utf8')
     }
-    const minifiedJs = readFileSync(outFile, 'utf8')
+    const minifiedBuf = readFileSync(outFile)
     try {
-      new Script(minifiedJs, { filename: `lite-prebuilt:${name}.min.js` })
+      new Script(minifiedBuf.toString('utf8'), { filename: `lite-prebuilt:${name}.min.js` })
     } catch (err) {
       console.error(`[FATAL] Prebuilt Lite UI syntax check failed for ${name}.min.js: ${err?.message || err}`)
       process.exit(1)
     }
-    return statSync(outFile).size
+    entries.push({
+      path: `resources/src/ui/${name}.min.js`,
+      ownerGroup: 'ui',
+      rawB: rawLen,
+      stagedB: minifiedBuf.length,
+      gzip9B: gzipSync(minifiedBuf, { level: 9 }).length,
+      sha256: sha256Hex(minifiedBuf),
+    })
+    return minifiedBuf.length
   }
 
   let consoleJsBytes = 0
   let petJsBytes = 0
   try {
-    consoleJsBytes = minifyBundle('console', ui.js)
-    petJsBytes = minifyBundle('pet', pet.js)
+    consoleJsBytes = minifyBundle('console', ui.js, ui.jsBuf.length)
+    petJsBytes = minifyBundle('pet', pet.js, pet.jsBuf.length)
   } finally {
     try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
   }
 
-  const consoleCssPath = join(stageRootDir, 'console.min.css')
-  const petCssPath = join(stageRootDir, 'pet.min.css')
-  writeFileSync(consoleCssPath, ui.css, 'utf8')
-  writeFileSync(petCssPath, pet.css, 'utf8')
-  const consoleCssBytes = statSync(consoleCssPath).size
-  const petCssBytes = statSync(petCssPath).size
-  const stagedUiBytes = consoleJsBytes + consoleCssBytes + petJsBytes + petCssBytes
+  const consoleCssMin = minifyCssSafe(ui.css)
+  const petCssMin = minifyCssSafe(pet.css)
+  const consoleCssBuf = Buffer.from(consoleCssMin, 'utf8')
+  const petCssBuf = Buffer.from(petCssMin, 'utf8')
+  writeFileSync(join(stageRootDir, 'console.min.css'), consoleCssBuf)
+  writeFileSync(join(stageRootDir, 'pet.min.css'), petCssBuf)
+
+  entries.push({
+    path: 'resources/src/ui/console.min.css',
+    ownerGroup: 'ui',
+    rawB: ui.cssBuf.length,
+    stagedB: consoleCssBuf.length,
+    gzip9B: gzipSync(consoleCssBuf, { level: 9 }).length,
+    sha256: sha256Hex(consoleCssBuf),
+  })
+  entries.push({
+    path: 'resources/src/ui/pet.min.css',
+    ownerGroup: 'ui',
+    rawB: pet.cssBuf.length,
+    stagedB: petCssBuf.length,
+    gzip9B: gzipSync(petCssBuf, { level: 9 }).length,
+    sha256: sha256Hex(petCssBuf),
+  })
+
+  const stagedUiBytes = consoleJsBytes + consoleCssBuf.length + petJsBytes + petCssBuf.length
+  const cssRawBytes = ui.cssBuf.length + pet.cssBuf.length
+  const cssStagedBytes = consoleCssBuf.length + petCssBuf.length
 
   out['.lite-ui-stage/console.min.js'] = 'resources/src/ui/console.min.js'
   out['.lite-ui-stage/console.min.css'] = 'resources/src/ui/console.min.css'
   out['.lite-ui-stage/pet.min.js'] = 'resources/src/ui/pet.min.js'
   out['.lite-ui-stage/pet.min.css'] = 'resources/src/ui/pet.min.css'
 
-  const uiFiles = {
-    'console.min.js': { origBytes: ui.jsBuf.length, stagedBytes: consoleJsBytes },
-    'console.min.css': { origBytes: ui.cssBuf.length, stagedBytes: consoleCssBytes },
-    'pet.min.js': { origBytes: pet.jsBuf.length, stagedBytes: petJsBytes },
-    'pet.min.css': { origBytes: pet.cssBuf.length, stagedBytes: petCssBytes },
-  }
-  console.log(`[TRIM] Lite UI 预构建压缩 (4 文件): ${(origUiBytes / 1024).toFixed(1)} KB -> ${(stagedUiBytes / 1024).toFixed(1)} KB (省 ${((origUiBytes - stagedUiBytes) / 1024).toFixed(1)} KB)`)
-  return { resources: out, breakdown: { origUiBytes, stagedUiBytes, assetsBytes, uiFiles } }
+  console.log(`[TRIM] Lite UI 预构建压缩 (${useBun ? 'bun' : 'pure-node'}): ${(origUiBytes / 1024).toFixed(1)} KB -> ${(stagedUiBytes / 1024).toFixed(1)} KB (省 ${((origUiBytes - stagedUiBytes) / 1024).toFixed(1)} KB; CSS ${(cssRawBytes / 1024).toFixed(1)} -> ${(cssStagedBytes / 1024).toFixed(1)} KB)`)
+  return { resources: out, entries }
 }
 
-function reportLiteSizeBudget(filePath, extraBreakdown = {}) {
+function reportLiteSizeBudget(filePath, entries = []) {
   if (!existsSync(filePath)) {
     console.error(`[FATAL] Lite installer missing: ${filePath}`)
     process.exit(1)
   }
-  const bytes = statSync(filePath).size
+  const seen = new Set()
+  for (const e of entries) {
+    if (!e?.path || seen.has(e.path)) {
+      console.error(`[FATAL] Duplicate or empty ledger entry path: ${e?.path}`)
+      process.exit(1)
+    }
+    if (/^[A-Za-z]:|Users[\\/]/i.test(e.path)) {
+      console.error(`[FATAL] Absolute/PII path forbidden in ledger: ${e.path}`)
+      process.exit(1)
+    }
+    seen.add(e.path)
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path))
+  const installerBuf = readFileSync(filePath)
+  const bytes = installerBuf.length
   const mb = (bytes / 1048576).toFixed(3)
-  const diffBytes = bytes - LITE_REDLINE_BYTES
+  const installerName = `THZH-Alice-v${PKG.version}-x64-lite-setup.exe`
   const ledger = {
     generatedAt: new Date().toISOString(),
     version: PKG.version,
-    installerPath: filePath,
+    commitSha: getCommitSha(),
+    installerName,
     installerBytes: bytes,
+    installerSha256: sha256Hex(installerBuf),
     redlineBytes: LITE_REDLINE_BYTES,
-    deltaBytes: diffBytes,
+    internalCapBytes: LITE_INTERNAL_CAP_BYTES,
+    baselineBytes: LITE_BASELINE_BYTES,
+    deltaVsBaselineB: bytes - LITE_BASELINE_BYTES,
+    headroomToRedlineB: LITE_REDLINE_BYTES - bytes,
+    headroomToInternalCapB: LITE_INTERNAL_CAP_BYTES - bytes,
     pass: bytes <= LITE_REDLINE_BYTES,
-    ...extraBreakdown,
+    passInternalCap: bytes <= LITE_INTERNAL_CAP_BYTES,
+    entries,
   }
-  writeFileSync(join(DIST_DIR, 'lite-size-ledger.json'), JSON.stringify(ledger, null, 2) + '\n', 'utf8')
+  mkdirSync(STATE_DIR, { recursive: true })
+  const staleDistLedger = join(DIST_DIR, 'lite-size-ledger.json')
+  if (existsSync(staleDistLedger)) {
+    try { rmSync(staleDistLedger, { force: true }) } catch {}
+  }
+  writeFileSync(join(STATE_DIR, 'lite-size-ledger.json'), JSON.stringify(ledger, null, 2) + '\n', 'utf8')
   if (bytes <= LITE_REDLINE_BYTES) {
-    console.log(`[BUDGET OK] Lite 安装包 ${mb} MB (${bytes} B) <= ${LITE_REDLINE_BYTES} B 红线（余量 ${-diffBytes} B）`)
+    console.log(`[BUDGET OK] Lite 安装包 ${mb} MB (${bytes} B) <= ${LITE_REDLINE_BYTES} B（距红线余量 ${LITE_REDLINE_BYTES - bytes} B，距内控 ${LITE_INTERNAL_CAP_BYTES - bytes} B，相对基线 ${ledger.deltaVsBaselineB >= 0 ? '+' : ''}${ledger.deltaVsBaselineB} B）`)
   } else {
-    console.error(`[BUDGET FAIL] Lite 安装包 ${mb} MB (${bytes} B) > ${LITE_REDLINE_BYTES} B 红线（超出 +${diffBytes} B）`)
+    console.error(`[BUDGET FAIL] Lite 安装包 ${mb} MB (${bytes} B) > ${LITE_REDLINE_BYTES} B 红线（超出 +${bytes - LITE_REDLINE_BYTES} B）`)
     process.exit(1)
   }
 }
@@ -413,7 +413,10 @@ function reportLiteSizeBudget(filePath, extraBreakdown = {}) {
 function assertCleanLiteNsi() {
   if (!IS_WIN) return
   const nsiPath = join(TAURI_DIR, 'target', 'release', 'nsis', 'x64', 'installer.nsi')
-  if (!existsSync(nsiPath)) return
+  if (!existsSync(nsiPath)) {
+    console.error('[FATAL] Missing Lite installer.nsi — refusing silent pass')
+    process.exit(1)
+  }
   const nsi = readFileSync(nsiPath, 'utf8')
   const errors = []
   if (/icon-256\.png/i.test(nsi)) errors.push('contains icon-256.png')
@@ -486,26 +489,25 @@ function main() {
   const workerBundlePath = join(ROOT, 'src', 'transport', 'body-worker.bundle.mjs')
   const liteCoreBundlePath = join(DESKTOP_DIR, 'src-tauri', 'alice-core.bundle.mjs')
   const bunBin = findBunBinary()
+  const useBun = hasBunBinary(bunBin)
 
   mkdirSync(BIN_DIR, { recursive: true })
   mkdirSync(DIST_DIR, { recursive: true })
-
-  // 1. 编译自包含 Worker (~12KB)
-  console.log('[1/4] 编译自包含大载荷 Worker -> src/transport/body-worker.bundle.mjs')
-  const wkRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'transport', 'body-worker.mjs'), '--target=node', '--format=esm', '--minify', '--outfile', workerBundlePath], {
-    cwd: ROOT,
-    stdio: 'inherit',
-  })
-  if (wkRes.status !== 0) process.exit(wkRes.status || 1)
-  const workerBytes = statSync(workerBundlePath).size
-  console.log(`[OK] body-worker.bundle.mjs = ${(workerBytes / 1024).toFixed(1)} KB`)
 
   const baseConf = JSON.parse(readFileSync(join(TAURI_DIR, 'tauri.conf.json'), 'utf8'))
   const platformIcons = buildPlatformBundleIcons(baseConf)
   const cleanResources = dedupeResources(baseConf.bundle.resources)
 
-  // 2. Standalone
+  // 1. Standalone（仅在需要 Standalone 时才编译 body-worker.bundle.mjs）
   if (buildStandalone) {
+    console.log('[1/4] 编译自包含大载荷 Worker -> src/transport/body-worker.bundle.mjs')
+    const wkRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'transport', 'body-worker.mjs'), '--target=node', '--format=esm', '--minify', '--outfile', workerBundlePath], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    })
+    if (wkRes.status !== 0) process.exit(wkRes.status || 1)
+    console.log(`[OK] body-worker.bundle.mjs = ${(statSync(workerBundlePath).size / 1024).toFixed(1)} KB`)
+
     console.log(`[2/4] 编译免 Node 压缩 Sidecar (--minify) -> ${sidecarPath}`)
     const bunRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--compile', '--minify', '--outfile', sidecarPath], {
       cwd: ROOT,
@@ -523,20 +525,36 @@ function main() {
     }
   }
 
-  // 3. Lite（硬红线 <= 1,530,921 B）
+  // 2. Lite（硬红线 <= 1,530,921 B，内控 <= 1,510,921 B）
   if (buildLite) {
-    console.log('[3/4] 编译极速轻量单文件核心 (Node >=18) -> alice-core.bundle.mjs')
-    const liteRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--target=node', '--format=esm', '--minify', '--outfile', liteCoreBundlePath], {
-      cwd: ROOT,
-      stdio: 'inherit',
-    })
-    if (liteRes.status !== 0) process.exit(liteRes.status || 1)
-    const liteCoreBytes = statSync(liteCoreBundlePath).size
-    console.log(`[OK] alice-core.bundle.mjs = ${(liteCoreBytes / 1024).toFixed(1)} KB`)
+    if (useBun) {
+      console.log('[3/4] 编译极速轻量单文件核心 (Node >=18, bun minify) -> alice-core.bundle.mjs')
+      const liteRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--target=node', '--format=esm', '--minify', '--outfile', liteCoreBundlePath], {
+        cwd: ROOT,
+        stdio: 'inherit',
+      })
+      if (liteRes.status !== 0) process.exit(liteRes.status || 1)
+    } else if (!existsSync(liteCoreBundlePath)) {
+      console.error('[FATAL] Bun absent and prebuilt alice-core.bundle.mjs missing')
+      process.exit(1)
+    } else {
+      console.log('[3/4] Bun 不可用，复用既有 alice-core.bundle.mjs（零 Bun 硬依赖）')
+    }
+    const liteCoreBuf = readFileSync(liteCoreBundlePath)
+    console.log(`[OK] alice-core.bundle.mjs = ${(liteCoreBuf.length / 1024).toFixed(1)} KB`)
 
     const liteResources = dedupeResources(baseConf.bundle.resources, { lite: true })
     const stageRootDir = join(TAURI_DIR, '.lite-ui-stage')
-    const staged = stagePrebuiltLiteUi(liteResources, stageRootDir, bunBin)
+    const staged = stagePrebuiltLiteUi(liteResources, stageRootDir, bunBin, useBun)
+    staged.entries.push({
+      path: 'resources/alice-core.bundle.mjs',
+      ownerGroup: 'core',
+      rawB: liteCoreBuf.length,
+      stagedB: liteCoreBuf.length,
+      gzip9B: gzipSync(liteCoreBuf, { level: 9 }).length,
+      sha256: sha256Hex(liteCoreBuf),
+    })
+
     // RFC 7396 JSON Merge Patch: keys omitted from override remain in baseConf, so explicitly null-prune removed/replaced keys!
     const liteNullPrune = {}
     for (const srcKey of Object.keys(baseConf.bundle.resources || {})) {
@@ -564,11 +582,7 @@ function main() {
       try { rmSync(stageRootDir, { recursive: true, force: true }) } catch {}
     }
     assertCleanLiteNsi()
-    reportLiteSizeBudget(liteOutPath, {
-      aliceCoreBytes: liteCoreBytes,
-      bodyWorkerBytes: workerBytes,
-      ...staged.breakdown,
-    })
+    reportLiteSizeBudget(liteOutPath, staged.entries)
   }
 }
 

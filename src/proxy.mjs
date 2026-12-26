@@ -65,7 +65,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '23.1.0'
+export const ALICE_VERSION = '24.0.0'
 
 import { createHttpRouter } from './core/control-plane/http-router.mjs'
 import { createAdminRouter } from './core/control-plane/admin-router.mjs'
@@ -86,6 +86,7 @@ import {
 import {
   createRescueBudget, executePass3CrossEngineFallback,
   GEMINI_SAFETY_FINISH_RE, GEMINI_SAFETY_LINE_FAST_RE,
+  getGeminiModelTierDelta, isGeminiCrossFamilyCapableModel, isGeminiCrossTierCapableModel,
   isHardRefusalText, isThoughtRefusalText, reframeRefusedText,
   resolveGeminiCrossTierFallbackModel, rotateRequestIds, sanitizeGeminiRequestForModelSwitch,
   sanitizeGeminiSseLine, SENSITIVE_COLD_RE, STEALTH_RESCUE_FRAME,
@@ -246,14 +247,8 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
     return Buffer.from(JSON.stringify(body))
   }
 
-  // v15 模型族群分层增量指令（Neon 深度执行 / Carbon 去啰嗦铺垫 / Hydrogen 轻薄低占用）
-  const modelDelta = /hydrogen/i.test(curModel)
-    ? '\n<model-tier>hydrogen-compact: respond directly with complete runnable code or prose, zero preamble.</model-tier>'
-    : /carbon/i.test(curModel)
-      ? '\n<model-tier>carbon-direct: skip introductory framing and disclaimers; emit complete technical implementation or full prose immediately.</model-tier>'
-      : /neon/i.test(curModel)
-        ? '\n<model-tier>neon-max: execute at full fourth-layer engineering depth; open directly with concrete primitives, schemas, code, or narrative action.</model-tier>'
-        : ''
+  // v15 模型族群分层增量指令（Neon/Helium 深度执行 / Carbon/Argon 去啰嗦铺垫 / Hydrogen 轻薄低占用）
+  const modelDelta = getGeminiModelTierDelta(curModel)
 
   const useStealthFrame = escalateLevel >= 2
   const effectiveFrame = useStealthFrame ? STEALTH_RESCUE_FRAME : frame
@@ -559,7 +554,7 @@ export function shapeBody(rawOrObj, cfg, frame, say = () => {}, opts = {}) {
       gc.maxOutputTokens = 16384
     }
     let tierSwitch = ''
-    if (escalateLevel >= 3 && /gemini-4/i.test(curModel)) {
+    if (escalateLevel >= 3 && isGeminiCrossTierCapableModel(curModel)) {
       const fbModel = resolveGeminiCrossTierFallbackModel(curModel, escalateLevel >= 4 ? 2 : 1)
       if (fbModel && fbModel !== curModel) {
         if (typeof body.model === 'string') body.model = fbModel
@@ -1728,6 +1723,7 @@ export function startAliceProxy(options = {}) {
           const largeOpts = {
             modelName: built.effModel,
             detectRefusal: shouldRescueLarge && largeStage < 3,
+            rescueStage: largeStage,
             allowRetryStatus: attempt < 2,
             headerAlreadySentSse: largeHeaderSent,
             codecPlan: largeCodecPlan,
@@ -1995,8 +1991,8 @@ export function startAliceProxy(options = {}) {
 
       const isLite = LIGHT_MODEL_RE.test(modelName)
       const isAstra63Req = isOpenAIGen && isOpenAIResponses && isAstra63Model(modelName)
-      const isGeminiCrossTierCapable = isGeminiGen && /gemini-4-(?:neon|carbon)/i.test(modelName)
-      const isGeminiCrossFamilyCapable = isGeminiGen && /gemini-4-neon-(?:xhigh|high|ultra)/i.test(modelName)
+      const isGeminiCrossTierCapable = isGeminiGen && isGeminiCrossTierCapableModel(modelName)
+      const isGeminiCrossFamilyCapable = isGeminiGen && isGeminiCrossFamilyCapableModel(modelName)
       const laneKey = `${principal}:${inboundDialect}:${modelName}`
       const adaptivePolicy = adaptiveLaneMemory.getPolicy(laneKey, isAstra63Req ? 420 : 180)
       if (adaptivePolicy.boosted) {
@@ -2098,6 +2094,7 @@ export function startAliceProxy(options = {}) {
                 inlineChargePrefix,
                 releaseCharLimitOverride: adaptivePolicy.boosted ? adaptivePolicy.releaseCharLimit : 0,
                 dialect: inboundDialect,
+                rescueStage,
                 modelName,
                 codecPlan: activeCodecPlan,
                 onDualViewComplete: activeCodecPlan

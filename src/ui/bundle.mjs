@@ -34,6 +34,7 @@ const JS_FILES = [
   'dom-patch.mjs',
   'motion.mjs',
   'agent-icons.mjs',
+  'action-registry.mjs',
   'store.mjs',
   'transport.mjs',
   'views/radar.mjs',
@@ -519,7 +520,7 @@ const PET_CSS = `
 .al-hud-dot.busy{background:var(--accent);}
 .al-hud-dot.warn{background:var(--warn);}
 .al-hud-dot.off{background:var(--danger);}
-.al-hud-dot.charging{background:var(--sword-a);animation:alSwordPulse 0.85s ease-in-out infinite;}
+.al-hud-dot.charging{background:var(--sword-a);animation:alSwordPulse 0.85s ease-in-out 2;}
 .al-hud-sub{display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);color:var(--ink-3);font-family:var(--font-mono);white-space:nowrap;}
 .al-hud-badge{margin-left:auto;padding:1px 6px;border-radius:var(--r-pill);background:var(--warn-soft);color:var(--warn);font-size:var(--fs-xs);font-weight:700;}
 @container aliceHud (max-width:150px){.al-hud-extra{display:none;}}
@@ -735,7 +736,7 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
       el('button', { type: 'button', class: 'al-pet-act', onClick: function() { openConsoleHash('tokens') } },
         el('span', {}, '用量与遥测'), el('small', {}, '/#tokens ↗')),
       el('button', { type: 'button', class: 'al-pet-act', onClick: function() { openConsoleHash('armory') } },
-        el('span', {}, '武装舱与插件'), el('small', {}, '/#armory ↗'))
+        el('span', {}, '插件中心'), el('small', {}, '/#armory ↗'))
     ),
     el('div', { class: 'al-pet-ft' }, ftLeft, ftRight)
   )
@@ -928,6 +929,31 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
     })
   }
 
+  var adjustHudAvoidance = function() {
+    if (disposed || !hud || typeof document.querySelectorAll !== 'function') return
+    try {
+      var prevBottom = hud.style.bottom
+      hud.style.bottom = '18px'
+      var hr = hud.getBoundingClientRect()
+      var btns = document.querySelectorAll('button[id*="send"], button[type="submit"], button[aria-label*="Send"], button[aria-label*="发送"]')
+      var collide = false
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i]
+        if (!b || root.contains(b)) continue
+        var br = b.getBoundingClientRect()
+        if (br.width <= 0 || br.height <= 0) continue
+        if (hr.left < br.right + 6 && hr.right > br.left - 6 && hr.top < br.bottom + 6 && hr.bottom > br.top - 6) {
+          collide = true
+          break
+        }
+      }
+      var nextBottom = collide ? '72px' : '18px'
+      if (prevBottom !== nextBottom || hud.style.bottom !== nextBottom) {
+        hud.style.bottom = nextBottom
+      }
+    } catch {}
+  }
+
   var onKeyDown = function(e) {
     if (e.isComposing || e.keyCode === 229) return
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyJ') {
@@ -963,6 +989,7 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
   } catch {}
 
   window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('resize', adjustHudAvoidance)
   document.addEventListener('mousedown', onDocMouseDown)
   document.addEventListener('visibilitychange', onVisibility)
 
@@ -970,6 +997,7 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
   mountTarget.appendChild(root)
   onVisibility()
   render()
+  adjustHudAvoidance()
   refreshAlive()
   connectSse()
 
@@ -985,6 +1013,7 @@ function mountAliceApp({ mountTarget, apiBase = '', token = '', version = '23.0.
       try { bc && bc.close() } catch {} ; bc = null
       sonner.dispose()
       window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('resize', adjustHudAvoidance)
       document.removeEventListener('mousedown', onDocMouseDown)
       document.removeEventListener('visibilitychange', onVisibility)
       try { root.remove() } catch {}

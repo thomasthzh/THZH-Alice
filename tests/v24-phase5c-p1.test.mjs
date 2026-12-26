@@ -29,7 +29,7 @@ function makeSignedEnvelope({ registryRaw, privateKeyPem, keyId, seq = 1, expire
     keyId,
     seq,
     revision: `seq-${seq}`,
-    commitSha: 'abc123',
+    commitSha: 'a'.repeat(40),
     expiresAt: expiresAt || new Date(Date.now() + 86_400_000).toISOString(),
     registrySha256: computeRegistrySha256(registryRaw),
   }
@@ -117,7 +117,7 @@ test('5C-1: installVerifiedPlugin SHA-256 校验、路径穿越阻断与临时�
       { path: 'alice-plugin.json', sha256: shaM },
       { path: 'index.mjs', sha256: shaE },
     ].sort((a, b) => a.path.localeCompare(b.path))
-    const digest = createHash('sha256').update(files.map((f) => `${f.sha256}  ${f.path}\n`).join('')).digest('hex')
+    const digest = createHash('sha256').update(files.map((f) => `${f.path}:${f.sha256}\n`).join('')).digest('hex')
     const entry = {
       id: 'demo-plug',
       trustLevel: 'official',

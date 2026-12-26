@@ -75,6 +75,7 @@ export function createTunnelPool(opts = {}) {
     clearTimeout(entry.timer)
     try { entry.socket.off?.('close', entry.onClose) } catch {}
     try { entry.socket.off?.('error', entry.onError) } catch {}
+    try { entry.socket.off?.('end', entry.onEnd) } catch {}
   }
 
   const takeIdleSocket = (key, hostKey, proxyHost) => {
@@ -141,6 +142,7 @@ export function createTunnelPool(opts = {}) {
       timer: null,
       onClose: null,
       onError: null,
+      onEnd: null,
     }
     const evict = () => {
       detachIdleEntry(entry)
@@ -162,10 +164,12 @@ export function createTunnelPool(opts = {}) {
       }
     }
     entry.onError = evict
+    entry.onEnd = evict
     entry.timer = setTimeout(evict, idleTimeoutMs)
     entry.timer.unref?.()
     socket.once?.('close', entry.onClose)
     socket.once?.('error', entry.onError)
+    socket.once?.('end', entry.onEnd)
     q.push(entry)
     return true
   }

@@ -272,6 +272,20 @@ export function createDualViewLedger(opts = {}) {
     return null
   }
 
+  const hasCanonicalText = (text) => {
+    const norm = normalizeForKey(text)
+    if (!norm) return false
+    const now = Date.now()
+    const direct = map.get(hashKey(norm))
+    if (direct && now - direct.updatedAt <= ttlMs) return true
+    for (const sk of makeSegmentKeys(norm)) {
+      const pk = segIndex.get(sk)
+      const cand = pk ? map.get(pk) : null
+      if (cand && now - cand.updatedAt <= ttlMs) return true
+    }
+    return false
+  }
+
   const getStats = () => ({
     entries: map.size,
     totalBytes,
@@ -282,5 +296,5 @@ export function createDualViewLedger(opts = {}) {
     evictions,
   })
 
-  return { record, restoreToWire, detectSessionCodecContext, getStats }
+  return { record, restoreToWire, detectSessionCodecContext, hasCanonicalText, getStats }
 }

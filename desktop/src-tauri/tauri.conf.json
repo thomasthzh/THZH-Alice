@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "THZH Alice",
-  "version": "23.1.0",
+  "version": "24.0.0",
   "identifier": "com.thzh.alice",
   "build": {
     "frontendDist": "../ui"
@@ -53,6 +53,7 @@
       "../../src/ui/dom-patch.mjs": "resources/src/ui/dom-patch.mjs",
       "../../src/ui/motion.mjs": "resources/src/ui/motion.mjs",
       "../../src/ui/agent-icons.mjs": "resources/src/ui/agent-icons.mjs",
+      "../../src/ui/action-registry.mjs": "resources/src/ui/action-registry.mjs",
       "../../src/ui/store.mjs": "resources/src/ui/store.mjs",
       "../../src/ui/transport.mjs": "resources/src/ui/transport.mjs",
       "../../src/ui/app.mjs": "resources/src/ui/app.mjs",
