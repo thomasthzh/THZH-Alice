@@ -1,18 +1,16 @@
 /**
- * THZH：上吧爱丽丝！v19.0 — AL-1S 插件加载器与外部扩展热重载管理器 (PluginLoader)
+ * THZH：上吧爱丽丝！v24.0 — AL-1S 安全加固插件加载器与外部扩展管理器 (PluginLoader)
  *
- * 统一管理两类插件：
- *  1. 官方内置插件（flagship: sword-ap「光之剑·穿甲弹」 / gui: console, pet / feature: radar, tokscale, netlink, ops）
- *  2. 用户外部扩展目录（options.pluginsDir || ~/.thzh-alice/plugins/）下的本地 ESM 插件（*.mjs 或 <dir>/index.mjs）
- *
- * 工程硬约束：
- *  - 状态持久化严格落盘至当前实例的 join(stateDir, 'plugins-state.json')，隔离测试绝不污染生产配置；
- *  - 外部 ESM 热重载：配置变更优先走 fork.update() 不重导模块；文件哈希变更时才使用 ?rev=N 缓存破除重导，
- *    并设 32 版告警、64 版主线程热载硬上限防 V8 模块图内存泄漏；
- *  - 停用 GUI 插件（console / pet）绝不影响 /__alice/plugins/* 控制面接口，彻底杜绝控制台自锁！
+ * Phase 5A-4 供应链安全加固：
+ *  1. 扫描与执行彻底解耦：外部插件默认 desiredEnabled=false，未启用态绝不调用 import() 执行任何顶层代码；
+ *  2. 全链路 lstatSync + realpathSync 校验，彻底封杀 Symlink 与 NTFS Junction 目录逃逸；
+ *  3. 完整 64 位 SHA-256 哈希（移除 16 位截断），支持目录级确定性摘要；
+ *  4. 外部插件注入的 ctx.http 强制锁定 /__alice/ext/<pluginId>/*；
+ *  5. sanitizeConfig 无深度上限循环脱敏（WeakSet 防环），彻底消灭 depth>4 泄密；
+ *  6. listPlugins() 绝不向 API 暴露本机绝对 filePath。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,16 +20,24 @@ const ESM_RELOAD_WARN = 32
 const ESM_RELOAD_CAP = 64
 const SECRET_KEY_RE = /(?:token|secret|password|passwd|apikey|api_key|private_key|auth|cookie|bearer|credential|key)/i
 
-function sanitizeConfig(obj, depth = 0) {
-  if (depth > 4 || obj === null || obj === undefined) return obj
-  if (typeof obj !== 'object') return obj
-  if (Array.isArray(obj)) return obj.slice(0, 64).map((v) => sanitizeConfig(v, depth + 1))
+function isInsideDir(baseReal, targetReal) {
+  const rel = relative(baseReal, targetReal)
+  return Boolean(rel) && !rel.startsWith('..') && resolve(rel) !== targetReal
+}
+
+export function sanitizeConfig(obj, seen = new WeakSet()) {
+  if (obj === null || obj === undefined || typeof obj !== 'object') return obj
+  if (seen.has(obj)) return '[Circular]'
+  seen.add(obj)
+  if (Array.isArray(obj)) {
+    return obj.slice(0, 64).map((v) => sanitizeConfig(v, seen))
+  }
   const out = {}
   for (const [k, v] of Object.entries(obj)) {
     if (SECRET_KEY_RE.test(k) && v !== '' && v !== null && v !== undefined) {
       out[k] = '[REDACTED]'
     } else {
-      out[k] = sanitizeConfig(v, depth + 1)
+      out[k] = sanitizeConfig(v, seen)
     }
   }
   return out
@@ -45,26 +51,49 @@ function normalizeInject(raw) {
   return []
 }
 
-function readAndValidateManifest(dirPath, manifestPath) {
-  const raw = JSON.parse(readFileSync(manifestPath, 'utf8'))
+function readAndValidateManifest(dirPath, manifestPath, extRootReal = '') {
+  const dirSt = lstatSync(dirPath)
+  if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+    throw new Error(`plugin directory must not be a symlink: ${basename(dirPath)}`)
+  }
+  const realDir = realpathSync(dirPath)
+  if (extRootReal && !isInsideDir(extRootReal, realDir)) {
+    throw new Error(`plugin directory escapes plugins root: ${basename(dirPath)}`)
+  }
+  const mSt = lstatSync(manifestPath)
+  if (mSt.isSymbolicLink() || !mSt.isFile()) {
+    throw new Error('alice-plugin.json must be a regular non-symlink file')
+  }
+  const realManifest = realpathSync(manifestPath)
+  if (!isInsideDir(realDir, realManifest)) {
+    throw new Error('alice-plugin.json escapes plugin directory')
+  }
+  const raw = JSON.parse(readFileSync(realManifest, 'utf8'))
   if (!raw || typeof raw !== 'object') throw new Error('alice-plugin.json must be an object')
   for (const reqField of ['id', 'version', 'entry']) {
     if (typeof raw[reqField] !== 'string' || !raw[reqField].trim()) {
       throw new Error(`alice-plugin.json missing required field: ${reqField}`)
     }
   }
-  const entryPath = resolve(dirPath, raw.entry)
-  const rel = relative(resolve(dirPath), entryPath)
-  if (rel.startsWith('..') || resolve(rel) === entryPath) {
+  const candidateEntry = resolve(realDir, raw.entry)
+  if (!isInsideDir(realDir, candidateEntry)) {
     throw new Error(`alice-plugin.json entry escapes plugin directory: ${raw.entry}`)
   }
-  if (!existsSync(entryPath)) {
+  if (!existsSync(candidateEntry)) {
     throw new Error(`alice-plugin.json entry not found: ${raw.entry}`)
+  }
+  const entrySt = lstatSync(candidateEntry)
+  if (entrySt.isSymbolicLink() || !entrySt.isFile()) {
+    throw new Error(`alice-plugin.json entry must be a regular non-symlink file: ${raw.entry}`)
+  }
+  const realEntry = realpathSync(candidateEntry)
+  if (!isInsideDir(realDir, realEntry)) {
+    throw new Error(`alice-plugin.json entry escapes plugin directory: ${raw.entry}`)
   }
   return {
     id: raw.id.trim(),
     version: raw.version.trim(),
-    entryPath,
+    entryPath: realEntry,
     deps: normalizeInject(raw.inject || raw.deps),
     provides: Array.isArray(raw.provides) ? raw.provides.filter(Boolean).map(String) : [],
     displayName: raw.displayName ? String(raw.displayName) : '',
@@ -72,9 +101,35 @@ function readAndValidateManifest(dirPath, manifestPath) {
   }
 }
 
-function hashFileSafe(filePath) {
+export function hashFileSafe(filePath) {
   try {
-    return createHash('sha256').update(readFileSync(filePath)).digest('hex').slice(0, 16)
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+  } catch {
+    return ''
+  }
+}
+
+export function hashDirSafe(dirPath) {
+  try {
+    const realBase = realpathSync(dirPath)
+    const parts = []
+    const walk = (cur) => {
+      for (const name of readdirSync(cur).sort()) {
+        if (name === '.DS_Store' || name === 'Thumbs.db') continue
+        const full = join(cur, name)
+        const st = lstatSync(full)
+        if (st.isSymbolicLink()) continue
+        const realFull = realpathSync(full)
+        if (!isInsideDir(realBase, realFull)) continue
+        if (st.isDirectory()) walk(full)
+        else if (st.isFile()) {
+          const rel = relative(realBase, realFull).replace(/\\/g, '/')
+          parts.push(`${rel}:${hashFileSafe(realFull)}\n`)
+        }
+      }
+    }
+    walk(realBase)
+    return createHash('sha256').update(parts.join(''), 'utf8').digest('hex')
   } catch {
     return ''
   }
@@ -84,7 +139,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
   const extDir = pluginsDir !== '' ? pluginsDir : join(homedir(), '.thzh-alice', 'plugins')
   const stateFile = stateDir ? join(stateDir, 'plugins-state.json') : ''
 
-  // id -> Record { id, name, displayName, description, category, version, source, filePath, fileHash, esmRev, pluginDef, fork, defaultEnabled, config, provides, deps, locked }
+  // id -> Record
   const registry = new Map()
   let persisted = stateFile ? (safeLoadJson(stateFile, { plugins: {} }) || { plugins: {} }) : { plugins: {} }
   if (!persisted.plugins || typeof persisted.plugins !== 'object') persisted.plugins = {}
@@ -94,7 +149,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     const snap = { version: 1, updatedAt: Date.now(), plugins: {} }
     for (const [id, rec] of registry) {
       snap.plugins[id] = {
-        enabled: rec.fork ? rec.fork.desiredEnabled : rec.defaultEnabled,
+        enabled: rec.fork ? rec.fork.desiredEnabled : Boolean(rec.desiredEnabled),
         config: rec.fork ? rec.fork.config : rec.config,
       }
     }
@@ -122,23 +177,26 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
       id,
       displayName: String(pluginDef.displayName || id),
       description: String(pluginDef.description || ''),
-      category: String(pluginDef.category || 'feature'), // 'flagship' | 'core' | 'gui' | 'feature' | 'external'
+      category: String(pluginDef.category || 'feature'),
       version: String(pluginDef.version || '1.0.0'),
       source: 'builtin',
       filePath: '',
+      dirPath: '',
       fileHash: '',
       esmRev: 0,
+      loaded: true,
       pluginDef,
       fork: null,
       defaultEnabled,
+      desiredEnabled,
       config,
       deps,
       provides,
+      lastError: '',
       metricsFn: typeof pluginDef.getMetrics === 'function' ? pluginDef.getMetrics : null,
     }
     registry.set(id, rec)
 
-    // 禁用插件通过 autoStart: false 直接跳过挂载，绝不瞬态执行 apply()
     const fork = kernel.root.plugin(
       { ...pluginDef, name: id },
       config,
@@ -150,50 +208,166 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
   }
 
   const discoverExternalFiles = () => {
-    if (!extDir || !existsSync(extDir)) return []
-    const out = []
-    let entries = []
-    try { entries = readdirSync(extDir) } catch { return [] }
+    if (!extDir || !existsSync(extDir)) return { extRootReal: '', items: [], rejected: [] }
+    let extRootReal = ''
+    try {
+      const rootSt = lstatSync(extDir)
+      if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
+        return { extRootReal: '', items: [], rejected: [{ id: 'plugins-root', error: 'pluginsDir must not be a symlink' }] }
+      }
+      extRootReal = realpathSync(extDir)
+    } catch {
+      return { extRootReal: '', items: [], rejected: [] }
+    }
+    const items = []
+    const rejected = []
+    const entries = (() => { try { return readdirSync(extRootReal) } catch { return [] } })()
+    const pointerIds = new Set()
+    const pointersDir = join(extRootReal, 'pointers')
+    const versionsDir = join(extRootReal, 'versions')
+    if (existsSync(pointersDir) && existsSync(versionsDir)) {
+      try {
+        const pRootSt = lstatSync(pointersDir)
+        const vRootSt = lstatSync(versionsDir)
+        if (!pRootSt.isSymbolicLink() && pRootSt.isDirectory() && !vRootSt.isSymbolicLink() && vRootSt.isDirectory()) {
+          for (const pid of readdirSync(pointersDir).sort()) {
+            if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(pid)) continue
+            const pFile = join(pointersDir, pid, 'current.json')
+            if (!existsSync(pFile)) continue
+            try {
+              const pfSt = lstatSync(pFile)
+              if (pfSt.isSymbolicLink() || !pfSt.isFile()) { rejected.push({ id: pid, error: 'pointer symlink forbidden' }); continue }
+              const ptr = JSON.parse(readFileSync(pFile, 'utf8'))
+              if (!ptr || !/^[0-9a-f]{64}$/i.test(String(ptr.digest || ''))) continue
+              const verDir = join(versionsDir, pid, ptr.digest)
+              if (!existsSync(verDir)) continue
+              const vdSt = lstatSync(verDir)
+              if (vdSt.isSymbolicLink() || !vdSt.isDirectory()) { rejected.push({ id: pid, error: 'version symlink forbidden' }); continue }
+              const realVerDir = realpathSync(verDir)
+              if (!isInsideDir(extRootReal, realVerDir)) { rejected.push({ id: pid, error: 'version escapes pluginsDir' }); continue }
+              const manifestPath = join(realVerDir, 'alice-plugin.json')
+              const entryRel = String(ptr.entry || 'index.mjs').replace(/\\/g, '/')
+              items.push({
+                id: pid,
+                filePath: resolve(realVerDir, entryRel),
+                dirPath: realVerDir,
+                manifestPath: existsSync(manifestPath) ? resolve(manifestPath) : '',
+                pointerEnabled: ptr.enabled === true,
+              })
+              pointerIds.add(pid)
+            } catch {
+              rejected.push({ id: pid, error: 'invalid version pointer' })
+            }
+          }
+        }
+      } catch {}
+    }
     for (const name of entries.sort()) {
-      if (name.startsWith('.') || name.startsWith('_')) continue
-      const full = join(extDir, name)
+      if (name.startsWith('.') || name.startsWith('_') || name === 'pointers' || name === 'versions' || pointerIds.has(name)) continue
+      const full = join(extRootReal, name)
       let st = null
-      try { st = statSync(full) } catch { continue }
+      try { st = lstatSync(full) } catch { continue }
+      if (st.isSymbolicLink()) {
+        rejected.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), error: `symlink forbidden: ${name}` })
+        continue
+      }
+      let realFull = ''
+      try { realFull = realpathSync(full) } catch { continue }
+      if (!isInsideDir(extRootReal, realFull)) {
+        rejected.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), error: `path escapes pluginsDir: ${name}` })
+        continue
+      }
       if (st.isFile() && /\.(?:mjs|js)$/i.test(name)) {
-        out.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), filePath: resolve(full), dirPath: '', manifestPath: '' })
+        items.push({ id: basename(name).replace(/\.(?:mjs|js)$/i, ''), filePath: realFull, dirPath: '', manifestPath: '' })
       } else if (st.isDirectory()) {
-        const manifestPath = join(full, 'alice-plugin.json')
-        const idx = join(full, 'index.mjs')
+        const manifestPath = join(realFull, 'alice-plugin.json')
+        const idx = join(realFull, 'index.mjs')
         if (existsSync(manifestPath)) {
-          out.push({ id: name, filePath: resolve(idx), dirPath: resolve(full), manifestPath: resolve(manifestPath) })
+          items.push({ id: name, filePath: resolve(idx), dirPath: realFull, manifestPath: resolve(manifestPath) })
         } else if (existsSync(idx)) {
-          out.push({ id: name, filePath: resolve(idx), dirPath: resolve(full), manifestPath: '' })
+          let idxSt = null
+          try { idxSt = lstatSync(idx) } catch { continue }
+          if (idxSt.isSymbolicLink() || !idxSt.isFile()) {
+            rejected.push({ id: name, error: `symlink entry forbidden: ${name}/index.mjs` })
+            continue
+          }
+          const realIdx = realpathSync(idx)
+          if (!isInsideDir(realFull, realIdx)) {
+            rejected.push({ id: name, error: `entry escapes plugin dir: ${name}/index.mjs` })
+            continue
+          }
+          items.push({ id: name, filePath: realIdx, dirPath: realFull, manifestPath: '' })
         }
       }
     }
-    return out
+    return { extRootReal, items, rejected }
   }
 
-  const loadExternalModule = async (filePath, rev = 1) => {
-    const url = pathToFileURL(filePath).href + `?alice_rev=${rev}&t=${Date.now()}`
+  const loadExternalModule = async (filePath, rev = 1, allowedRootReal = '') => {
+    const st = lstatSync(filePath)
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error('refused to import symlink or non-regular file')
+    }
+    const realFile = realpathSync(filePath)
+    if (allowedRootReal && !isInsideDir(allowedRootReal, realFile)) {
+      throw new Error('refused to import file escaping plugins root')
+    }
+    const url = pathToFileURL(realFile).href + `?alice_rev=${rev}&t=${Date.now()}`
     const mod = await import(url)
     return mod?.default && typeof mod.default === 'object' ? mod.default : mod
   }
 
+  const mountLoadedExternal = async (rec, extRootReal = '') => {
+    const def = await loadExternalModule(rec.filePath, Math.max(1, rec.esmRev + 1), extRootReal)
+    if (typeof def?.apply !== 'function' && typeof def !== 'function') {
+      throw new Error('external module missing apply(ctx, config)')
+    }
+    const id = rec.id
+    const deps = normalizeInject(def.inject)
+    const provides = Array.isArray(def.provides) ? [...def.provides] : []
+    const allEntries = [...registry.values()]
+      .filter((r) => r.id !== id)
+      .map((r) => ({ id: r.id, deps: r.deps, provides: r.provides }))
+    allEntries.push({ id, deps, provides })
+    const cyc = kernel.detectDependencyCycle(allEntries)
+    if (cyc) {
+      throw new Error(`dependency cycle detected: ${cyc.join(' -> ')}`)
+    }
+    const saved = persisted.plugins[id]
+    const config = { ...(def.defaultConfig || {}), ...(saved?.config || {}), ...(rec.config || {}) }
+    rec.esmRev = Math.max(1, rec.esmRev + 1)
+    rec.loaded = true
+    rec.pluginDef = def
+    rec.displayName = String(rec.displayName || def.displayName || id)
+    rec.description = String(rec.description || def.description || `外部扩展 (${basename(rec.filePath)})`)
+    rec.version = String(rec.version || def.version || '0.1.0')
+    rec.deps = deps
+    rec.provides = provides
+    rec.config = config
+    rec.metricsFn = typeof def.getMetrics === 'function' ? def.getMetrics : null
+    kernel.markExternalPlugin?.(id)
+    const fork = kernel.root.plugin({ ...def, name: id }, config, { id, desiredEnabled: true, autoStart: true })
+    kernel.trackFork(fork)
+    rec.fork = fork
+    rec.desiredEnabled = true
+    rec.lastError = fork.lastError || ''
+    return fork
+  }
+
   const rescanExternal = async () => {
-    const found = discoverExternalFiles()
+    const { extRootReal, items: found, rejected } = discoverExternalFiles()
     const foundIds = new Set()
     const added = []
     const updated = []
     const removed = []
-    const errors = []
+    const errors = [...rejected]
 
     for (const item of found) {
       let targetFilePath = item.filePath
       let manifest = null
       if (item.manifestPath) {
         try {
-          manifest = readAndValidateManifest(item.dirPath, item.manifestPath)
+          manifest = readAndValidateManifest(item.dirPath, item.manifestPath, extRootReal)
           targetFilePath = manifest.entryPath
         } catch (err) {
           errors.push({ id: item.id, error: `invalid manifest: ${err?.message || err}` })
@@ -202,10 +376,11 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         }
       }
 
-      const fileHash = hashFileSafe(targetFilePath)
+      const fileHash = item.dirPath ? hashDirSafe(item.dirPath) : hashFileSafe(targetFilePath)
+      const id = String(manifest?.id || item.id).trim()
       let existing = null
       for (const rec of registry.values()) {
-        if (rec.source === 'external' && rec.filePath === targetFilePath) {
+        if (rec.source === 'external' && (rec.filePath === targetFilePath || rec.id === id)) {
           existing = rec
           break
         }
@@ -213,18 +388,24 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
       if (existing) {
         foundIds.add(existing.id)
         if (fileHash && fileHash !== existing.fileHash) {
-          const r = await reloadPlugin(existing.id)
-          if (r.ok) updated.push(existing.id)
-          else errors.push({ id: existing.id, error: r.error })
+          if (existing.loaded && existing.fork?.desiredEnabled) {
+            const r = await reloadPlugin(existing.id)
+            if (r.ok) updated.push(existing.id)
+            else errors.push({ id: existing.id, error: r.error })
+          } else {
+            existing.fileHash = fileHash
+            updated.push(existing.id)
+          }
         }
         continue
       }
 
+      if (!id || registry.has(id)) {
+        errors.push({ id: id || item.id, error: `duplicate or invalid plugin id: ${id}` })
+        continue
+      }
+
       if (manifest) {
-        if (registry.has(manifest.id)) {
-          errors.push({ id: manifest.id, error: `duplicate or invalid plugin id: ${manifest.id}` })
-          continue
-        }
         const preEntries = [...registry.values()].map((r) => ({ id: r.id, deps: r.deps, provides: r.provides }))
         preEntries.push({ id: manifest.id, deps: manifest.deps, provides: manifest.provides })
         const preCyc = kernel.detectDependencyCycle(preEntries)
@@ -234,56 +415,49 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         }
       }
 
-      try {
-        const def = await loadExternalModule(targetFilePath, 1)
-        const id = String(manifest?.id || def?.name || item.id).trim()
-        if (!id || registry.has(id)) {
-          errors.push({ id: id || item.id, error: `duplicate or invalid plugin id: ${id}` })
-          continue
-        }
-        foundIds.add(id)
-        const saved = persisted.plugins[id]
-        const desiredEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : true
-        const config = { ...(def.defaultConfig || {}), ...(saved?.config || {}) }
-        const deps = normalizeInject(def.inject)
-        const provides = Array.isArray(def.provides) ? [...def.provides] : []
+      foundIds.add(id)
+      const saved = persisted.plugins[id]
+      // External plugins default strictly to disabled (NO import/execution during discovery!).
+      const desiredEnabled = typeof item.pointerEnabled === 'boolean' ? item.pointerEnabled : (saved?.enabled === true)
+      const rec = {
+        id,
+        displayName: String(manifest?.displayName || id),
+        description: String(manifest?.description || `外部扩展 (${basename(targetFilePath)})`),
+        category: 'external',
+        version: String(manifest?.version || '0.0.0'),
+        source: 'external',
+        filePath: targetFilePath,
+        dirPath: item.dirPath || '',
+        fileHash,
+        esmRev: 0,
+        loaded: false,
+        pluginDef: null,
+        fork: null,
+        defaultEnabled: false,
+        desiredEnabled,
+        config: { ...(saved?.config || {}) },
+        deps: manifest ? manifest.deps : [],
+        provides: manifest ? manifest.provides : [],
+        lastError: '',
+        metricsFn: null,
+      }
+      kernel.markExternalPlugin?.(id)
+      registry.set(id, rec)
 
-        // 依赖环预检
-        const allEntries = [...registry.values()].map((r) => ({ id: r.id, deps: r.deps, provides: r.provides }))
-        allEntries.push({ id, deps, provides })
-        const cyc = kernel.detectDependencyCycle(allEntries)
-        if (cyc) {
-          errors.push({ id, error: `dependency cycle detected: ${cyc.join(' -> ')}` })
-          continue
+      if (desiredEnabled) {
+        try {
+          await mountLoadedExternal(rec, extRootReal)
+          added.push(id)
+          log(`PLUGIN-EXT-LOADED id=${id} sha256=${fileHash.slice(0, 12)}`)
+        } catch (err) {
+          rec.lastError = String(err?.message || err)
+          rec.desiredEnabled = false
+          errors.push({ id, error: rec.lastError })
+          log(`PLUGIN-EXT-ERR id=${id} err=${rec.lastError}`)
         }
-
-        const rec = {
-          id,
-          displayName: String(manifest?.displayName || def.displayName || id),
-          description: String(manifest?.description || def.description || `外部扩展 (${basename(targetFilePath)})`),
-          category: 'external',
-          version: String(manifest?.version || def.version || '0.1.0'),
-          source: 'external',
-          filePath: targetFilePath,
-          fileHash,
-          esmRev: 1,
-          pluginDef: def,
-          fork: null,
-          defaultEnabled: true,
-          config,
-          deps,
-          provides,
-          metricsFn: typeof def.getMetrics === 'function' ? def.getMetrics : null,
-        }
-        registry.set(id, rec)
-        const fork = kernel.root.plugin({ ...def, name: id }, config, { id, desiredEnabled, autoStart: desiredEnabled })
-        kernel.trackFork(fork)
-        rec.fork = fork
+      } else {
         added.push(id)
-        log(`PLUGIN-EXT-LOADED id=${id} file=${basename(targetFilePath)}`)
-      } catch (err) {
-        errors.push({ id: manifest?.id || item.id, error: String(err?.message || err) })
-        log(`PLUGIN-EXT-ERR id=${manifest?.id || item.id} err=${err?.message || err}`)
+        log(`PLUGIN-EXT-DISCOVERED id=${id} state=stopped sha256=${fileHash.slice(0, 12)}`)
       }
     }
 
@@ -303,15 +477,42 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
       saveState()
       notifyChanged('plugins:rescan')
     }
-    return { ok: errors.length === 0, extDir, added, updated, removed, errors, revision: kernel.revision }
+    return { ok: errors.length === 0, added, updated, removed, errors, revision: kernel.revision }
   }
 
   const startPlugin = (id) => {
     const rec = registry.get(id)
-    if (!rec || !rec.fork) return { ok: false, error: `unknown plugin: ${id}` }
-    // 手动重新启动时清除熔断隔离标记，允许恢复
+    if (!rec) return { ok: false, error: `unknown plugin: ${id}` }
     kernel.clearFault(id)
+
+    // Lazy-import unloaded external plugin ONLY when explicitly started!
+    if (rec.source === 'external' && !rec.loaded) {
+      return (async () => {
+        try {
+          const extRootReal = extDir && existsSync(extDir) ? realpathSync(extDir) : ''
+          const fork = await mountLoadedExternal(rec, extRootReal)
+          kernel.flush()
+          saveState()
+          const rev = notifyChanged(`plugin:start:${id}`)
+          return {
+            ok: fork.runtimeState === 'active' || fork.runtimeState === 'blocked',
+            id,
+            runtimeState: fork.runtimeState,
+            missingDeps: fork.missingDeps,
+            error: fork.lastError || '',
+            revision: rev,
+          }
+        } catch (err) {
+          rec.lastError = String(err?.message || err)
+          rec.desiredEnabled = false
+          return { ok: false, id, runtimeState: 'error', error: rec.lastError, revision: kernel.revision }
+        }
+      })()
+    }
+
+    if (!rec.fork) return { ok: false, error: `unknown plugin: ${id}` }
     const ok = rec.fork.start()
+    rec.desiredEnabled = Boolean(rec.fork.desiredEnabled)
     kernel.flush()
     saveState()
     const rev = notifyChanged(`plugin:start:${id}`)
@@ -320,24 +521,34 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
 
   const stopPlugin = (id) => {
     const rec = registry.get(id)
-    if (!rec || !rec.fork) return { ok: false, error: `unknown plugin: ${id}` }
-    rec.fork.stop({ keepDesired: false })
+    if (!rec) return { ok: false, error: `unknown plugin: ${id}` }
+    rec.desiredEnabled = false
+    if (rec.fork) rec.fork.stop({ keepDesired: false })
     kernel.flush()
     saveState()
     const rev = notifyChanged(`plugin:stop:${id}`)
     const hint = id === 'console'
       ? '控制台 GUI 插件已停用（主代理仍 Headless 运行）。恢复命令：POST /__alice/plugins/console/start'
       : ''
-    return { ok: true, id, runtimeState: rec.fork.runtimeState, hint, revision: rev }
+    return { ok: true, id, runtimeState: rec.fork?.runtimeState || 'stopped', hint, revision: rev }
   }
 
   const reloadPlugin = async (id, nextConfig = null) => {
     const rec = registry.get(id)
-    if (!rec || !rec.fork) return { ok: false, error: `unknown plugin: ${id}` }
+    if (!rec) return { ok: false, error: `unknown plugin: ${id}` }
     kernel.clearFault(id)
 
+    if (rec.source === 'external' && !rec.loaded) {
+      if (nextConfig && typeof nextConfig === 'object') {
+        rec.config = { ...rec.config, ...nextConfig }
+        saveState()
+      }
+      return { ok: true, id, esmRev: rec.esmRev, runtimeState: 'stopped', error: '', revision: kernel.revision }
+    }
+    if (!rec.fork) return { ok: false, error: `unknown plugin: ${id}` }
+
     if (rec.source === 'external' && rec.filePath && existsSync(rec.filePath)) {
-      const curHash = hashFileSafe(rec.filePath)
+      const curHash = rec.dirPath ? hashDirSafe(rec.dirPath) : hashFileSafe(rec.filePath)
       const needsImport = curHash && curHash !== rec.fileHash
       if (needsImport) {
         if (rec.esmRev >= ESM_RELOAD_CAP) {
@@ -347,7 +558,8 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
           log(`PLUGIN-ESM-RELOAD-WARN id=${id} rev=${rec.esmRev}/${ESM_RELOAD_CAP}`)
         }
         try {
-          const nextDef = await loadExternalModule(rec.filePath, rec.esmRev + 1)
+          const extRootReal = extDir && existsSync(extDir) ? realpathSync(extDir) : ''
+          const nextDef = await loadExternalModule(rec.filePath, rec.esmRev + 1, extRootReal)
           if (typeof nextDef?.apply !== 'function' && typeof nextDef !== 'function') {
             return { ok: false, error: 'reloaded module missing apply(ctx, config)' }
           }
@@ -372,7 +584,6 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
           rec.provides = nextProvides
           rec.fork.pluginDef = { ...nextDef, name: id }
         } catch (err) {
-          // 编译/导入失败保留旧实例继续运行！
           return { ok: false, error: `reload import failed (kept previous instance): ${err?.message || err}` }
         }
       }
@@ -408,15 +619,17 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
         category: rec.category,
         version: rec.version,
         source: rec.source,
-        filePath: rec.filePath || '',
+        filePath: '', // Never expose local absolute filesystem paths via API.
+        sha256: rec.fileHash || '',
+        loaded: Boolean(rec.loaded),
         esmRev: rec.esmRev,
-        desiredEnabled: Boolean(fork?.desiredEnabled),
+        desiredEnabled: fork ? Boolean(fork.desiredEnabled) : Boolean(rec.desiredEnabled),
         runtimeState: fork?.runtimeState || 'stopped',
         deps: rec.deps,
         provides: rec.provides,
         missingDeps: fork?.missingDeps || [],
         config: sanitizeConfig(fork ? fork.config : rec.config),
-        lastError: fork?.lastError || fault?.lastError || '',
+        lastError: fork?.lastError || rec.lastError || fault?.lastError || '',
         fault,
         metrics,
         startedAt: fork?.startedAt || 0,
@@ -427,6 +640,21 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     return items
   }
 
+  const uninstallPlugin = async (id) => {
+    const rec = registry.get(id)
+    if (!rec) return { ok: true, id, removed: false }
+    if (rec.source === 'builtin') return { ok: false, id, error: 'cannot-uninstall-builtin' }
+    rec.desiredEnabled = false
+    try { rec.fork?.stop?.({ keepDesired: false }) } catch {}
+    try { rec.fork?.dispose?.() } catch {}
+    kernel.untrackFork(id)
+    registry.delete(id)
+    kernel.flush()
+    saveState()
+    const rev = notifyChanged(`plugin:uninstall:${id}`)
+    return { ok: true, id, removed: true, revision: rev }
+  }
+
   return {
     extDir,
     registerBuiltin,
@@ -434,6 +662,7 @@ export function createPluginLoader({ kernel, stateDir, pluginsDir = '', log = ()
     startPlugin,
     stopPlugin,
     reloadPlugin,
+    uninstallPlugin,
     listPlugins,
     getPlugin: (id) => registry.get(id) || null,
   }

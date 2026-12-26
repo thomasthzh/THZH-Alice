@@ -134,7 +134,8 @@ export function isScopedUiAllowed(reqUrl, method = 'GET') {
     pathOnly === '/__alice/ops' ||
     pathOnly === '/__alice/tokscale' ||
     pathOnly === '/__alice/vibe-projects' ||
-    pathOnly === '/__alice/plugins/ui-manifest'
+    pathOnly === '/__alice/plugins/ui-manifest' ||
+    pathOnly === '/__alice/marketplace/catalog'
   )
 }
 
@@ -145,10 +146,49 @@ export function createAuthManager(initialIpcToken = '', opts = {}) {
   let masterToken = String(initialIpcToken || '').trim()
   const ticketTtlMs = Number.isFinite(opts.ticketTtlMs) && opts.ticketTtlMs > 0 ? opts.ticketTtlMs : 60_000
   const maxTickets = Number.isFinite(opts.maxTickets) && opts.maxTickets > 0 ? opts.maxTickets : 256
+  const pairingTtlMs = Number.isFinite(opts.pairingTtlMs) && opts.pairingTtlMs > 0 ? opts.pairingTtlMs : 60_000
+  const maxPairingCodes = Number.isFinite(opts.maxPairingCodes) && opts.maxPairingCodes > 0 ? opts.maxPairingCodes : 32
   const uiSessionToken = String(opts.uiSessionToken || `ui_${randomBytes(24).toString('hex')}`)
 
   /** @type {Map<string, number>} ticket -> expiresAt */
   const streamTickets = new Map()
+  /** @type {Map<string, number>} pairingCode -> expiresAt (60s single-use) */
+  const pairingCodes = new Map()
+
+  const prunePairing = (now = Date.now()) => {
+    for (const [code, exp] of pairingCodes) {
+      if (exp <= now) pairingCodes.delete(code)
+    }
+    while (pairingCodes.size >= maxPairingCodes) {
+      const oldestKey = pairingCodes.keys().next().value
+      if (!oldestKey) break
+      pairingCodes.delete(oldestKey)
+    }
+  }
+
+  const issuePairingCode = (now = Date.now()) => {
+    prunePairing(now)
+    const code = `pair_${randomBytes(16).toString('hex')}`
+    const expiresAt = now + pairingTtlMs
+    pairingCodes.set(code, expiresAt)
+    return { code, expiresAt, ttlMs: pairingTtlMs }
+  }
+
+  const consumePairingCode = (rawCode, now = Date.now()) => {
+    const candidate = String(rawCode || '').trim()
+    if (!candidate) return false
+    for (const [stored, exp] of pairingCodes) {
+      if (exp <= now) {
+        pairingCodes.delete(stored)
+        continue
+      }
+      if (safeTokenEqual(candidate, stored)) {
+        pairingCodes.delete(stored)
+        return true
+      }
+    }
+    return false
+  }
 
   const pruneTickets = (now = Date.now()) => {
     for (const [tok, exp] of streamTickets) {
@@ -230,6 +270,8 @@ export function createAuthManager(initialIpcToken = '', opts = {}) {
     setMasterToken,
     issueStreamTicket,
     consumeStreamTicket,
+    issuePairingCode,
+    consumePairingCode,
     isMasterToken,
     isUiSessionToken,
     isAuthorized,

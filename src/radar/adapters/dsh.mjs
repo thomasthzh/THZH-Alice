@@ -62,7 +62,8 @@ export function scanDshSessions({ dshSessionsDir, nowMs, pins, aliases }) {
         const sFull = join(wsFull, sd.name)
         const zFile = join(sFull, 'session.v4.jsonl.zstd')
         const rawFile = join(sFull, 'session.jsonl')
-        const target = existsSync(zFile) ? zFile : (existsSync(rawFile) ? rawFile : '')
+        const evFile = join(sFull, 'events.jsonl')
+        const target = existsSync(zFile) ? zFile : (existsSync(rawFile) ? rawFile : (existsSync(evFile) ? evFile : ''))
         if (!target) continue
         try {
           const st = statSync(target)
@@ -111,7 +112,9 @@ export function scanDshSessions({ dshSessionsDir, nowMs, pins, aliases }) {
           for (const ln of lines.slice(0, 16)) {
             try {
               const j = JSON.parse(ln)
-              if (j.type === 'session' && j.cwd && !cwd) cwd = String(j.cwd)
+              if ((j.type === 'session' || j.type === 'meta' || j.type === 'init') && (j.cwd || j.data?.cwd) && !cwd) {
+                cwd = String(j.cwd || j.data?.cwd)
+              }
               if (!title && (j.type === 'user/message' || j.type === 'turn/start' || j.role === 'user')) {
                 const raw = j.data?.content || j.data?.text || j.data?.prompt || j.content || ''
                 const txtClean = cleanPreview(typeof raw === 'string' ? raw : JSON.stringify(raw))

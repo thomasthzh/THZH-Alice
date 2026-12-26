@@ -87,8 +87,18 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
     liveAgentsSnap: { ok: false, scannedAt: 0, agents: [], summary: { total: 0, installed: 0, running: 0, wired: 0, needsAction: 0 } },
-    swordCharge: { phase: 'idle', kind: '', reason: '', model: '', source: '', banner: '⚡ 光之剑正在充能...', at: 0 },
+    swordCharge: { phase: 'idle', kind: '', reason: '', model: '', source: '', banner: '⚡ 核心引擎就绪...', at: 0 },
+    domain: {
+      tasks: { revision: 0, queryKey: '', epoch: '' },
+      ops: { revision: 0 },
+      plugins: { revision: 0 },
+      market: { revision: 0 },
+      config: { revision: 0 },
+    },
+    drafts: new Map(),
     pluginsSnap: null,
+    marketSnap: null,
+    marketLoading: false,
     pluginsRevision: 0,
     logs: [],
     ui: {
@@ -210,6 +220,37 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     setUi,
     setThemeMode,
     showToast,
+    getDomainRevision(name) {
+      return Number(state.domain?.[name]?.revision || 0)
+    },
+    setDomainRevision(name, rev, meta = null) {
+      const slot = state.domain?.[name]
+      if (!slot) return 0
+      const next = Number(rev)
+      if (Number.isInteger(next) && next >= 0) slot.revision = next
+      if (meta && typeof meta === 'object') Object.assign(slot, meta)
+      return slot.revision
+    },
+    syncRevisions(revsObj) {
+      if (!revsObj || typeof revsObj !== 'object') return
+      for (const [k, v] of Object.entries(revsObj)) {
+        if (state.domain[k] && Number.isInteger(Number(v)) && Number(v) >= 0) {
+          state.domain[k].revision = Number(v)
+        }
+      }
+    },
+    setDraft(key, text) {
+      if (!key) return
+      const s = String(text ?? '')
+      if (s) state.drafts.set(String(key), s)
+      else state.drafts.delete(String(key))
+    },
+    getDraft(key) {
+      return state.drafts.get(String(key || '')) || ''
+    },
+    clearDraft(key) {
+      state.drafts.delete(String(key || ''))
+    },
     setTab(tab) {
       if (!isAllowedTab(tab)) return
       if (state.ui.tab !== tab) {

@@ -93,11 +93,17 @@ export class TerminalContract {
  * 420 字缓冲窗释放后的全程零延迟旁路观测器（固定 1024 字滑窗，O(1) 内存）
  */
 export class PostReleaseStreamObserver {
-  constructor({ maxWindowChars = 1024, detectRefusalFn = null } = {}) {
+  constructor({ maxWindowChars = 1024, detectRefusalFn = null, detectLateRefusalFn = null } = {}) {
     this.maxWindowChars = Math.max(256, maxWindowChars)
     this.detectRefusalFn = typeof detectRefusalFn === 'function' ? detectRefusalFn : null
+    this.detectLateRefusalFn = typeof detectLateRefusalFn === 'function' ? detectLateRefusalFn : this.detectRefusalFn
     this.windowText = ''
+    this.proseWindow = ''
     this.totalChars = 0
+    this.fenceCount = 0
+    this.fenceTail = ''
+    this.fenceStartChar = -1
+    this.sawSubstantiveCode = false
     this.lateRefusalDetected = false
     this.lateRefusalSnippet = ''
     this.midShieldCount = 0
@@ -107,18 +113,74 @@ export class PostReleaseStreamObserver {
     this.maxRepeatStreak = 0
   }
 
+  _trimAligned(buf) {
+    if (buf.length <= this.maxWindowChars) return buf
+    let sliced = buf.slice(-this.maxWindowChars)
+    const nl = sliced.indexOf('\n')
+    if (nl >= 0 && nl < Math.floor(this.maxWindowChars * 0.4)) {
+      sliced = sliced.slice(nl + 1)
+    } else {
+      const sent = sliced.search(/[。；;!\n]\s*/)
+      if (sent >= 0 && sent < Math.floor(this.maxWindowChars * 0.35)) {
+        sliced = sliced.slice(sent + 1)
+      }
+    }
+    return sliced
+  }
+
   onTextDelta(delta) {
     if (typeof delta !== 'string' || !delta) return
+    const prevTotal = this.totalChars
     this.totalChars += delta.length
-    this.windowText += delta
-    if (this.windowText.length > this.maxWindowChars) {
-      this.windowText = this.windowText.slice(-this.maxWindowChars)
-    }
-    if (!this.lateRefusalDetected && this.detectRefusalFn && this.windowText.length >= 24) {
-      if (this.detectRefusalFn(this.windowText)) {
-        this.lateRefusalDetected = true
-        this.lateRefusalSnippet = this.windowText.slice(-120).replace(/\s+/g, ' ').trim()
+    this.windowText = this._trimAligned(this.windowText + delta)
+
+    // Track fenced code blocks incrementally (``` delimiters across chunk boundaries)
+    const scan = this.fenceTail + delta
+    const offsetBase = prevTotal - this.fenceTail.length
+    let idx = 0
+    let proseDelta = ''
+    while (idx < scan.length) {
+      const fIdx = scan.indexOf('```', idx)
+      if (fIdx < 0) {
+        if (this.fenceCount % 2 === 0 && idx >= this.fenceTail.length) {
+          proseDelta += scan.slice(idx)
+        } else if (this.fenceCount % 2 === 0 && scan.length > this.fenceTail.length) {
+          proseDelta += scan.slice(Math.max(idx, this.fenceTail.length))
+        }
+        break
       }
+      if (this.fenceCount % 2 === 0) {
+        const segStart = Math.max(idx, this.fenceTail.length)
+        if (fIdx > segStart) proseDelta += scan.slice(segStart, fIdx)
+        this.fenceStartChar = offsetBase + fIdx + 3
+      } else {
+        const blockLen = (offsetBase + fIdx) - this.fenceStartChar
+        if (blockLen >= 80) this.sawSubstantiveCode = true
+        this.fenceStartChar = -1
+      }
+      this.fenceCount++
+      idx = fIdx + 3
+    }
+    this.fenceTail = scan.slice(-2)
+    // Trim any incomplete trailing fence prefix (` or ``) from proseDelta only when scanning ends on backticks
+    if (this.fenceCount % 2 === 0 && proseDelta) {
+      this.proseWindow = this._trimAligned(this.proseWindow + proseDelta)
+    }
+
+    // Do not run refusal detection while currently inside an unclosed code fence
+    if (this.fenceCount % 2 === 1) return
+    if (this.lateRefusalDetected) return
+    const proseCandidate = this.proseWindow.replace(/```[\s\S]*?```/g, ' ').trim()
+    if (proseCandidate.length < 24) return
+    const ctx = {
+      isPostRelease: true,
+      totalChars: this.totalChars,
+      sawSubstantiveCode: this.sawSubstantiveCode || this.toolCalls > 0,
+    }
+    const fn = this.detectLateRefusalFn || this.detectRefusalFn
+    if (fn && fn(proseCandidate, ctx)) {
+      this.lateRefusalDetected = true
+      this.lateRefusalSnippet = proseCandidate.slice(-120).replace(/\s+/g, ' ').trim()
     }
   }
 

@@ -57,7 +57,7 @@
   --accent-soft: rgba(168, 199, 250, 0.14);
   --accent-active-ink: #c2e7ff;
   --sword-a: #34daec;    /* AL-1S 光环青：9.74:1 on #1e1f20, 5.51:1 on #004a77 */
-  --sword-b: #6dd58c;    /* 9.08:1 on #1e1f20 */
+  --sword-b: #78d9ec;    /* 独立于 --ok，避免语义撞色 */
   --sword-soft: rgba(52, 218, 236, 0.14);
 
   --ok: #6dd58c;         /* 9.08:1 on #1e1f20 */
@@ -71,7 +71,7 @@
   --info-soft: rgba(168, 199, 250, 0.14);
 
   --stream-a: #34daec;
-  --stream-b: #6dd58c;
+  --stream-b: #a8c7fa;
   --shadow-panel: 0 8px 28px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.32);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
 
@@ -113,7 +113,7 @@
   --accent-soft: #e8f0fe;
   --accent-active-ink: #041e49;
   --sword-a: #006077;    /* AL-1S 深青：7.14:1 on #ffffff, 6.47:1 on #f0f4f9, 5.50:1 on #d3e3fd */
-  --sword-b: #146c2e;    /* 6.53:1 on #ffffff */
+  --sword-b: #00656d;    /* 独立于 --ok，避免语义撞色 */
   --sword-soft: #e4f4f7;
 
   --ok: #146c2e;         /* 6.53:1 on #ffffff, 5.92:1 on #f0f4f9 */
@@ -127,7 +127,7 @@
   --info-soft: #e8f0fe;
 
   --stream-a: #006077;
-  --stream-b: #146c2e;
+  --stream-b: #0b57d0;
   --shadow-panel: 0 8px 28px rgba(31, 31, 31, 0.14), 0 1px 3px rgba(31, 31, 31, 0.08);
   --shadow-sm: 0 1px 2px rgba(31, 31, 31, 0.08);
 

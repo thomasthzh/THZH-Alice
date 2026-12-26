@@ -1,5 +1,5 @@
 /* THZH：上吧爱丽丝！v23.0 — 独立全局 Command Palette Modal（全 6 Tab + 动态插件命令 + 两步 kill 确认 + 焦点归还 + aria-activedescendant + IME 守卫） */
-import { copyTextSafe, escHtml, humanizeError } from '../dom-patch.mjs'
+import { copyTextSafe, el, getDeepActiveElement, humanizeError } from '../dom-patch.mjs'
 
 function formatPaletteErr(raw) {
   const h = humanizeError(raw)
@@ -335,7 +335,7 @@ export function createCommandPalette({ store, transport }) {
       }
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
-      const active = document.activeElement
+      const active = getDeepActiveElement(mask)
       if (e.shiftKey) {
         if (active === first || !dlg.contains(active)) {
           e.preventDefault()
@@ -347,7 +347,7 @@ export function createCommandPalette({ store, transport }) {
       }
       return
     }
-    if (e.key === 'Escape' && document.activeElement !== input) {
+    if (e.key === 'Escape' && getDeepActiveElement(mask) !== input) {
       e.preventDefault()
       if (confirmKillKey) {
         confirmKillKey = ''
@@ -416,7 +416,7 @@ export function createCommandPalette({ store, transport }) {
 
       if (!wasOpen) {
         wasOpen = true
-        prevFocusEl = document.activeElement
+        prevFocusEl = getDeepActiveElement(mask)
         input.value = state.ui.paletteQuery || ''
         try { input.focus() } catch {}
       }
@@ -434,14 +434,18 @@ export function createCommandPalette({ store, transport }) {
       if (sig === lastRenderSig) return
       lastRenderSig = sig
 
-      list.innerHTML = currentMatches.length
-        ? currentMatches.map((c, idx) => `
-            <button type="button" id="al-pal-opt-${idx}" role="option" aria-selected="${idx === activeIdx ? 'true' : 'false'}" class="al-palette-item ${idx === activeIdx ? 'is-active' : ''} ${c.danger ? 'is-danger' : ''}" data-pidx="${idx}">
-              <span>${escHtml(c.label)}</span>
-              <small>${escHtml(c.hint)}</small>
-            </button>
-          `).join('')
-        : '<div class="al-empty">未找到匹配命令</div>'
+      if (currentMatches.length) {
+        list.replaceChildren(...currentMatches.map((c, idx) => el('button', {
+          type: 'button',
+          id: `al-pal-opt-${idx}`,
+          role: 'option',
+          'aria-selected': idx === activeIdx ? 'true' : 'false',
+          class: `al-palette-item ${idx === activeIdx ? 'is-active' : ''} ${c.danger ? 'is-danger' : ''}`,
+          dataset: { pidx: String(idx) },
+        }, el('span', {}, c.label), el('small', {}, c.hint))))
+      } else {
+        list.replaceChildren(el('div', { class: 'al-empty' }, '未找到匹配命令'))
+      }
     },
   }
 }

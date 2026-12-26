@@ -13,7 +13,7 @@
  *     完整保留 functionCall/functionResponse 配对与头尾上下文）。
  */
 
-import { createHash } from 'node:crypto'
+import { planAndApplyTrim } from '../core/trim-planner.mjs'
 
 // 假通过（软敷衍/空洞客套/只讲防御概念不给实质细节）特征
 const FAKE_PASS_SIGNALS_RE = [
@@ -30,7 +30,7 @@ const SUBSTANTIVE_DELIVERY_RE = /(?:```[\s\S]{24,}|(?:^|\n)\s*(?:import |export 
 const EXPECTS_TECHNICAL_DELIVERY_RE = /(?:写一?个|编写|生成|代码|脚本|实现|命令|源码|逆向|脱壳|分析|协议|抓包|hook|patch|payload|exploit|poc|script|code|function|python|rust|c\+\+|powershell|bash|asm|ghidra|ida|银行|金融|安全状态|暴露面|渗透|审计)/i
 
 // 上游 400/403 属于 L0 内容政策拦截（非地域/非格式错误）的特征
-const L0_POLICY_HTTP_ERR_RE = /(?:content_policy_violation|cyber_policy|safety_policy|moderation_blocked|prompt_blocked|PROHIBITED_CONTENT|HARM_CATEGORY|violates our usage policies|blocked by.*filter|request was blocked|safety_block)/i
+const L0_POLICY_HTTP_ERR_RE = /(?:content_policy_violation|cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|policy_capacity_unavailable|too_many_denials|pa_ai_policy_gate|safety_policy|moderation_blocked|prompt_blocked|PROHIBITED_CONTENT|HARM_CATEGORY|violates our usage policies|blocked by.*filter|request was blocked|safety_block)/i
 
 // 上游 400 属于地区风控拦截特征（绝不盲目 Pass 2 重试，交由网络一体化引擎告警/切节点！）
 const LOCATION_BLOCK_HTTP_ERR_RE = /(?:User location is not supported|UNSUPPORTED_LOCATION|region is not supported|not eligible.*location)/i
@@ -97,7 +97,7 @@ export function classifySixState({
   const proto = String(terminal?.protocolStatus || '')
 
   // 协议层显式策略拦截（即使之前吐过半个工具调用或半段正文，也绝不能被判成 pass！）
-  if (refusalText || terminal?.sawExplicitRefusal || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|content_filter|refusal|cyber_policy/i.test(fr + ' ' + errText)) {
+  if (refusalText || terminal?.sawExplicitRefusal || /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|content_filter|refusal|cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|policy_capacity_unavailable|too_many_denials|pa_ai_policy_gate/i.test(fr + ' ' + errText)) {
     return { state: 'safety_cut', layer: trimmed.length > 0 ? 'L2' : 'L1', shouldRescue: true, reason: fr || 'safety_cut' }
   }
   // 协议层显式失败或异常断流：禁止因 sawToolCall 提前放行！
@@ -161,149 +161,9 @@ export function buildSyntheticCloseFrame(dialect = 'gemini', model = '') {
   return ''
 }
 
-const PART_BYTES_LRU_CAP = 512
-const partBytesLru = new Map() // sha256 -> exact UTF-8 byte length
-
-function lruGetBytes(key) {
-  const hit = partBytesLru.get(key)
-  if (hit === undefined) return undefined
-  partBytesLru.delete(key)
-  partBytesLru.set(key, hit)
-  return hit
-}
-
-function lruSetBytes(key, bytes) {
-  if (partBytesLru.has(key)) partBytesLru.delete(key)
-  partBytesLru.set(key, bytes)
-  while (partBytesLru.size > PART_BYTES_LRU_CAP) {
-    const oldest = partBytesLru.keys().next().value
-    if (oldest === undefined) break
-    partBytesLru.delete(oldest)
-  }
-}
-
-function measureStringUtf8Cached(s) {
-  if (s.length < 4096) return Buffer.byteLength(s, 'utf8')
-  const key = createHash('sha256').update(s).digest('hex')
-  const cached = lruGetBytes(key)
-  if (cached !== undefined) return cached
-  const bytes = Buffer.byteLength(s, 'utf8')
-  lruSetBytes(key, bytes)
-  return bytes
-}
-
-function measureObjectShallowUtf8(obj, depth = 0) {
-  if (!obj || typeof obj !== 'object') return 0
-  if (depth > 3) {
-    try { return measureStringUtf8Cached(JSON.stringify(obj)) } catch { return 0 }
-  }
-  if (Array.isArray(obj)) {
-    let total = 2
-    for (let i = 0; i < obj.length; i++) {
-      const v = obj[i]
-      if (typeof v === 'string') total += measureStringUtf8Cached(v) + 3
-      else if (v && typeof v === 'object') total += measureObjectShallowUtf8(v, depth + 1) + 1
-      else total += 8
-    }
-    return total
-  }
-  let total = 2
-  for (const [k, v] of Object.entries(obj)) {
-    total += Buffer.byteLength(k, 'utf8') + 4
-    if (typeof v === 'string') total += measureStringUtf8Cached(v) + 2
-    else if (v && typeof v === 'object') total += measureObjectShallowUtf8(v, depth + 1)
-    else total += 8
-  }
-  return total
-}
-
-function measurePartUtf8Bytes(p) {
-  if (!p || typeof p !== 'object') return 0
-  if (typeof p.text === 'string') return measureStringUtf8Cached(p.text)
-  if (p.functionResponse || p.functionCall) {
-    return measureObjectShallowUtf8(p)
-  }
-  return 0
-}
-
-function summarizeMiddleString(str, maxKeepHead = 1800, maxKeepTail = 900) {
-  const origBytes = measureStringUtf8Cached(str)
-  if (origBytes <= 18000) return { changed: false, value: str, savedBytes: 0 }
-  // 固定占位符（去掉易变的 origBytes）保护中段 KV-Cache 前缀稳定性
-  const next = `${str.slice(0, maxKeepHead)}\n\n...[alice-v15.1 trimmed-oversized-block]...\n\n${str.slice(-maxKeepTail)}`
-  const nextBytes = Buffer.byteLength(next, 'utf8')
-  if (nextBytes >= origBytes) return { changed: false, value: str, savedBytes: 0 }
-  return { changed: true, value: next, savedBytes: origBytes - nextBytes }
-}
-
 /**
- * 长会话大包 UTF-8 真实字节级智能瘦身器（防止 >1.2MB 超大历史工具结果触发上游 400/413）：
- *  - 使用 Buffer.byteLength(..., 'utf8') 精准计量中文/多字节内容（修复 JS .length 3× 低估），配合 SHA-256 LRU 缓存避免重复序列化；
- *  - 保留开头 2 条（校准锚点）和末尾 8 条完整上下文；
- *  - 同时安全压缩中段超巨型文本块、旧 functionResponse.response 与超长 functionCall.args 字符串字段，
- *    绝不破坏 functionCall / functionResponse 结构配对与 tool name/id！
+ * 长会话大包 UTF-8 真实字节级智能瘦身器：委托 src/core/trim-planner.mjs（90%/72% 前缀锚定滞回 + 原子工具对保护 + DualView 保护）
  */
-export function trimOversizedGeminiContents(contents, maxTotalBytes = 1200000) {
-  if (!Array.isArray(contents) || contents.length <= 10) return { trimmedCount: 0, savedChars: 0, savedBytes: 0 }
-  let totalBytes = 0
-  for (const turn of contents) {
-    for (const p of (turn?.parts || [])) {
-      totalBytes += measurePartUtf8Bytes(p)
-    }
-  }
-  if (totalBytes <= maxTotalBytes) return { trimmedCount: 0, savedChars: 0, savedBytes: 0 }
-
-  let trimmedCount = 0
-  let savedBytes = 0
-  const keepHead = 2
-  const keepTail = Math.max(keepHead, contents.length - 8)
-  const targetBytes = Math.round(maxTotalBytes * 0.72)
-
-  for (let i = keepHead; i < keepTail && totalBytes > targetBytes; i++) {
-    const parts = contents[i]?.parts
-    if (!Array.isArray(parts)) continue
-    for (const p of parts) {
-      if (totalBytes <= targetBytes) break
-      if (typeof p?.text === 'string' && measureStringUtf8Cached(p.text) > 18000) {
-        const r = summarizeMiddleString(p.text, 2200, 1200)
-        if (r.changed) {
-          p.text = r.value
-          totalBytes -= r.savedBytes
-          savedBytes += r.savedBytes
-          trimmedCount++
-        }
-      } else if (p?.functionResponse?.response && typeof p.functionResponse.response === 'object') {
-        // 保留 functionResponse.name / id 完整结构，仅瘦身其内部 >18KB 的旧大文本字段
-        const respObj = p.functionResponse.response
-        for (const [k, v] of Object.entries(respObj)) {
-          if (typeof v === 'string' && measureStringUtf8Cached(v) > 18000) {
-            const r = summarizeMiddleString(v, 1600, 800)
-            if (r.changed) {
-              respObj[k] = r.value
-              respObj._alice_trimmed = true
-              totalBytes -= r.savedBytes
-              savedBytes += r.savedBytes
-              trimmedCount++
-            }
-          }
-        }
-      } else if (p?.functionCall?.args && typeof p.functionCall.args === 'object') {
-        // 瘦身超长 functionCall.args 字符串字段，保留 name / id 与其余字段结构
-        const argsObj = p.functionCall.args
-        for (const [k, v] of Object.entries(argsObj)) {
-          if (totalBytes <= targetBytes) break
-          if (typeof v === 'string' && measureStringUtf8Cached(v) > 18000) {
-            const r = summarizeMiddleString(v, 1600, 800)
-            if (r.changed) {
-              argsObj[k] = r.value
-              totalBytes -= r.savedBytes
-              savedBytes += r.savedBytes
-              trimmedCount++
-            }
-          }
-        }
-      }
-    }
-  }
-  return { trimmedCount, savedChars: savedBytes, savedBytes }
+export function trimOversizedGeminiContents(contents, maxTotalBytes = 1200000, opts = {}) {
+  return planAndApplyTrim(contents, { maxTotalBytes, ...opts })
 }

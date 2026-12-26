@@ -26,6 +26,17 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return h
   }
 
+  let writeSeq = 0
+  const inferWriteDomain = (path) => {
+    const p = String(path || '').split('?')[0]
+    if (p.startsWith('/__alice/plugins/')) return 'plugins'
+    if (p.startsWith('/__alice/marketplace/')) return 'market'
+    if (p.startsWith('/__alice/decisions/')) return 'tasks'
+    if (p === '/__alice/ops/kill') return 'ops'
+    if (p === '/__alice/settings' || p === '/__alice/pin') return 'config'
+    return ''
+  }
+
   const fetchJson = async (path, opts = {}) => {
     const key = opts.cancelKey || ''
     if (key && inflightControllers.has(key)) {
@@ -34,15 +45,37 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const ac = new AbortController()
     if (key) inflightControllers.set(key, ac)
     try {
-      const hasBody = opts.body !== undefined
+      const method = String(opts.method || 'GET').toUpperCase()
+      const domain = method === 'POST' ? inferWriteDomain(path) : ''
+      let bodyPayload = opts.body
+      if (domain && bodyPayload && typeof bodyPayload === 'object' && !Array.isArray(bodyPayload)) {
+        const next = { ...bodyPayload }
+        if (next.expectedRevision === undefined && typeof store.getDomainRevision === 'function') {
+          next.expectedRevision = store.getDomainRevision(domain)
+        }
+        if (!next.idempotencyKey) {
+          next.idempotencyKey = `ui_${domain}_${Date.now()}_${++writeSeq}`
+        }
+        bodyPayload = next
+      }
+      const hasBody = bodyPayload !== undefined
       const res = await fetch(apiBase + path, {
-        method: opts.method || 'GET',
+        method,
         headers: authHeaders(hasBody),
-        body: hasBody ? JSON.stringify(opts.body) : undefined,
+        body: hasBody ? JSON.stringify(bodyPayload) : undefined,
         signal: ac.signal,
       })
       const data = await res.json().catch(() => ({ ok: false, error: 'invalid-json' }))
+      if (res.status === 409) {
+        if (domain && Number.isInteger(Number(data?.currentRevision))) {
+          store.setDomainRevision?.(domain, Number(data.currentRevision))
+        }
+        return { ok: false, conflict: true, status: 409, ...data }
+      }
       if (!res.ok && data.ok === undefined) data.ok = false
+      if (domain && data?.ok && Number.isInteger(Number(data?.revision))) {
+        store.setDomainRevision?.(domain, Number(data.revision))
+      }
       return data
     } catch (e) {
       if (e?.name === 'AbortError') return { aborted: true }
@@ -65,6 +98,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     store.state.connected = true
     store.state.aliveError = ''
     store.state.alive = d
+    if (d.revisions) store.syncRevisions?.(d.revisions)
     if (d.sseEpoch) store.state.sseEpoch = d.sseEpoch
     store.notify('alive')
     return d
@@ -79,6 +113,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const d = await fetchJson('/__alice/tasks?' + qs.toString(), { cancelKey: 'tasks' })
     if (d?.aborted || !Array.isArray(d?.tasks)) return d
     store.state.tasksSnap = d
+    if (d.revision !== undefined) store.setDomainRevision?.('tasks', d.revision, { epoch: d.epoch || '' })
     const prevSel = u.selectedTaskId
     if (!prevSel && d.tasks.length > 0) {
       store.state.ui.selectedTaskId = d.tasks[0].id
@@ -318,6 +353,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         internalHidden: Number(d.internalHidden || 0),
         ignoredPorts: d.ignoredPorts || [],
       }
+      store.setDomainRevision?.('ops', d.revision || 0)
       store.notify('ops')
     }
     return d
@@ -381,6 +417,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       const rev = Number(d.revision || 0)
       if (!force && rev < store.state.pluginsRevision) return d
       store.state.pluginsRevision = rev
+      store.setDomainRevision?.('plugins', rev)
+      if (d.revisions) store.syncRevisions?.(d.revisions)
       store.state.pluginsSnap = d
       store.notify('plugins')
       return d
@@ -392,6 +430,25 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       }
     }
   }
+
+  const refreshMarketCatalog = async () => {
+    store.state.marketLoading = true
+    store.notify('market')
+    const d = await fetchJson('/__alice/marketplace/catalog', { cancelKey: 'market-catalog' })
+    if (d?.aborted) return d
+    store.state.marketLoading = false
+    if (d?.ok) {
+      store.setDomainRevision?.('market', d.revision || 0)
+      store.state.marketSnap = d
+    }
+    store.notify('market')
+    return d
+  }
+  const installMarketPlugin = (payload = {}) => fetchJson('/__alice/marketplace/install', { method: 'POST', body: payload })
+  const enableMarketPlugin = (id) => fetchJson('/__alice/marketplace/enable', { method: 'POST', body: { id } })
+  const disableMarketPlugin = (id) => fetchJson('/__alice/marketplace/disable', { method: 'POST', body: { id } })
+  const rollbackMarketPlugin = (id, targetDigest = '') => fetchJson('/__alice/marketplace/rollback', { method: 'POST', body: { id, targetDigest } })
+  const uninstallMarketPlugin = (id) => fetchJson('/__alice/marketplace/uninstall', { method: 'POST', body: { id } })
 
   const refreshLocalModels = async () => {
     store.state.localModelsLoading = true
@@ -822,6 +879,12 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     refreshAgents,
     refreshLiveAgents,
     refreshPlugins,
+    refreshMarketCatalog,
+    installMarketPlugin,
+    enableMarketPlugin,
+    disableMarketPlugin,
+    rollbackMarketPlugin,
+    uninstallMarketPlugin,
     refreshUiManifest,
     formatError,
     toastError,

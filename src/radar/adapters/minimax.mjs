@@ -65,7 +65,8 @@ export function scanMiniMaxSessions({ minimaxSessionsDir, nowMs, pins, aliases }
         if (!e.isDirectory()) continue
         const full = join(dir, e.name)
         if (e.name.includes('-session_') || e.name.startsWith('session_')) {
-          const msgFile = join(full, 'messages.jsonl')
+          const msgCandidates = ['messages.jsonl', 'session.jsonl', 'transcript.jsonl'].map((f) => join(full, f))
+          const msgFile = msgCandidates.find((f) => existsSync(f)) || msgCandidates[0]
           const manifestFile = join(full, 'manifest.json')
           let mtime = 0
           let msgSize = 0
@@ -103,13 +104,14 @@ export function scanMiniMaxSessions({ minimaxSessionsDir, nowMs, pins, aliases }
         if (manifest?.sessionId) rawSessionId = String(manifest.sessionId)
       } catch {}
     }
+    const manifestCwd = manifest?.cwd || manifest?.workspacePath || manifest?.projectDir || manifest?.workspace || ''
     const id = 'minimax:' + rawSessionId
     let cached = mmCache.get(id)
 
     if (!cached || cached.mtime !== d.mtime || cached.msgSize !== d.msgSize) {
       let title = cached?.rawTitle || ''
-      let workspace = cached?.workspace || 'MiniMax 工作区'
-      let workspacePath = cached?.workspacePath || ''
+      let workspace = cached?.workspace || (manifestCwd ? (String(manifestCwd).replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'MiniMax 工作区') : 'MiniMax 工作区')
+      let workspacePath = cached?.workspacePath || String(manifestCwd || '')
       let lastTool = ''
       const recentTools = []
       let stateHint = 'done'

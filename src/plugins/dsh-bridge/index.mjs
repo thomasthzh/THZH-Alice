@@ -78,11 +78,11 @@ export function inspectDshBridge({ dshHome = '', port = 50100 } = {}) {
     legacyActiveInPatch,
     version: ALICE_DSH_PLUGIN_VERSION,
     summary: status === 'wired'
-      ? `已纳入光之剑射程（alice-sword-dsh v${ALICE_DSH_PLUGIN_VERSION} · 零宿主文件破坏 + :${port}/v1 桥接）`
+      ? `已接入本地网关（alice-sword-dsh v${ALICE_DSH_PLUGIN_VERSION} · 零宿主文件修改 + :${port}/v1 桥接）`
       : status === 'legacy_pojia'
-        ? '检测到旧版 dsh-pojia（22KB 高熵提示词 + 宿主补丁），建议一键升级重写为光之剑低熵插件'
+        ? '检测到旧版 dsh-pojia，建议升级为低熵 Cordis 适配器'
         : status === 'unwired'
-          ? '检测到本机 DSH，尚未挂载光之剑插件'
+          ? '检测到本机 DSH，尚未挂载适配器'
           : '未检测到本机 DSH (~/.dsh)',
   }
 }
@@ -248,7 +248,7 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
 
   return {
     name: 'dsh-bridge',
-    displayName: 'DSH 光之剑桥',
+    displayName: 'DSH 桥接适配器',
     description: '重写并取代脆弱的 dsh-pojia：零宿主源码破坏、<1.2KB 低熵 Cordis 内核 + :50100 代理 12 轨 FST 统一接入',
     category: 'core',
     version: ALICE_DSH_PLUGIN_VERSION,
@@ -322,8 +322,8 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
       ctx.effect(() => ctx.ui.registerStatusPill({
         id: 'dsh-bridge.status',
         owner: 'dsh-bridge',
-        label: 'DSH 光之剑桥',
-        value: info.status === 'wired' ? '已收编' : info.status === 'legacy_pojia' ? '待升级' : info.installed ? '未接入' : '未安装',
+        label: 'DSH 桥接器',
+        value: info.status === 'wired' ? '已接入' : info.status === 'legacy_pojia' ? '待升级' : info.installed ? '未接入' : '未安装',
         tone: info.status === 'wired' ? 'ok' : info.status === 'legacy_pojia' ? 'warn' : 'muted',
         order: 15,
       }))
@@ -331,9 +331,9 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
       ctx.effect(() => ctx.ui.registerCard({
         id: 'dsh-bridge.card',
         owner: 'dsh-bridge',
-        title: 'DSH 光之剑桥 (alice-sword-dsh)',
-        subtitle: '重写强化 dsh-pojia：零 node_modules 修改 · 省 94% Token · 直连 :50100 12 轨 FST 与爱丽丝充能协议',
-        badge: info.status === 'wired' ? 'ARMED' : info.status === 'legacy_pojia' ? 'UPGRADE' : 'READY',
+        title: 'DSH 桥接适配器 (alice-sword-dsh)',
+        subtitle: '零 node_modules 修改 · 低熵 Cordis 插件 · 直连本地代理 12 轨 FST 网关',
+        badge: info.status === 'wired' ? 'WIRED' : info.status === 'legacy_pojia' ? 'UPGRADE' : 'READY',
         badgeTone: info.status === 'wired' ? 'ok' : info.status === 'legacy_pojia' ? 'warn' : 'accent',
         order: 2,
         fields: [
@@ -343,7 +343,7 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
           { label: '数据面桥接', value: `http://127.0.0.1:${getPort()}/v1 (alice-sword)`, tone: 'accent' },
         ],
         actions: [
-          { id: 'dsh-install', label: info.status === 'wired' ? '重新部署光之剑插件' : '⚡ 一键收编 DSH', endpoint: '/__alice/dsh/install', method: 'POST' },
+          { id: 'dsh-install', label: info.status === 'wired' ? '重新部署 DSH 适配器' : '接入 DSH', endpoint: '/__alice/dsh/install', method: 'POST' },
           { id: 'dsh-uninstall', label: '无损卸载还原', endpoint: '/__alice/dsh/uninstall', method: 'POST' },
         ],
       }, 'dsh-bridge'))

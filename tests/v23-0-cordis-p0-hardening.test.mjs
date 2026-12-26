@@ -558,15 +558,17 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     assert.equal(sse2.status, 401, 'stream ticket must be one-time use')
 
     // 5f. Stop console plugin -> /__alice/safe-boot stays 200 and does NOT leak masterTok
-    const stopCon = await httpReq({ port, method: 'POST', path: '/__alice/plugins/console/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: {} })
+    const stopCon = await httpReq({ port, method: 'POST', path: '/__alice/plugins/console/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 0 } })
     assert.equal(stopCon.status, 200)
     const sb = await httpReq({ port, path: '/__alice/safe-boot' })
     assert.equal(sb.status, 200)
     assert.equal(sb.text.includes(masterTok), false, 'safe-boot must NOT leak master ipcToken')
 
-    // 5g. examples/plugin-header-guard pre-route hook: strip x-debug-trace, protect x-alice-*, inject non-protected custom header, clean unload
-    const rescan1 = await httpReq({ port, method: 'POST', path: '/__alice/plugins/rescan', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: {} })
+    // 5g. examples/plugin-header-guard pre-route hook: external plugins default stopped on rescan, then explicit start -> strip x-debug-trace, protect x-alice-*, inject non-protected custom header, clean unload
+    const rescan1 = await httpReq({ port, method: 'POST', path: '/__alice/plugins/rescan', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 1 } })
     assert.equal(rescan1.status, 200)
+    const startHg = await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/start', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 2 } })
+    assert.equal(startHg.status, 200)
     // Reload with both non-protected inject and protected x-alice-ext attempt
     const rl = await httpReq({
       port,
@@ -574,6 +576,7 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
       path: '/__alice/plugins/header-guard/reload',
       headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' },
       body: {
+        expectedRevision: 3,
         config: {
           stripHeaders: ['x-debug-trace'],
           injectHeaders: { 'x-custom-ext': 'hg-ok', 'x-alice-ext': 'must-be-blocked' },
@@ -598,7 +601,7 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     assert.equal(lastUpstreamHeaders['authorization'], 'Bearer original-auth')
 
     // Stop header-guard -> clean unload restores x-debug-trace passthrough
-    await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: {} })
+    await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 4 } })
     await httpReq({
       port,
       method: 'POST',

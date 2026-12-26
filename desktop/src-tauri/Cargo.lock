@@ -3771,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "thzh-alice-desktop"
-version = "23.1.0"
+version = "24.0.0"
 dependencies = [
  "serde",
  "serde_json",

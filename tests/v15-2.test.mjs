@@ -281,7 +281,7 @@ test('v15.2 代理集成：guardAdminWrite 415/403 加固 + 静态 Gzip/ETag/304
     const rOk = await httpReq(pPort, '/__alice/settings', {
       method: 'POST',
       headers: { 'x-alice-token': 'test-tok-v152', 'content-type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ petAnimate: true }),
+      body: JSON.stringify({ petAnimate: true, expectedRevision: 0 }),
     })
     assert.equal(rOk.status, 200)
 

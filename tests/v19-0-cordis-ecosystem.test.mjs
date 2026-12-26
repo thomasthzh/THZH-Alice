@@ -267,9 +267,20 @@ export default {
 }
 `, 'utf8')
 
-    const scanRes = JSON.parse((await reqApi('POST', '/__alice/plugins/rescan', {})).text)
+    const scanRes = JSON.parse((await reqApi('POST', '/__alice/plugins/rescan', { expectedRevision: 0 })).text)
     assert.equal(scanRes.ok, true)
     assert.deepEqual(scanRes.added, ['custom-track13'])
+
+    // v24 5A-4: 外部插件扫描后默认停用（零执行），必须显式 start 才挂载
+    const beforeStart = JSON.parse((await reqApi('GET', '/__alice/plugins')).text)
+    const extBefore = beforeStart.plugins.find((p) => p.id === 'custom-track13')
+    assert.equal(extBefore.desiredEnabled, false)
+    assert.equal(extBefore.runtimeState, 'stopped')
+    assert.equal(extBefore.loaded, false)
+    assert.equal(extBefore.filePath, '')
+    const startRes = JSON.parse((await reqApi('POST', '/__alice/plugins/custom-track13/start', { expectedRevision: 1 })).text)
+    assert.equal(startRes.ok, true)
+    assert.equal(startRes.runtimeState, 'active')
 
     // 验证 UI 清单 ETag + 304 + XSS 清洗
     const mf1 = await reqApi('GET', '/__alice/plugins/ui-manifest')
@@ -293,7 +304,7 @@ export default {
     assert.ok(shot13.text.includes('QUANTUM_VERIFIED_OK'), '跨分片 FST 宏应实时还原为 QUANTUM_VERIFIED_OK')
 
     // 4. 停用旗舰「光之剑·穿甲弹」-> 外部插件自动级联转 blocked（保留 desiredEnabled=true）；重启后自动复活！
-    const stopSword = JSON.parse((await reqApi('POST', '/__alice/plugins/sword-ap/stop', {})).text)
+    const stopSword = JSON.parse((await reqApi('POST', '/__alice/plugins/sword-ap/stop', { expectedRevision: 2 })).text)
     assert.equal(stopSword.ok, true)
     const pBlocked = JSON.parse((await reqApi('GET', '/__alice/plugins')).text)
     const extBlocked = pBlocked.plugins.find((p) => p.id === 'custom-track13')
@@ -301,21 +312,21 @@ export default {
     assert.equal(extBlocked.desiredEnabled, true)
     assert.deepEqual(extBlocked.missingDeps, ['swordAp'])
 
-    const startSword = JSON.parse((await reqApi('POST', '/__alice/plugins/sword-ap/start', {})).text)
+    const startSword = JSON.parse((await reqApi('POST', '/__alice/plugins/sword-ap/start', { expectedRevision: 3 })).text)
     assert.equal(startSword.ok, true)
     const pRevived = JSON.parse((await reqApi('GET', '/__alice/plugins')).text)
     assert.equal(pRevived.plugins.find((p) => p.id === 'custom-track13').runtimeState, 'active')
     assert.equal(pRevived.swordTracks.length, 13)
 
     // 5. GUI 皆插件热开关验收：停用 pet -> /__alice/client.js 返回 200 安全卸载桩；停用 console -> / 返回 503 Headless 但控制面永不自锁！
-    await reqApi('POST', '/__alice/plugins/pet/stop', {})
+    await reqApi('POST', '/__alice/plugins/pet/stop', { expectedRevision: 4 })
     const petStub = await reqApi('GET', '/__alice/client.js')
     assert.equal(petStub.status, 200)
     assert.match(String(petStub.headers['cache-control'] || ''), /no-store/)
     assert.match(petStub.text, /alice-plugin-pet disabled/)
     assert.match(petStub.text, /dispose/)
 
-    const stopCon = JSON.parse((await reqApi('POST', '/__alice/plugins/console/stop', {})).text)
+    const stopCon = JSON.parse((await reqApi('POST', '/__alice/plugins/console/stop', { expectedRevision: 5 })).text)
     assert.equal(stopCon.ok, true)
     const headlessRoot = await reqApi('GET', '/')
     assert.equal(headlessRoot.status, 503)
@@ -324,7 +335,7 @@ export default {
     // Headless 状态下控制面依然 200 可控，且可一键恢复 console GUI！
     const aliveHeadless = JSON.parse((await reqApi('GET', '/__alice/alive')).text)
     assert.equal(aliveHeadless.plugins.headless, true)
-    await reqApi('POST', '/__alice/plugins/console/start', {})
+    await reqApi('POST', '/__alice/plugins/console/start', { expectedRevision: 6 })
     const recoveredRoot = await reqApi('GET', '/')
     assert.equal(recoveredRoot.status, 200)
   } finally {

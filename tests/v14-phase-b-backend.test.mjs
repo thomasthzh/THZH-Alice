@@ -113,9 +113,9 @@ test('v14 Phase B: Ops 按 PID 聚合共享端口 + Worker Pool 大包卸载 + O
   // 3. Single-instance OS lease
   const dir = mkdtempSync(join(tmpdir(), 'thzh-v14-lease-'))
   try {
-    const l1 = await acquireInstanceLease({ stateDir: dir, port: 59991, getStatus: () => ({ pid: process.pid, version: '14.0.0' }) })
+    const l1 = await acquireInstanceLease({ stateDir: dir, port: 59991, authToken: 'v14-test-lease-tok', getStatus: () => ({ pid: process.pid, version: '14.0.0' }) })
     assert.equal(l1.acquired, true)
-    const l2 = await acquireInstanceLease({ stateDir: dir, port: 59991, getStatus: () => ({ pid: 99999 }) })
+    const l2 = await acquireInstanceLease({ stateDir: dir, port: 59991, authToken: 'v14-test-lease-tok', getStatus: () => ({ pid: 99999 }) })
     assert.equal(l2.acquired, false)
     assert.equal(l2.owner?.version, '14.0.0')
     l1.close()

@@ -1,14 +1,17 @@
 /**
- * THZH：上吧爱丽丝！v14 — 六道机械验收门禁 (npm run verify:all)
+ * THZH：上吧爱丽丝！v24.0 — 八道机械硬验收门禁 (npm run verify:all)
  *
- *   Gate 1: 静态代码审计（src/ui/ 零 !important、src/radar/ 零同步 git、vm.Script 编译、Micro-Bootstrap <4.5KB、零旧品牌泄露）
- *   Gate 2: 全量单元与集成测试（自动发现 tests/*.test.mjs，含 P0/P1 四方言、零 499、凭据隔离、Worker Pool 与 4-Agent 证据）
- *   Gate 3: 真实 Chromium 7 项交互硬断言 + WCAG AA 对比度 + 2× Retina 视觉回归截图 (tools/visual-audit.mjs)
- *   Gate 4: 只读零写入验证（临时目录跑 doctor CHECK 零文件写入）+ 本机 10 项体检零 FAIL + 安装器 dry-run
- *   Gate 5: 隐私金丝雀审计（检查日志与错误响应绝不泄露秘钥字段）
- *   Gate 6: 跨平台发布包构建与内容完整性校验（验证包内含 src/ui、src/radar、src/protocol、src/telemetry、src/ops、src/transport、src/runtime）
+ * Phase 5A-5 / 5B-2 硬红线：彻底废除 --skip-visual / --skip-release / --skip-perf 等一切跳测旁路！
+ *   Gate 1: 静态代码审计（零 !important、零同步 Git、vm.Script、Micro-Bootstrap <4.5KB、零旧品牌、零 PII/本机路径、proxy.mjs <=2500L、CSP、armory 零 innerHTML）
+ *   Gate 2: 全量单元与集成测试（tests/*.test.mjs，串行全过）
+ *   Gate 3: 真实 Chromium 交互硬断言 + WCAG AA 对比度 + 视觉回归截图 (tools/visual-audit.mjs)
+ *   Gate 4: 只读零写入验证 + 本机 10 项体检零 FAIL + 安装器 dry-run
+ *   Gate 5: 隐私金丝雀审计（日志与错误响应绝不泄露秘钥字段）
+ *   Gate 6: 跨平台发行包构建与内容完整性校验
+ *   Gate 7: 隔离性能门禁（61 并发 SSE + 64MiB + resolution:1 原始直方图 + P99<=20ms + 零账本漂移）
+ *   Gate 8: Streaming FST 100,000 次随机 UTF-8 字节边界 Fuzz 门禁（0 失配）
  */
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { Script } from 'node:vm'
@@ -27,7 +30,13 @@ function logGate(idx, title, ok, detail) {
   if (!ok) process.exit(1)
 }
 
-// === Gate 1: 源码静态审计 + 零 !important + 零同步 Git + vm.Script 编译 + 品牌洁净 ===
+// === Gate 0: 严禁一切 --skip-* 跳测旁路 ===
+const skipFlags = process.argv.slice(2).filter((a) => a.startsWith('--skip-'))
+if (skipFlags.length > 0) {
+  logGate(0, '严禁跳过发布门禁', false, `检测到 --skip-* 旁路参数: ${skipFlags.join(', ')}`)
+}
+
+// === Gate 1: 源码静态审计 + 零 !important + 零同步 Git + vm.Script + PII + 行数预算 + CSP ===
 {
   const bundle = getUiBundleAssets()
   const cssNoComments = bundle.css.replace(/\/\*[\s\S]*?\*\//g, '')
@@ -38,17 +47,15 @@ function logGate(idx, title, ok, detail) {
   if (typeof rendered !== 'string' || rendered.length < 10000) {
     logGate(1, 'Shadow DOM 渲染器产物校验', false, `产物异常 len=${String(rendered).length}`)
   }
-  new Script(rendered, { filename: 'verify-v14-renderer.js' })
+  new Script(rendered, { filename: 'verify-v24-renderer.js' })
 
   const hook = buildMainHookBlock(50100, 'verify-token', ROOT)
-  new Script(hook, { filename: 'verify-v14-bootstrap.js' })
+  new Script(hook, { filename: 'verify-v24-bootstrap.js' })
   const hookBytes = Buffer.byteLength(hook, 'utf8')
   if (hookBytes > 4500) {
     logGate(1, 'Micro-Bootstrap 体积上限', false, `${hookBytes}B 超出 4500B`)
   }
 
-  // 检查 src/radar/ 下严禁存在 execFileSync('git')
-  const radarFiles = []
   const walkFiles = (dir, out) => {
     for (const name of readdirSync(dir)) {
       if (['.git', 'node_modules', 'dist', 'state', 'logs', 'target'].includes(name)) continue
@@ -58,11 +65,98 @@ function logGate(idx, title, ok, detail) {
       else out.push(full)
     }
   }
+
+  const radarFiles = []
   walkFiles(join(ROOT, 'src', 'radar'), radarFiles)
   for (const rf of radarFiles) {
     const txt = readFileSync(rf, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
     if (/execFileSync\s*\(\s*['"]git['"]/.test(txt)) {
       logGate(1, '雷达零同步 Git 审计', false, `在 ${relative(ROOT, rf)} 发现同步 execFileSync('git')`)
+    }
+  }
+
+  // proxy.mjs & control-plane 行数硬预算 (proxy <= 2500L, admin-router <= 600L, sub-routers <= 250L)
+  const proxyLines = readFileSync(join(ROOT, 'src', 'proxy.mjs'), 'utf8').split(/\r?\n/).length
+  if (proxyLines > 2500) {
+    logGate(1, 'proxy.mjs 行数硬预算', false, `${proxyLines}L 超出 2500L`)
+  }
+  const routerLimits = [
+    ['src/core/control-plane/admin-router.mjs', 600],
+    ['src/core/control-plane/market-router.mjs', 250],
+    ['src/core/control-plane/task-router.mjs', 250],
+    ['src/core/control-plane/config-router.mjs', 250],
+  ]
+  for (const [rel, cap] of routerLimits) {
+    const abs = join(ROOT, rel)
+    if (!existsSync(abs)) logGate(1, '控制面子路由缺失', false, rel)
+    const n = readFileSync(abs, 'utf8').split(/\r?\n/).length
+    if (n > cap) logGate(1, `${rel} 行数硬预算`, false, `${n}L 超出 ${cap}L`)
+  }
+
+  // Tauri CSP 硬检查
+  const tauriConf = JSON.parse(readFileSync(join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'))
+  const csp = String(tauriConf?.app?.security?.csp || '')
+  if (!csp.includes("object-src 'none'") || !csp.includes("frame-ancestors 'none'")) {
+    logGate(1, 'Tauri CSP 硬策略', false, `CSP 缺少 object-src 'none' 或 frame-ancestors 'none'`)
+  }
+
+  // Armory 零 innerHTML + 全 src/ui/** 零 innerHTML / document.activeElement / infinite / 10.5px / 14.5px
+  const uiFiles = []
+  walkFiles(join(ROOT, 'src', 'ui'), uiFiles)
+  for (const uf of uiFiles) {
+    if (!/\.(?:mjs|css)$/i.test(uf)) continue
+    const txt = readFileSync(uf, 'utf8')
+    const rel = relative(ROOT, uf).replace(/\\/g, '/')
+    if (/innerHTML\s*=/.test(txt)) logGate(1, 'UI 零 innerHTML', false, `${rel} 检测到 innerHTML =`)
+    if (/document\.activeElement/.test(txt)) logGate(1, 'UI 零 document.activeElement', false, `${rel} 检测到 document.activeElement`)
+    if (/\binfinite\b/.test(txt)) logGate(1, 'UI 零 infinite 动画', false, `${rel} 检测到 infinite`)
+    if (/10\.5px|14\.5px/.test(txt)) logGate(1, 'UI 零非标字号', false, `${rel} 检测到 10.5px/14.5px`)
+  }
+  // 4-file version sync === '24.0.0' & lib.rs zero dead_code
+  const pkgJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  const cargoToml = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'Cargo.toml'), 'utf8')
+  const libRs = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'src', 'lib.rs'), 'utf8')
+  if (ALICE_VERSION !== '24.0.0' || pkgJson.version !== '24.0.0' || tauriConf.version !== '24.0.0' || !/^version\s*=\s*"24\.0\.0"/m.test(cargoToml)) {
+    logGate(1, '四处版本号单源一致', false, `proxy=${ALICE_VERSION} pkg=${pkgJson.version} tauri=${tauriConf.version}`)
+  }
+  if (/#\[allow\(dead_code\)\]/.test(libRs)) {
+    logGate(1, 'Rust lib.rs 零 dead_code 压制', false, 'desktop/src-tauri/src/lib.rs 含 #[allow(dead_code)]')
+  }
+
+  // 公开仓 PII / 硬编码本机路径扫描（排除 tests/；同时捕获转义反斜杠）
+  const piiRe = /[A-Za-z]:\\\\?Users\\\\?thoma|\/Users\/thoma|tailb8f499\.ts\.net/i
+  const piiHits = []
+  for (const sub of ['src', 'tools', 'desktop/src-tauri/src']) {
+    const subFiles = []
+    walkFiles(join(ROOT, sub), subFiles)
+    for (const full of subFiles) {
+      if (!/\.(?:mjs|js|rs|css|json)$/i.test(full)) continue
+      const rel = relative(ROOT, full).replace(/\\/g, '/')
+      if (rel === 'tools/verify-all.mjs') continue
+      if (piiRe.test(readFileSync(full, 'utf8'))) piiHits.push(rel)
+    }
+  }
+  if (piiHits.length) {
+    logGate(1, '公开仓 PII/本机路径审计', false, `发现硬编码路径或私有域名: ${piiHits.join(', ')}`)
+  }
+
+  // state/lite-size-ledger.json 脱敏、唯一性与预算硬检（若存在）
+  const ledgerPath = join(ROOT, 'state', 'lite-size-ledger.json')
+  if (existsSync(ledgerPath)) {
+    const ledgerRaw = readFileSync(ledgerPath, 'utf8')
+    if (piiRe.test(ledgerRaw) || /[A-Za-z]:\\\\?Users\\\\?/i.test(ledgerRaw)) {
+      logGate(1, 'Lite 字节账本零 PII 审计', false, 'state/lite-size-ledger.json 含本机路径 PII')
+    }
+    const ledger = JSON.parse(ledgerRaw)
+    if (Number(ledger.installerBytes || 0) > 1_530_921) {
+      logGate(1, 'Lite 字节账本红线', false, `${ledger.installerBytes}B > 1,530,921B`)
+    }
+    const seenPaths = new Set()
+    for (const e of (ledger.entries || [])) {
+      if (!e?.path || seenPaths.has(e.path)) {
+        logGate(1, 'Lite 字节账本唯一性', false, `重复或空条目: ${e?.path}`)
+      }
+      seenPaths.add(e.path)
     }
   }
 
@@ -85,7 +179,7 @@ function logGate(idx, title, ok, detail) {
   if (brandLeaks.length) {
     logGate(1, '品牌洁净审计', false, `发现旧品牌残留: ${brandLeaks.join(', ')}`)
   }
-  logGate(1, '静态审计与模块化编译', true, `0 !important, 0 sync-git, cssHash=${bundle.cssHash}, jsHash=${bundle.jsHash}, hook=${hookBytes}B`)
+  logGate(1, '静态审计与模块化编译', true, `0 !important, 0 sync-git, 0 PII, proxy=${proxyLines}L<=2500L, hook=${hookBytes}B, cssHash=${bundle.cssHash}, jsHash=${bundle.jsHash}`)
 }
 
 // === Gate 2: 全量单测与集成测试 ===
@@ -105,8 +199,8 @@ function logGate(idx, title, ok, detail) {
   }
 }
 
-// === Gate 3: 真实 Chromium 7 项交互硬断言 + WCAG AA + 2× 视觉截图 ===
-if (!process.argv.includes('--skip-visual')) {
+// === Gate 3: 真实 Chromium 交互硬断言 + WCAG AA + 视觉截图（不可跳过） ===
+{
   try {
     const out = execFileSync(process.execPath, [join(ROOT, 'tools', 'visual-audit.mjs')], {
       cwd: ROOT,
@@ -120,7 +214,7 @@ if (!process.argv.includes('--skip-visual')) {
     if (out.includes('"overlapSendBtn":true')) {
       logGate(3, 'Chromium 交互与视觉回归', false, 'HUD 遮挡了发送按钮')
     }
-    logGate(3, 'Chromium 7 项交互硬断言与 WCAG AA', true, '零报错、零溢出、零 /alive 轮询、IME/锁定/ShadowDOM 全过')
+    logGate(3, 'Chromium 交互硬断言与 WCAG AA', true, '零报错、零溢出、零 /alive 轮询、IME/锁定/ShadowDOM 全过')
   } catch (e) {
     if (e.stdout) process.stdout.write(String(e.stdout))
     if (e.stderr) process.stderr.write(String(e.stderr))
@@ -130,7 +224,7 @@ if (!process.argv.includes('--skip-visual')) {
 
 // === Gate 4: 只读零写入验证 + 安装器 dry-run + 10 项体检零 FAIL ===
 {
-  const dryDir = mkdtempSync(join(tmpdir(), 'thzh-v14-readonly-'))
+  const dryDir = mkdtempSync(join(tmpdir(), 'thzh-v24-readonly-'))
   try {
     await runDoctor({ fix: false, stateDir: dryDir })
     const created = readdirSync(dryDir)
@@ -155,7 +249,7 @@ if (!process.argv.includes('--skip-visual')) {
   if (fails.length) {
     logGate(4, '10 项核心体检', false, fails.map((f) => `${f.title}: ${f.detail}`).join(' | '))
   }
-  logGate(4, '只读零写入与 10 项体检', true, `CHECK 零写入验证通过，10 项体检零 FAIL`)
+  logGate(4, '只读零写入与 10 项体检', true, 'CHECK 零写入验证通过，10 项体检零 FAIL')
 }
 
 // === Gate 5: 隐私金丝雀与日志脱敏静态检查 ===
@@ -168,11 +262,11 @@ if (!process.argv.includes('--skip-visual')) {
   logGate(5, '隐私金丝雀与脱敏审计', true, '凭据与提示词原文零落盘、零日志泄露')
 }
 
-// === Gate 6: 跨平台发行包构建与关键子目录完备性校验 ===
-if (!process.argv.includes('--skip-release')) {
+// === Gate 6: 跨平台发行包构建与关键子目录完备性校验（不可跳过） ===
+{
   try {
     execFileSync(process.execPath, [join(ROOT, 'tools', 'build-release.mjs')], { cwd: ROOT, stdio: 'inherit' })
-    const requiredSubdirs = ['src/ui', 'src/radar', 'src/protocol', 'src/telemetry', 'src/ops', 'src/transport', 'src/runtime', 'src/kernel', 'src/plugins']
+    const requiredSubdirs = ['src/ui', 'src/radar', 'src/protocol', 'src/telemetry', 'src/ops', 'src/transport', 'src/runtime', 'src/kernel', 'src/plugins', 'src/core/data-plane']
     for (const sub of requiredSubdirs) {
       if (readdirSync(join(ROOT, sub)).length === 0) {
         logGate(6, '发行包目录完整性', false, `${sub} 为空`)
@@ -184,4 +278,65 @@ if (!process.argv.includes('--skip-release')) {
   }
 }
 
-console.log(`\n=== ALL 6 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)
+// === Gate 7: 隔离性能门禁（61 并发 SSE + 64MiB + resolution:1 原始直方图 + 零账本漂移） ===
+{
+  try {
+    const out = execFileSync(process.execPath, [join(ROOT, 'tools', 'perf-gate.mjs')], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    process.stdout.write(out)
+    const m = out.match(/PERF_GATE_JSON=(\{[^\r\n]+\})/)
+    if (!m) logGate(7, '隔离性能门禁', false, '缺少 PERF_GATE_JSON 输出')
+    const data = JSON.parse(m[1])
+    if (!data.ok) logGate(7, '隔离性能门禁', false, `门禁未通过: ${m[1]}`)
+    logGate(7, '隔离性能门禁', true, `61流+64MiB drift=0 P99=${data.eventLoopP99Ms}ms TTFT-P95=${data.ttftP95Ms}ms`)
+  } catch (e) {
+    if (e.stdout) process.stdout.write(String(e.stdout))
+    if (e.stderr) process.stderr.write(String(e.stderr))
+    logGate(7, '隔离性能门禁', false, e.message)
+  }
+}
+
+// === Gate 8: Streaming FST 100,000 次随机 UTF-8 字节边界 Fuzz 门禁 ===
+{
+  try {
+    const out = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-streaming-fst.mjs')], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    process.stdout.write(out)
+    const m = out.match(/FST_FUZZ_JSON=(\{[^\r\n]+\})/)
+    if (!m) logGate(8, 'Streaming FST 100k Fuzz 门禁', false, '缺少 FST_FUZZ_JSON 输出')
+    const data = JSON.parse(m[1])
+    if (!data.ok || data.cases < 100000 || data.mismatches !== 0 || data.sseMismatches !== 0) {
+      logGate(8, 'Streaming FST 100k Fuzz 门禁', false, `Fuzz 未通过: ${m[1]}`)
+    }
+    logGate(8, 'Streaming FST 100k Fuzz 门禁', true, `${data.cases} UTF-8 splits + ${data.sseCases} SSE splits, 0 mismatches (${data.elapsedMs}ms)`)
+  } catch (e) {
+    if (e.stdout) process.stdout.write(String(e.stdout))
+    if (e.stderr) process.stderr.write(String(e.stderr))
+    logGate(8, 'Streaming FST 100k Fuzz 门禁', false, e.message)
+  }
+}
+
+// === Gate 9: S6 离线专项取证（光学图标 + 短尾滞留 + Cordis Fuzz + 市场出口 + 3/3 反例自证） ===
+{
+  try {
+    const ic = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-icons.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const ret = execFileSync(process.execPath, ['--expose-gc', join(ROOT, 'tools', 'verify-retention.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const cf = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-cordis-fuzz.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const me = execFileSync(process.execPath, [join(ROOT, 'tools', 'verify-market-egress.mjs')], { cwd: ROOT, encoding: 'utf8' })
+    const ce = execFileSync(process.execPath, [join(ROOT, 'tools', 'visual-audit.mjs'), '--verify-counterexamples'], { cwd: ROOT, encoding: 'utf8' })
+    process.stdout.write(ic + ret + cf + me + ce)
+    logGate(9, 'S6 离线专项取证与 3/3 反例自证', true, 'icons/retention/cordis-fuzz/market-egress/counterexamples 全部通过')
+  } catch (e) {
+    if (e.stdout) process.stdout.write(String(e.stdout))
+    if (e.stderr) process.stderr.write(String(e.stderr))
+    logGate(9, 'S6 离线专项取证与 3/3 反例自证', false, e.message)
+  }
+}
+
+console.log(`\n=== ALL 9 VERIFY GATES PASSED FOR THZH-ALICE v${ALICE_VERSION} ===`)

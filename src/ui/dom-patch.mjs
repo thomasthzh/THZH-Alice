@@ -36,7 +36,82 @@ export function fmtTimeShort(ms) {
   return `${hh}:${mm}:${ss}`
 }
 
-/** 严格的异步剪贴板复制（必 await 且提供安全降级，绝不静默假装成功） */
+export function getDeepActiveElement(root = (typeof document !== 'undefined' ? document : null)) {
+  if (!root) return null
+  const start = typeof root.getRootNode === 'function' ? root.getRootNode() : root
+  const doc = typeof document !== 'undefined' ? document : null
+  let cur = start?.activeElement || (doc ? doc['activeElement'] : null)
+  const seen = new Set()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const inner = cur.shadowRoot?.activeElement
+    if (!inner) break
+    cur = inner
+  }
+  return cur || null
+}
+
+export function getEventTarget(e) {
+  return (typeof e?.composedPath === 'function' ? e.composedPath()[0] : null) || e?.target || null
+}
+
+export function isEditingSubtree(container, root = (typeof document !== 'undefined' ? document : null)) {
+  if (!container) return false
+  const active = getDeepActiveElement(root)
+  if (!active || !container.contains?.(active)) return false
+  const tag = String(active.tagName || '').toUpperCase()
+  return tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(active.isContentEditable) || active.getAttribute?.('contenteditable') === 'true'
+}
+
+export function createImeGuard() {
+  const states = new WeakMap()
+  const getState = (target) => {
+    let st = states.get(target)
+    if (!st) {
+      st = { composing: false, endedAt: 0 }
+      states.set(target, st)
+    }
+    return st
+  }
+  const attach = (target) => {
+    if (!target || typeof target.addEventListener !== 'function') return () => {}
+    const onStart = () => { const st = getState(target); st.composing = true }
+    const onEnd = () => { const st = getState(target); st.composing = false; st.endedAt = Date.now() }
+    target.addEventListener('compositionstart', onStart)
+    target.addEventListener('compositionend', onEnd)
+    return () => {
+      target.removeEventListener('compositionstart', onStart)
+      target.removeEventListener('compositionend', onEnd)
+    }
+  }
+  const isComposing = (target) => Boolean(target && states.get(target)?.composing)
+  const isPostCompositionEnter = (target, e) => {
+    if (!e) return false
+    if (e.isComposing || e.keyCode === 229 || isComposing(target)) return true
+    if (e.key === 'Enter') {
+      const endedAt = target ? (states.get(target)?.endedAt || 0) : 0
+      if (endedAt > 0 && Date.now() - endedAt < 50) return true
+    }
+    return false
+  }
+  return { attach, isComposing, isPostCompositionEnter }
+}
+
+/** Parse trusted static SVG markup into a safe DOM Node (zero .innerHTML assignment). */
+export function svgEl(svgMarkup) {
+  const fallback = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  if (!svgMarkup || typeof DOMParser !== 'function') return fallback()
+  try {
+    const doc = new DOMParser().parseFromString(String(svgMarkup), 'image/svg+xml')
+    const elNode = doc?.documentElement
+    if (!elNode || String(elNode.nodeName || '').toLowerCase() === 'parsererror') return fallback()
+    return document.importNode(elNode, true)
+  } catch {
+    return fallback()
+  }
+}
+
+/** 严格安全的异步剪贴板复制（必 await 且提供安全降级，绝不静默假装成功） */
 export async function copyTextSafe(text) {
   const s = String(text ?? '')
   try {
@@ -188,15 +263,17 @@ export function patchKeyedList(container, items, getKey, createNode, updateNode)
     if (!node) {
       node = createNode(item, i)
       node.dataset.alKey = key
+      updateNode(node, item, i)
+    } else if (!isEditingSubtree(node, container)) {
+      updateNode(node, item, i)
     }
-    updateNode(node, item, i)
     orderedNodes.push(node)
   }
 
-  // 删除不在目标列表的旧节点（含非 keyed 占位节点）
+  // 删除不在目标列表的旧节点（含非 keyed 占位节点，但保护正在输入编辑的子树）
   for (const child of Array.from(container.children)) {
     const k = child.dataset?.alKey
-    if (k === undefined || !nextKeys.has(k)) {
+    if ((k === undefined || !nextKeys.has(k)) && !isEditingSubtree(child, container)) {
       container.removeChild(child)
     }
   }

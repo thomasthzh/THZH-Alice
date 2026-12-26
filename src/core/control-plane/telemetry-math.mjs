@@ -3,7 +3,40 @@
  *
  * 从 src/proxy.mjs 原样抽离，确保与既有导出 100% 等价、零行为漂移。
  */
+import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { localDateKey } from '../../state-store.mjs'
+
+/**
+ * v24 5A-1 原始精度事件循环延迟探针（默认 resolution: 1ms，严禁降精度美化 P99）
+ */
+export function createEventLoopProbe({ resolution = 1, windowMs = 60_000 } = {}) {
+  const monitor = monitorEventLoopDelay({ resolution: Math.max(1, Number(resolution) || 1) })
+  monitor.enable()
+  let lastP99Ms = 0
+  const timer = setInterval(() => {
+    const snap = Number((monitor.percentile(99) / 1e6).toFixed(2))
+    if (Number.isFinite(snap)) lastP99Ms = snap
+    monitor.reset()
+  }, Math.max(5000, Number(windowMs) || 60_000))
+  timer.unref?.()
+
+  const getP99Ms = () => {
+    const cur = Number((monitor.percentile(99) / 1e6).toFixed(2))
+    return Number.isFinite(cur) && cur > 0 ? cur : lastP99Ms
+  }
+  const getStats = () => ({
+    resolutionMs: Math.max(1, Number(resolution) || 1),
+    p50Ms: Number((monitor.percentile(50) / 1e6).toFixed(2)),
+    p95Ms: Number((monitor.percentile(95) / 1e6).toFixed(2)),
+    p99Ms: getP99Ms(),
+    maxMs: Number((monitor.max / 1e6).toFixed(2)),
+  })
+  const close = () => {
+    clearInterval(timer)
+    try { monitor.disable() } catch {}
+  }
+  return { getP99Ms, getStats, reset: () => monitor.reset(), close }
+}
 
 /** 语义版本比较：a > b 返回 1，相等返回 0，a < b 返回 -1 */
 export function compareSemver(a = '0.0.0', b = '0.0.0') {
@@ -23,15 +56,16 @@ export function compareSemver(a = '0.0.0', b = '0.0.0') {
  * 精准估算等价 API 费用、KV-Cache 省流金额与上下文窗口压力。
  */
 export const MODEL_PRICING_TABLE = [
-  { re: /opus|claude.*5|claude.*4/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
+  { re: /opus|claude.*(?:5|4)/i, inPerM: 15.0, cachePerM: 1.5, outPerM: 75.0, ctxLimit: 200000 },
   { re: /sonnet/i, inPerM: 3.0, cachePerM: 0.3, outPerM: 15.0, ctxLimit: 200000 },
   { re: /gpt-6\.[12]-sol/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 500000 },
-  { re: /gpt-6\.3-astra|astra|codex|gpt-6|gpt-5|o3|o4/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
-  { re: /minimax-m4|minimax-m3/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
+  { re: /gpt-6\.3-astra|astra|codex/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
+  { re: /\bo3-pro\b|\bo3\b|\bo4\b|gpt-[56]/i, inPerM: 2.5, cachePerM: 0.25, outPerM: 10.0, ctxLimit: 272000 },
+  { re: /minimax-m[34]/i, inPerM: 0.8, cachePerM: 0.08, outPerM: 3.2, ctxLimit: 204800 },
   { re: /gemini-helium(?:-high)?/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /gemini-4-neon/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
-  { re: /neon|pro|ultra/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
   { re: /carbon|hydrogen|flash/i, inPerM: 0.5, cachePerM: 0.05, outPerM: 3.0, ctxLimit: 1000000 },
+  { re: /\b(?:neon|pro|ultra)\b/i, inPerM: 2.0, cachePerM: 0.2, outPerM: 12.0, ctxLimit: 1000000 },
 ]
 
 export const DEFAULT_PRICING = { inPerM: 1.25, cachePerM: 0.125, outPerM: 10.0, ctxLimit: 1000000 }

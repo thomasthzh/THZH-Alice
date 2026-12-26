@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { findChromiumExe, launchCdpBrowser } from './cdp-browser.mjs'
 
 const require = createRequire(import.meta.url)
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -16,27 +17,16 @@ const ROOT = join(HERE, '..')
 const ASSETS = join(ROOT, 'assets')
 const SVG_PATH = join(ASSETS, 'icon.svg')
 
-function loadPlaywright() {
+function tryLoadPlaywright() {
   const cands = [
+    process.env.PLAYWRIGHT_CORE_PATH || '',
     'playwright-core',
-    'Z:\\Users\\thoma\\node_modules\\playwright-core\\index.js',
     join(ROOT, 'node_modules', 'playwright-core', 'index.js'),
-  ]
+  ].filter(Boolean)
   for (const c of cands) {
     try { return require(c) } catch {}
   }
-  throw new Error('playwright-core not found')
-}
-
-function findChromiumExe() {
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  ]
-  return candidates.find((p) => p && existsSync(p))
+  return null
 }
 
 /** 打包原生多分辨率 Windows ICO（内嵌 PNG 帧：16 / 32 / 48 / 256） */
@@ -79,16 +69,45 @@ function buildIcns(entries) {
   return Buffer.concat([fileHdr, ...chunks])
 }
 
-const { chromium } = loadPlaywright()
+function extractIco256Png(icoPath) {
+  if (!existsSync(icoPath)) return null
+  try {
+    const buf = readFileSync(icoPath)
+    if (buf.length < 6) return null
+    const count = buf.readUInt16LE(4)
+    for (let i = 0; i < count; i++) {
+      const base = 6 + i * 16
+      if (base + 16 > buf.length) break
+      const w = buf.readUInt8(base) === 0 ? 256 : buf.readUInt8(base)
+      const h = buf.readUInt8(base + 1) === 0 ? 256 : buf.readUInt8(base + 1)
+      const size = buf.readUInt32LE(base + 8)
+      const offset = buf.readUInt32LE(base + 12)
+      if (w === 256 && h === 256 && offset + size <= buf.length) {
+        return buf.subarray(offset, offset + size)
+      }
+    }
+  } catch {}
+  return null
+}
+
+const pw = tryLoadPlaywright()
 const svgContent = readFileSync(SVG_PATH, 'utf8')
-const dataUri = 'data:image/svg+xml;base64,' + Buffer.from(svgContent, 'utf8').toString('base64')
-const browser = await chromium.launch({ headless: true, executablePath: findChromiumExe() })
+const svg16Path = join(ASSETS, 'icon-16.svg')
+const svg32Path = join(ASSETS, 'icon-32.svg')
+const svgToUri = (raw) => 'data:image/svg+xml;base64,' + Buffer.from(raw, 'utf8').toString('base64')
+const dataUri = svgToUri(svgContent)
+const dataUri16 = existsSync(svg16Path) ? svgToUri(readFileSync(svg16Path, 'utf8')) : dataUri
+const dataUri32 = existsSync(svg32Path) ? svgToUri(readFileSync(svg32Path, 'utf8')) : dataUri
+const browser = pw
+  ? await pw.chromium.launch({ headless: true, executablePath: findChromiumExe() })
+  : await launchCdpBrowser({ headless: true, executablePath: findChromiumExe() })
 
 try {
   const pngBySize = new Map()
   for (const size of [16, 32, 48, 128, 256, 512]) {
+    const uri = size === 16 ? dataUri16 : (size === 32 ? dataUri32 : dataUri)
     const page = await browser.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 })
-    await page.setContent(`<!doctype html><html><body style="margin:0;padding:0;background:transparent;overflow:hidden"><img src="${dataUri}" width="${size}" height="${size}" style="display:block"/></body></html>`)
+    await page.setContent(`<!doctype html><html><body style="margin:0;padding:0;background:transparent;overflow:hidden"><img src="${uri}" width="${size}" height="${size}" style="display:block"/></body></html>`)
     const png = await page.screenshot({ omitBackground: true, type: 'png' })
     pngBySize.set(size, png)
     await page.close()
@@ -96,7 +115,20 @@ try {
 
   writeFileSync(join(ASSETS, 'icon-512.png'), pngBySize.get(512))
   writeFileSync(join(ASSETS, 'icon-256.png'), pngBySize.get(256))
-  writeFileSync(join(ASSETS, 'icon.ico'), buildIco([16, 32, 48, 256].map((size) => ({ size, png: pngBySize.get(size) }))))
+  const icoPath = join(ASSETS, 'icon.ico')
+  let icoBuf = buildIco([16, 32, 48, 256].map((size) => ({ size, png: pngBySize.get(size) })))
+  if (icoBuf.length > 22507) {
+    const prev256 = extractIco256Png(icoPath)
+    if (prev256) {
+      icoBuf = buildIco([
+        { size: 16, png: pngBySize.get(16) },
+        { size: 32, png: pngBySize.get(32) },
+        { size: 48, png: pngBySize.get(48) },
+        { size: 256, png: prev256 },
+      ])
+    }
+  }
+  writeFileSync(icoPath, icoBuf)
   writeFileSync(join(ASSETS, 'icon.icns'), buildIcns([
     { type: 'ic07', png: pngBySize.get(128) },
     { type: 'ic08', png: pngBySize.get(256) },

@@ -7,9 +7,13 @@
  *  - 新进程拿到 EADDRINUSE 时可直接通过该 IPC 通道查询在位主进程的 PID、版本与活跃流计数。
  */
 import net from 'node:net'
-import { createHash, timingSafeEqual } from 'node:crypto'
-import { chmodSync, lstatSync, rmSync } from 'node:fs'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+
+function hmacHex(key, msg) {
+  return createHmac('sha256', String(key)).update(String(msg), 'utf8').digest('hex')
+}
 
 function safeTokenEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8')
@@ -41,8 +45,9 @@ function safeUnlinkMatchingSocket(filePath, expectedStat = null) {
   }
 }
 
-export function buildLeaseEndpoint(stateDir, port) {
-  const hash = createHash('sha256').update(`${stateDir}:${port}`).digest('hex').slice(0, 12)
+export function buildLeaseEndpoint(stateDir, port, scope = '') {
+  const key = scope ? `${stateDir}:${port}:${scope}` : `${stateDir}:${port}`
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 12)
   if (process.platform === 'win32') {
     return `\\\\.\\pipe\\thzh-alice-${hash}`
   }
@@ -53,19 +58,47 @@ export function probeLeaseOwner(endpoint, timeoutMs = 600, authToken = '') {
   return new Promise((resolve) => {
     const sock = net.createConnection(endpoint)
     let buf = ''
+    let clientNonce = ''
+    let serverNonce = ''
+    let challengeReplied = false
     const timer = setTimeout(() => { try { sock.destroy() } catch {}; resolve(null) }, timeoutMs)
     timer.unref?.()
-    if (authToken) {
-      sock.once('connect', () => {
-        try { sock.write(JSON.stringify({ authToken }) + '\n') } catch {}
-      })
+
+    const finish = (val) => {
+      clearTimeout(timer)
+      try { sock.end() } catch {}
+      resolve(val)
     }
+
     sock.on('data', (c) => {
       buf += c.toString('utf8')
-      if (buf.includes('\n')) {
-        clearTimeout(timer)
-        try { sock.end() } catch {}
-        try { resolve(JSON.parse(buf.trim())) } catch { resolve(null) }
+      let nl = buf.indexOf('\n')
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (!line) continue
+        let msg = null
+        try { msg = JSON.parse(line) } catch { return finish(null) }
+
+        if (typeof msg?.challenge === 'string' && !challengeReplied) {
+          if (!authToken) {
+            return finish({ error: 'unauthorized' })
+          }
+          challengeReplied = true
+          serverNonce = msg.challenge
+          clientNonce = randomBytes(16).toString('hex')
+          const mac = hmacHex(authToken, `${serverNonce}:${clientNonce}`)
+          try { sock.write(JSON.stringify({ clientNonce, mac }) + '\n') } catch { return finish(null) }
+          continue
+        }
+        if (authToken && challengeReplied && !msg?.error) {
+          const expectedServerMac = hmacHex(authToken, `${clientNonce}:${serverNonce}:${msg?.pid ?? ''}`)
+          if (!safeTokenEqual(String(msg?.serverMac || ''), expectedServerMac)) {
+            return finish({ error: 'invalid-server-hmac' })
+          }
+        }
+        return finish(msg)
       }
     })
     sock.on('error', () => { clearTimeout(timer); resolve(null) })
@@ -76,9 +109,15 @@ export function probeLeaseOwner(endpoint, timeoutMs = 600, authToken = '') {
   })
 }
 
-export async function acquireInstanceLease({ stateDir, port, getStatus, authToken = '' }) {
-  const endpoint = buildLeaseEndpoint(stateDir, port)
-  const expectedToken = String(authToken || '')
+export async function acquireInstanceLease({ stateDir, port, getStatus, authToken = '', scope = '' }) {
+  const endpoint = buildLeaseEndpoint(stateDir, port, scope)
+  let expectedToken = String(authToken || '').trim()
+  if (!expectedToken && stateDir) {
+    try {
+      const tokFile = join(stateDir, 'alice-ipc.token')
+      if (existsSync(tokFile)) expectedToken = readFileSync(tokFile, 'utf8').trim()
+    } catch {}
+  }
   let ownedSocketStat = null
 
   // 若 Unix Socket 文件残留但无活进程，按 inode 校验安全清理陈旧套接字，防并发竞态误删新主进程套接字
@@ -97,20 +136,13 @@ export async function acquireInstanceLease({ stateDir, port, getStatus, authToke
   }
 
   return new Promise((resolve) => {
-    const respondStatus = (sock) => {
-      try {
-        const info = typeof getStatus === 'function' ? getStatus() : { pid: process.pid }
-        sock.end(JSON.stringify(info) + '\n')
-      } catch {
-        try { sock.end() } catch {}
-      }
-    }
-
     const srv = net.createServer((sock) => {
       if (!expectedToken) {
-        respondStatus(sock)
+        // Fail-closed: never downgrade to unauthenticated plaintext status disclosure
+        try { sock.end(JSON.stringify({ error: 'unauthorized' }) + '\n') } catch {}
         return
       }
+      const serverNonce = randomBytes(16).toString('hex')
       let buf = ''
       let settled = false
       const authTimer = setTimeout(() => {
@@ -120,6 +152,8 @@ export async function acquireInstanceLease({ stateDir, port, getStatus, authToke
       }, 500)
       authTimer.unref?.()
       sock.on('error', () => { clearTimeout(authTimer) })
+      // Mutual HMAC-SHA256 challenge-response handshake
+      try { sock.write(JSON.stringify({ challenge: serverNonce }) + '\n') } catch {}
       sock.on('data', (chunk) => {
         if (settled) return
         buf += chunk.toString('utf8')
@@ -134,18 +168,25 @@ export async function acquireInstanceLease({ stateDir, port, getStatus, authToke
         settled = true
         clearTimeout(authTimer)
         const line = buf.slice(0, nl).trim()
-        let provided = ''
-        try {
-          const parsed = JSON.parse(line)
-          provided = typeof parsed?.authToken === 'string' ? parsed.authToken : ''
-        } catch {
-          provided = line
-        }
-        if (!safeTokenEqual(provided, expectedToken)) {
-          try { sock.end(JSON.stringify({ error: 'unauthorized' }) + '\n') } catch {}
+        let parsed = null
+        try { parsed = JSON.parse(line) } catch {}
+        if (parsed && typeof parsed.clientNonce === 'string' && typeof parsed.mac === 'string') {
+          const expectedMac = hmacHex(expectedToken, `${serverNonce}:${parsed.clientNonce}`)
+          if (!safeTokenEqual(parsed.mac, expectedMac)) {
+            try { sock.end(JSON.stringify({ error: 'unauthorized' }) + '\n') } catch {}
+            return
+          }
+          try {
+            const info = typeof getStatus === 'function' ? getStatus() : { pid: process.pid }
+            const serverMac = hmacHex(expectedToken, `${parsed.clientNonce}:${serverNonce}:${info?.pid ?? ''}`)
+            sock.end(JSON.stringify({ ...info, serverMac }) + '\n')
+          } catch {
+            try { sock.end() } catch {}
+          }
           return
         }
-        respondStatus(sock)
+        // Reject raw unauthenticated or non-HMAC payloads
+        try { sock.end(JSON.stringify({ error: 'unauthorized' }) + '\n') } catch {}
       })
     })
     srv.unref()

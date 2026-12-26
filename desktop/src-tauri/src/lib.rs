@@ -39,7 +39,7 @@ struct AliveInfo {
     #[serde(default)]
     pid: u32,
     #[serde(default)]
-    active: u32,
+    active: Option<u32>,
     #[serde(default)]
     name: String,
 }
@@ -167,6 +167,23 @@ mod win_job {
                 ok != 0
             }
         }
+
+        pub fn disarm_kill_on_close(&self) -> bool {
+            if self.handle == 0 {
+                return false;
+            }
+            unsafe {
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = 0;
+                let ok = SetInformationJobObject(
+                    self.handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                ok != 0
+            }
+        }
     }
 
     impl Drop for SidecarJob {
@@ -193,6 +210,10 @@ mod win_job {
         pub fn assign_pid(&self, _pid: u32) -> bool {
             false
         }
+
+        pub fn disarm_kill_on_close(&self) -> bool {
+            false
+        }
     }
 }
 
@@ -205,6 +226,10 @@ struct CoreState {
     data_dir: PathBuf,
     runtime: Option<RuntimeSpec>,
     job: Option<SidecarJob>,
+}
+
+fn should_send_shutdown(active: Option<u32>) -> bool {
+    active == Some(0)
 }
 
 fn semver_lt(a: &str, b: &str) -> bool {
@@ -606,9 +631,10 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
         CoreProbe::ForeignListener => return CoreProbe::ForeignListener,
         // 同版本或更高版本已在线：安全无感附着
         CoreProbe::VerifiedAlice(info) => return CoreProbe::VerifiedAlice(info),
-        // 旧版本在线：仅当无活跃流 (active == 0) 且持有合法 token 时优雅停机并平滑升级
+        // 旧版本在线：仅当明确确认无活跃流 (active == Some(0)) 且持有合法 token 时优雅停机并平滑升级
+        // 缺字段 (None) 或未知活性绝不误判空闲！
         CoreProbe::LegacyAlice(info) => {
-            if info.active > 0 {
+            if info.active != Some(0) {
                 return CoreProbe::LegacyAlice(info);
             }
             let tokens = if let Ok(g) = state.lock() {
@@ -649,12 +675,11 @@ fn ensure_core_running(state: &Arc<Mutex<CoreState>>) -> CoreProbe {
     }
     if let Some(ref rt) = guard.runtime {
         let port_str = ALICE_PORT.to_string();
-        let parent_pid_str = std::process::id().to_string();
         if let Ok(child) = spawn_runtime(
             rt,
             &guard.root_dir,
             &guard.data_dir,
-            &["--serve", "--port", &port_str, "--parent-pid", &parent_pid_str],
+            &["--supervisor", "--port", &port_str],
         ) {
             if let Some(ref job) = guard.job {
                 let _ = job.assign_pid(child.id());
@@ -676,12 +701,23 @@ fn shutdown_owned_core(state: &Arc<Mutex<CoreState>>) {
     if !guard.spawned_by_us {
         return;
     }
-    // 发送 token 前先确认端口仍是已验证的 Alice Core
-    if matches!(probe_alice_core(ALICE_PORT), CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
-        let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
-        if !token.is_empty() {
-            let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown?force=1", &token);
+    // 发送 token 前先确认端口仍是已验证的 Alice Core；若有在途活跃流或活性未知 (None)，绝不强杀、绝不发 /shutdown！
+    match probe_alice_core(ALICE_PORT) {
+        CoreProbe::VerifiedAlice(ref info) | CoreProbe::LegacyAlice(ref info) => {
+            if !should_send_shutdown(info.active) {
+                if let Some(ref job) = guard.job {
+                    let _ = job.disarm_kill_on_close();
+                }
+                guard.child = None;
+                guard.spawned_by_us = false;
+                return;
+            }
+            let token = read_primary_ipc_token(&guard.data_dir, &guard.root_dir);
+            if !token.is_empty() {
+                let _ = post_alice_ipc(ALICE_PORT, "/__alice/shutdown", &token);
+            }
         }
+        _ => {}
     }
     if let Some(ref mut child) = guard.child {
         let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_DRAIN_MS);
@@ -715,10 +751,13 @@ fn show_main_window(app: &AppHandle) {
 
 fn format_probe_status(probe: &CoreProbe) -> (String, String) {
     match probe {
-        CoreProbe::VerifiedAlice(info) => (
-            format!("● 内核在线 v{} · {} 活跃流 (PID {})", info.version, info.active, info.pid),
-            format!("THZH：上吧爱丽丝！ v{} · 代理在线 (:50100)", info.version),
-        ),
+        CoreProbe::VerifiedAlice(info) => {
+            let act = info.active.map(|n| n.to_string()).unwrap_or_else(|| "?".to_string());
+            (
+                format!("● 内核在线 v{} · {} 活跃流 (PID {})", info.version, act, info.pid),
+                format!("THZH：上吧爱丽丝！ v{} · 代理在线 (:50100)", info.version),
+            )
+        }
         CoreProbe::LegacyAlice(info) => (
             format!("◐ 旧版内核 v{} 运行中 (待空闲升级 v{})", info.version, APP_VERSION),
             format!("THZH：上吧爱丽丝！ · 附着旧核 v{} (:50100)", info.version),
@@ -778,11 +817,11 @@ pub fn run() {
                 None::<&str>,
             )?;
             let sep0 = PredefinedMenuItem::separator(app)?;
-            let open_item = MenuItem::with_id(app, "open", "打开爱丽丝指挥舱", true, None::<&str>)?;
-            let armory_item = MenuItem::with_id(app, "armory", "打开武装舱 · 插件生态 (#armory)", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "打开爱丽丝控制台", true, None::<&str>)?;
+            let armory_item = MenuItem::with_id(app, "armory", "打开插件中心 (#armory)", true, None::<&str>)?;
             let browser_item = MenuItem::with_id(app, "browser", "在浏览器中打开 (:50100)", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let wire_all_item = MenuItem::with_id(app, "wire_all", "⚡ 一键打通全机 Agent (Anti/Codex/DSH)", true, None::<&str>)?;
+            let wire_all_item = MenuItem::with_id(app, "wire_all", "一键配置本机 Agent 接入 (Anti/Codex/DSH)", true, None::<&str>)?;
             let reload_item = MenuItem::with_id(app, "reload", "热重载内核与低熵帧", true, None::<&str>)?;
             let restart_item = MenuItem::with_id(app, "restart", "重启本地内核 (:50100)", true, None::<&str>)?;
             let inject_item = MenuItem::with_id(app, "inject", "深度注入 Antigravity & Codex (ASAR)", true, None::<&str>)?;
@@ -829,7 +868,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::with_id("thzh-alice-tray")
                 .menu(&tray_menu)
-                .tooltip(format!("THZH：上吧爱丽丝！ v{} · 全链路常开击穿 (:50100)", APP_VERSION))
+                .tooltip(format!("THZH：上吧爱丽丝！ v{} · 本地代理在线 (:50100)", APP_VERSION))
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -867,16 +906,16 @@ pub fn run() {
                         let st = tray_state.clone();
                         let s_item = status_item_menu.clone();
                         std::thread::spawn(move || {
-                            let _ = s_item.set_text("⚡ 正在全员接管 Antigravity / Codex / DSH...");
+                            let _ = s_item.set_text("正在配置本机 Agent 接入 (Antigravity / Codex / DSH)...");
                             let probe = ensure_core_running(&st);
                             if matches!(probe, CoreProbe::VerifiedAlice(_) | CoreProbe::LegacyAlice(_)) {
                                 if let Ok(g) = st.lock() {
                                     let tok = read_primary_ipc_token(&g.data_dir, &g.root_dir);
                                     let ok = post_alice_ipc(ALICE_PORT, "/__alice/agents/wire-all", &tok);
                                     let _ = s_item.set_text(if ok {
-                                        "● 光之剑已完成全机 Agent 接管"
+                                        "● 已完成本机 Agent 接入配置"
                                     } else {
-                                        "⚠ 全员接管未授权，请打开指挥舱操作"
+                                        "⚠ 本机 Agent 接入未授权，请打开控制台操作"
                                     });
                                 }
                             } else {
@@ -1022,7 +1061,7 @@ pub fn run() {
                             }
                             p
                         }
-                        CoreProbe::LegacyAlice(ref info) if info.active == 0 => {
+                        CoreProbe::LegacyAlice(ref info) if info.active == Some(0) => {
                             if restart_times.len() >= WATCHDOG_MAX_RESTARTS {
                                 CoreProbe::LegacyAlice(info.clone())
                             } else {
@@ -1085,5 +1124,26 @@ mod tests {
     fn sidecar_job_creates_and_drops_cleanly() {
         let job = SidecarJob::create_kill_on_close();
         assert!(job.is_some());
+        assert!(job.unwrap().disarm_kill_on_close());
+    }
+
+    #[test]
+    fn should_send_shutdown_requires_explicit_zero() {
+        assert!(!super::should_send_shutdown(None));
+        assert!(!super::should_send_shutdown(Some(1)));
+        assert!(!super::should_send_shutdown(Some(14)));
+        assert!(super::should_send_shutdown(Some(0)));
+    }
+
+    #[test]
+    fn alive_info_missing_active_is_none_not_zero() {
+        let missing: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"22.1.0","pid":123}"#).unwrap();
+        assert_eq!(missing.active, None);
+
+        let idle: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"24.0.0","pid":123,"active":0}"#).unwrap();
+        assert_eq!(idle.active, Some(0));
+
+        let busy: super::AliveInfo = serde_json::from_str(r#"{"ok":true,"version":"24.0.0","pid":123,"active":61}"#).unwrap();
+        assert_eq!(busy.active, Some(61));
     }
 }

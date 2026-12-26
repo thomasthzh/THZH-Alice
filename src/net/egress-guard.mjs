@@ -8,6 +8,9 @@
  *  4. 统一脱敏日志 URL 中的代理鉴权凭据。
  */
 
+import { promises as dns } from 'node:dns'
+import { isIP } from 'node:net'
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0', '::ffff:127.0.0.1'])
 
 export function normalizeHost(rawHost = '') {
@@ -73,6 +76,117 @@ export function isUnsafeEgressHost(rawHost = '') {
     if (v4[0] === 169 && v4[1] === 254) return true
   }
   return false
+}
+
+/**
+ * 严格判定 IP 是否属于私网 / 环回 / 链路本地 / 云元数据 / CGNAT / ULA 保留段（Phase 5B-3 DNS Rebinding 防护）
+ */
+export function isPrivateOrReservedIp(rawIp = '', { allowTailscale = false } = {}) {
+  const ip = normalizeHost(rawIp)
+  if (!ip) return true
+  const family = isIP(ip)
+  if (family === 4) {
+    const o = parseIpv4Octets(ip)
+    if (!o) return true
+    if (o[0] === 0 || o[0] === 10 || o[0] === 127) return true
+    if (o[0] === 169 && o[1] === 254) return true
+    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true
+    if (o[0] === 192 && o[1] === 168) return true
+    if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return !allowTailscale
+    return false
+  }
+  if (family === 6) {
+    if (ip === '::' || ip === '::1') return true
+    const mapped = parseMappedIpv4FromIpv6(ip)
+    if (mapped) return isPrivateOrReservedIp(mapped.join('.'), { allowTailscale })
+    if (/^fe[89ab]/i.test(ip)) return true // fe80::/10 link-local
+    if (/^f[cd]/i.test(ip)) return true // fc00::/7 ULA
+    return false
+  }
+  return true
+}
+
+/**
+ * 生成固定 IP 的 Node.js http/https lookup 回调，彻底阻断 TOCTOU DNS Rebinding
+ */
+export function createPinnedLookup(pinnedAddress, family = 4) {
+  const fam = family === 6 ? 6 : 4
+  return (_hostname, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb
+    const wantsAll = typeof opts === 'object' && opts && opts.all === true
+    if (wantsAll) {
+      callback(null, [{ address: pinnedAddress, family: fam }])
+    } else {
+      callback(null, pinnedAddress, fam)
+    }
+  }
+}
+
+/**
+ * 解析并钉扎出站域名 IP：所有 A/AAAA 记录均须通过保留地址检查，否则立刻拒绝
+ */
+export async function resolveAndPinEgressHost(rawUrlOrHost = '', opts = {}) {
+  const s = String(rawUrlOrHost || '').trim()
+  if (!s) return { ok: false, error: 'egress-empty-host', blockedAddress: '' }
+  let hostname = ''
+  try {
+    hostname = s.includes('://') ? normalizeHost(new URL(s).hostname) : canonicalizeHostViaUrl(s)
+  } catch {
+    return { ok: false, error: 'egress-invalid-host', blockedAddress: '' }
+  }
+  if (!hostname) return { ok: false, error: 'egress-empty-host', blockedAddress: '' }
+
+  const allowLoopback = Boolean(opts.allowLoopback)
+  const allowPrivate = Boolean(opts.allowPrivate)
+  const allowTailscale = Boolean(opts.allowTailscale)
+
+  if (!allowLoopback && isUnsafeEgressHost(hostname)) {
+    return { ok: false, error: 'egress-dns-blocked', hostname, blockedAddress: hostname }
+  }
+
+  const litFamily = isIP(hostname)
+  if (litFamily) {
+    if (!allowPrivate && !allowLoopback && isPrivateOrReservedIp(hostname, { allowTailscale })) {
+      return { ok: false, error: 'egress-dns-blocked', hostname, blockedAddress: hostname }
+    }
+    return {
+      ok: true,
+      hostname,
+      pinnedAddress: hostname,
+      family: litFamily,
+      addresses: [{ address: hostname, family: litFamily }],
+      lookup: createPinnedLookup(hostname, litFamily),
+    }
+  }
+
+  const lookupFn = typeof opts.lookupFn === 'function' ? opts.lookupFn : dns.lookup
+  let records = []
+  try {
+    const res = await lookupFn(hostname, { all: true, verbatim: true })
+    records = Array.isArray(res) ? res : (res ? [res] : [])
+  } catch (err) {
+    return { ok: false, error: `egress-dns-failed:${err?.code || err?.message || 'unknown'}`, hostname, blockedAddress: '' }
+  }
+  if (records.length === 0) {
+    return { ok: false, error: 'egress-dns-empty', hostname, blockedAddress: '' }
+  }
+  for (const r of records) {
+    const addr = String(r?.address || '')
+    if (!allowPrivate && !allowLoopback && isPrivateOrReservedIp(addr, { allowTailscale })) {
+      return { ok: false, error: 'egress-dns-blocked', hostname, blockedAddress: addr }
+    }
+  }
+  const first = records[0]
+  const pinnedAddress = String(first.address)
+  const family = first.family === 6 ? 6 : 4
+  return {
+    ok: true,
+    hostname,
+    pinnedAddress,
+    family,
+    addresses: records,
+    lookup: createPinnedLookup(pinnedAddress, family),
+  }
 }
 
 export function sanitizeProxyUrl(rawUrl = '') {

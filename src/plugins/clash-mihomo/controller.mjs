@@ -8,6 +8,7 @@
  *  3. 自动并发上限 4 的节点延迟探测（`GET /proxies/{name}/delay`）与 0.5ms 级策略组切换（`PUT /proxies/{group}`）。
  */
 import http from 'node:http'
+import net from 'node:net'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -182,6 +183,26 @@ export async function connectMihomoController(opts = {}) {
   }
 
   return { ok: false, transport: 'none', error: '未检测到运行中的 Mihomo / Clash Verge 控制器', meta }
+}
+
+/** 真实 TCP 端口探活（用于 Mihomo 专用监听器熔断恢复判定，杜绝无探活假复活） */
+export function probeLocalPort(port, timeoutMs = 400) {
+  const p = Number(port || 0)
+  if (!Number.isInteger(p) || p <= 0 || p > 65535) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let done = false
+    const fin = (ok) => {
+      if (done) return
+      done = true
+      try { sock.destroy() } catch {}
+      resolve(ok)
+    }
+    const sock = net.createConnection({ host: '127.0.0.1', port: p })
+    sock.setTimeout(timeoutMs)
+    sock.once('connect', () => fin(true))
+    sock.once('timeout', () => fin(false))
+    sock.once('error', () => fin(false))
+  })
 }
 
 /** 并发限流（上限 4）批量测速指定节点 */

@@ -17,14 +17,22 @@ import { clearAntigravityCache, DEFAULT_BRAIN_DIR, DEFAULT_CONV_DIR, detectSessi
 import { clearCodexCache, DEFAULT_CODEX_SESSIONS_DIR, scanCodexSessions } from './adapters/codex.mjs'
 import { clearMiniMaxCache, DEFAULT_MINIMAX_SESSIONS_DIR, scanMiniMaxSessions } from './adapters/minimax.mjs'
 import { clearDshCache, DEFAULT_DSH_SESSIONS_DIR, scanDshSessions } from './adapters/dsh.mjs'
+import { buildDecisionTokens } from './decisions.mjs'
 
 export { normalizeWorkspacePath, detectSessionState }
 
 const DEFAULT_FOCUS_WINDOW_MS = 24 * 3600 * 1000
+const LIVENESS_LEASE_MS = 120 * 1000
 const MAX_THREAD_SOURCES = 2000
 let globalRevision = 1
 // 服务端私有会话源映射（绝不暴露给公开 /__alice/tasks JSON，严守 Gate 5 隐私契约，LRU 上限 2000 防泄漏）
 const threadSources = new Map()
+// 120s 单调进度租约表：仅在真实进度签名推进时续租，严禁靠扫描心跳假续命
+const livenessLeases = new Map()
+
+function buildProgressSig(r) {
+  return `${Number(r.mtime || 0)}:${Number(r.turns || 0)}:${String(r.lastTool || '')}:${String(r.stateNote || '')}:${String(r.attentionQuestion || '')}`
+}
 
 function setThreadSource(id, rec) {
   const key = String(id || '')
@@ -58,6 +66,7 @@ export function clearTaskCache() {
   clearDshCache()
   clearGitQueueCache()
   threadSources.clear()
+  livenessLeases.clear()
 }
 
 export function loadPins(stateDir) {
@@ -166,8 +175,22 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
   if (minimaxDir) rows.push(...scanMiniMaxSessions({ minimaxSessionsDir: minimaxDir, nowMs, pins, aliases }))
   if (dshDir) rows.push(...scanDshSessions({ dshSessionsDir: dshDir, nowMs, pins, aliases }))
 
-  // 记录服务端私有 logPath / brainDir 索引，并从公开行对象彻底剥离 _source 字段
+  // Stage 1 — 去重：按 canonical {engine, rawId, workspaceKey} 去重，保留最新 mtime / 更高进度
+  const dedupedMap = new Map()
   for (const r of rows) {
+    const rawId = r._source?.rawId || r.id
+    const engine = r.engine || r.agent || 'antigravity'
+    const wsKey = (r.workspaceKey || r.workspacePath || r.workspace || '').toLowerCase()
+    const dedupKey = `${engine}::${rawId}::${wsKey}`
+    const prev = dedupedMap.get(dedupKey)
+    if (!prev || (r.mtime || 0) > (prev.mtime || 0) || ((r.mtime || 0) === (prev.mtime || 0) && (r.turns || 0) > (prev.turns || 0))) {
+      dedupedMap.set(dedupKey, r)
+    }
+  }
+  const uniqueRows = [...dedupedMap.values()]
+
+  // 记录服务端私有 logPath / brainDir 索引，并从公开行对象彻底剥离 _source 字段
+  for (const r of uniqueRows) {
     const src = r._source
     if (src) {
       setThreadSource(r.id, {
@@ -186,36 +209,94 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
     }
   }
 
+  // Stage 2 — 120s 单调进度租约判活（仅真实进度变更且 mtime 新鲜才续租；停滞 >=120s 降级 done）
+  for (const r of uniqueRows) {
+    if (r.state !== 'running') continue
+    const sig = buildProgressSig(r)
+    const ageMs = nowMs - Number(r.mtime || 0)
+    const prevLease = livenessLeases.get(r.id)
+    if (ageMs >= LIVENESS_LEASE_MS) {
+      // No monotonic progress within 120s window — NEVER fake-renew via scan ticks!
+      r.state = 'done'
+      r.livenessDemoted = true
+      r.isRecentDone = (nowMs - Number(r.mtime || 0)) < 4 * 3600 * 1000
+      if (prevLease) livenessLeases.delete(r.id)
+    } else if (!prevLease || prevLease.progressSig !== sig) {
+      livenessLeases.set(r.id, {
+        progressSig: sig,
+        leasedUntilMs: Number(r.mtime || nowMs) + LIVENESS_LEASE_MS,
+        generation: (prevLease?.generation || 0) + 1,
+      })
+      r.leaseGeneration = (prevLease?.generation || 0) + 1
+    } else if (nowMs >= prevLease.leasedUntilMs) {
+      r.state = 'done'
+      r.livenessDemoted = true
+      livenessLeases.delete(r.id)
+    } else {
+      r.leaseGeneration = prevLease.generation
+    }
+  }
+
+  // Stage 3 — 互斥归档（asking 满 24h 转入历史收件箱 staleAsking，保证 focused 与 archived 零重叠）
   const focusCutoff = nowMs - DEFAULT_FOCUS_WINDOW_MS
   let archivedCount = 0
   const focusedRows = []
-  for (const r of rows) {
-    const isFresh = r.pinned || r.state === 'running' || r.state === 'asking' || r.mtime >= focusCutoff
+  const archivedRows = []
+  for (const r of uniqueRows) {
+    const isStaleAsking = r.state === 'asking' && (nowMs - Number(r.mtime || 0)) >= DEFAULT_FOCUS_WINDOW_MS
+    r.staleAsking = isStaleAsking
+    const askingFresh = r.state === 'asking' && !isStaleAsking
+    const isFresh = Boolean(r.pinned || r.state === 'running' || askingFresh || (r.mtime >= focusCutoff && !isStaleAsking))
     r.archived = !isFresh
     if (isFresh) focusedRows.push(r)
-    else archivedCount++
+    else {
+      archivedRows.push(r)
+      archivedCount++
+    }
   }
 
-  let finalPool = includeArchived ? rows : focusedRows
+  // Stage 4 — 全量聚合（先于任何分页切片！）
+  let fullPool = includeArchived ? uniqueRows : focusedRows
   const summary = {
     running: 0,
     asking: 0,
     done: 0,
-    total: finalPool.length,
+    total: fullPool.length,
     focused: focusedRows.length,
     archived: archivedCount,
     subagents: ag.activeSubagentCount,
     subagentsRunning: ag.subagentRunning,
     engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 },
   }
-  for (const t of finalPool) {
-    if (t.state === 'running') summary.running++
-    else if (t.state === 'asking') summary.asking++
-    else if (t.isRecentDone) summary.done++
-    if (summary.engines[t.agent] !== undefined) summary.engines[t.agent]++
-    else summary.engines.antigravity++
+  const facets = {
+    byEngine: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 },
+    byState: { running: 0, asking: 0, done: 0 },
+    activeCount: 0,
+    askingCount: 0,
+    validDecisionCount: 0,
+    staleAskingCount: 0,
+  }
+  for (const t of uniqueRows) {
+    if (t.staleAsking) facets.staleAskingCount++
+  }
+  for (const t of fullPool) {
+    if (t.state === 'running') { summary.running++; facets.byState.running++; facets.activeCount++ }
+    else if (t.state === 'asking' && !t.staleAsking) { summary.asking++; facets.byState.asking++; facets.askingCount++; facets.validDecisionCount++ }
+    else {
+      facets.byState.done++
+      if (t.isRecentDone) summary.done++
+    }
+    if (summary.engines[t.agent] !== undefined) {
+      summary.engines[t.agent]++
+      facets.byEngine[t.agent]++
+    } else {
+      summary.engines.antigravity++
+      facets.byEngine.antigravity++
+    }
   }
 
+  // 过滤器应用（先算完过滤后的全量池再聚合工作区/项目/碰撞/待决，绝不受 limit 截断影响）
+  let finalPool = fullPool
   if (agentFilter && agentFilter !== 'all') {
     finalPool = finalPool.filter((t) => t.agent === agentFilter)
   }
@@ -223,18 +304,16 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
     finalPool = finalPool.filter((t) => t.state === stateFilter)
   }
 
-  const rank = (t) => (t.pinned ? 0 : t.state === 'asking' ? 1 : t.state === 'running' ? 2 : 3)
+  const rank = (t) => (t.pinned ? 0 : (t.state === 'asking' && !t.staleAsking) ? 1 : t.state === 'running' ? 2 : 3)
   finalPool.sort((a, b) => {
     const r = rank(a) - rank(b)
     if (r !== 0) return r
     return b.mtime - a.mtime
   })
 
-  const tasks = finalPool.slice(offset, offset + limit)
-
-  // 零阻塞附加工作区 Git 分支、脏文件数与变更清单（永不阻塞 HTTP 事件循环！）
+  // 全量工作区聚合（零阻塞 Git 信息缓存）
   const wsMap = new Map()
-  for (const t of tasks) {
+  for (const t of finalPool) {
     if (!wsMap.has(t.workspaceKey)) {
       const gitInfo = t.workspacePath ? getGitInfoNonBlocking(t.workspacePath, nowMs, !isCustomIsolation) : { branch: '', dirty: 0, changedFiles: [] }
       wsMap.set(t.workspaceKey, {
@@ -246,6 +325,8 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
         gitDirty: gitInfo.dirty || 0,
         changedFiles: gitInfo.changedFiles || [],
         count: 0,
+        runningCount: 0,
+        askingCount: 0,
       })
     }
     const g = wsMap.get(t.workspaceKey)
@@ -254,42 +335,70 @@ export function scanTasks(stateDir, limit = 40, opts = {}) {
     t.gitDirty = g.gitDirty
     t.changedFiles = g.changedFiles
     g.count++
+    if (t.state === 'running') g.runningCount++
+    else if (t.state === 'asking' && !t.staleAsking) g.askingCount++
   }
+
+  const activeProjects = [...new Set(finalPool.filter((t) => t.state === 'running').map((t) => t.workspace).filter(Boolean))]
+  const askingProjects = [...new Set(finalPool.filter((t) => t.state === 'asking' && !t.staleAsking).map((t) => t.workspace).filter(Boolean))]
 
   const collisions = detectWorkspaceCollisions(finalPool)
   const collisionTaskIds = new Set(collisions.flatMap((c) => c.sessionIds))
-  for (const t of tasks) {
-    t.hasCollision = collisionTaskIds.has(t.id)
+
+  // 全量真实有效待决队列 vs 超过 24h 的历史待核验收件箱（正交分离）
+  const decisions = buildDecisionTokens(finalPool, { nowMs, revision: globalRevision, ttlMs: DEFAULT_FOCUS_WINDOW_MS })
+  facets.validDecisionCount = decisions.length
+  const decisionByTask = new Map(decisions.map((d) => [d.taskId, d]))
+  for (const t of finalPool) {
+    const dec = decisionByTask.get(t.id)
+    if (dec) t.decision = { decisionId: dec.decisionId, generation: dec.generation, status: dec.status, expiresAt: dec.expiresAt }
   }
 
-  const decisions = finalPool
-    .filter((t) => t.state === 'asking')
-    .slice(0, 12)
+  const staleDecisions = archivedRows
+    .filter((t) => t.staleAsking)
     .map((t) => ({
       decisionId: t.decisionId || `dec_${t.id.slice(0, 10)}_${t.mtime}`,
+      generation: Number(t.leaseGeneration || 1),
+      status: 'stale_unverified',
+      expiresAt: Number(t.mtime || nowMs) + DEFAULT_FOCUS_WINDOW_MS,
       taskId: t.id,
       agent: t.agent,
       agentLabel: t.agentLabel,
       title: t.title,
       workspace: t.workspace,
       workspacePath: t.workspacePath,
-      stateNote: t.stateNote || '等待决策',
+      stateNote: '超过24小时 · 待核验',
       question: t.attentionQuestion || t.stateNote || t.title,
       mtime: t.mtime,
     }))
 
   summary.collisions = collisions.length
   summary.decisions = decisions.length
+  summary.staleDecisions = staleDecisions.length
+
+  // Stage 5 — 分页切片（严禁影响上面的任何聚合值）
+  const safeLimit = Math.max(1, Number(limit || 40))
+  const tasks = finalPool.slice(offset, offset + safeLimit)
+  for (const t of tasks) {
+    t.hasCollision = collisionTaskIds.has(t.id)
+  }
+  const workspaces = [...wsMap.values()]
+  const nextCursor = (offset + tasks.length < finalPool.length) ? String(offset + tasks.length) : null
 
   return {
     revision: globalRevision,
     scanMs: Math.max(0, Date.now() - t0),
     tasks,
-    workspaces: [...wsMap.values()],
+    workspaces,
+    projects: workspaces,
+    activeProjects,
+    askingProjects,
+    facets,
     collisions,
     decisions,
+    staleDecisions,
     summary,
-    page: { offset, limit, totalMatched: finalPool.length },
+    page: { offset, limit: safeLimit, totalMatched: finalPool.length, nextCursor },
   }
 }
 
@@ -366,8 +475,9 @@ export function createRadarController({ stateDir, onDelta, codexSessionsDir, min
       return {
         revision: snap.revision,
         summary: snap.summary,
-        activeProjects: [...new Set(snap.tasks.filter((t) => t.state === 'running').map((t) => t.workspace))].slice(0, 3),
-        askingProjects: [...new Set(snap.tasks.filter((t) => t.state === 'asking').map((t) => t.workspace))].slice(0, 3),
+        // Use full-pool pre-pagination project lists (never derived from truncated snap.tasks!).
+        activeProjects: Array.isArray(snap.activeProjects) ? snap.activeProjects : [],
+        askingProjects: Array.isArray(snap.askingProjects) ? snap.askingProjects : [],
       }
     },
     resolveThreadSource(id) {

@@ -1,9 +1,9 @@
 {
   "name": "thzh-alice",
-  "version": "23.1.0",
+  "version": "24.0.0",
   "private": true,
   "type": "module",
-  "description": "THZH：上吧爱丽丝！v21.0 — AL-1S 零依赖 Cordis 微内核 · 光之剑隐身穿甲 · Clash Verge/Mihomo 单 Agent 节点分流 · 原生弹簧物理工作台",
+  "description": "THZH：上吧爱丽丝！v24.0 — 零依赖 Cordis 微内核 · 多 Agent 协议调度与代理网关 · 原生桌面控制台",
   "engines": {
     "node": ">=18"
   },
