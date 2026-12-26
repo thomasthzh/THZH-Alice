@@ -230,7 +230,7 @@ test('v19.0 端到端：外部第 13 轨插件免重启热挂载 + 光之剑·�
     assert.equal(p0.headless, false)
     assert.ok(p0.plugins.some((p) => p.id === 'sword-ap' && p.runtimeState === 'active'))
     assert.ok(p0.plugins.some((p) => p.id === 'console' && p.runtimeState === 'active'))
-    assert.ok(p0.plugins.some((p) => p.id === 'pet' && p.runtimeState === 'active'))
+    assert.ok(p0.plugins.some((p) => p.id === 'pet' && p.runtimeState === 'stopped'))
     assert.equal(p0.swordTracks.length, 12)
 
     // 2. 热投入外部第 13 轨插件（依赖 swordAp + ui，注册 Track #13 FST 宏与带 XSS 标签的声明式卡片）
@@ -318,15 +318,14 @@ export default {
     assert.equal(pRevived.plugins.find((p) => p.id === 'custom-track13').runtimeState, 'active')
     assert.equal(pRevived.swordTracks.length, 13)
 
-    // 5. GUI 皆插件热开关验收：停用 pet -> /__alice/client.js 返回 200 安全卸载桩；停用 console -> / 返回 503 Headless 但控制面永不自锁！
-    await reqApi('POST', '/__alice/plugins/pet/stop', { expectedRevision: 4 })
+    // 5. GUI 皆插件热开关验收：pet 默认停用 -> /__alice/client.js 返回 200 安全卸载桩；停用 console -> / 返回 503 Headless 但控制面永不自锁！
     const petStub = await reqApi('GET', '/__alice/client.js')
     assert.equal(petStub.status, 200)
     assert.match(String(petStub.headers['cache-control'] || ''), /no-store/)
     assert.match(petStub.text, /alice-plugin-pet disabled/)
     assert.match(petStub.text, /dispose/)
 
-    const stopCon = JSON.parse((await reqApi('POST', '/__alice/plugins/console/stop', { expectedRevision: 5 })).text)
+    const stopCon = JSON.parse((await reqApi('POST', '/__alice/plugins/console/stop', { expectedRevision: 4 })).text)
     assert.equal(stopCon.ok, true)
     const headlessRoot = await reqApi('GET', '/')
     assert.equal(headlessRoot.status, 503)
@@ -335,7 +334,7 @@ export default {
     // Headless 状态下控制面依然 200 可控，且可一键恢复 console GUI！
     const aliveHeadless = JSON.parse((await reqApi('GET', '/__alice/alive')).text)
     assert.equal(aliveHeadless.plugins.headless, true)
-    await reqApi('POST', '/__alice/plugins/console/start', { expectedRevision: 6 })
+    await reqApi('POST', '/__alice/plugins/console/start', { expectedRevision: 5 })
     const recoveredRoot = await reqApi('GET', '/')
     assert.equal(recoveredRoot.status, 200)
   } finally {

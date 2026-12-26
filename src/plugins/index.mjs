@@ -18,7 +18,7 @@ export function mountOfficialPlugins(loader, runtimeDeps = {}) {
   loader.registerBuiltin(createDshBridgePlugin(runtimeDeps), { defaultEnabled: true })
   loader.registerBuiltin(createClashMihomoPlugin(runtimeDeps), { defaultEnabled: true })
   loader.registerBuiltin(createConsolePlugin(runtimeDeps), { defaultEnabled: !headless })
-  loader.registerBuiltin(createPetPlugin(runtimeDeps), { defaultEnabled: !headless })
+  loader.registerBuiltin(createPetPlugin(runtimeDeps), { defaultEnabled: false })
   loader.registerBuiltin(createRadarPlugin(runtimeDeps), { defaultEnabled: true })
   loader.registerBuiltin(createOpsPlugin(runtimeDeps), { defaultEnabled: true })
   loader.registerBuiltin(createNetlinkPlugin(runtimeDeps), { defaultEnabled: true })

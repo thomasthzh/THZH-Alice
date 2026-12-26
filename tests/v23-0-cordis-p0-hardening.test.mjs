@@ -506,9 +506,14 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     const fcRes = await httpReq({ port: fcPort, path: '/__alice/plugins', headers: { 'x-alice-token': '' } })
     assert.equal(fcRes.status, 401, 'empty ipcToken must fail-closed with 401')
 
-    // 5c. GET /__alice/client.js cross-site 403; loopback 200 with scoped token (NOT masterTok)
+    // 5c. GET /__alice/client.js cross-site 403; disabled stub by default; explicit pet start serves scoped token (NOT masterTok)
     const cjCross = await httpReq({ port, path: '/__alice/client.js', headers: { origin: 'https://evil.example' } })
     assert.equal(cjCross.status, 403)
+    const cjDefault = await httpReq({ port, path: '/__alice/client.js' })
+    assert.equal(cjDefault.status, 200)
+    assert.match(cjDefault.text, /alice-plugin-pet disabled/)
+    const startPet = await httpReq({ port, method: 'POST', path: '/__alice/plugins/pet/start', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 0 } })
+    assert.equal(startPet.status, 200)
     const cjOk = await httpReq({ port, path: '/__alice/client.js' })
     assert.equal(cjOk.status, 200)
     assert.equal(cjOk.text.includes(masterTok), false, 'client.js must NOT leak master ipcToken')
@@ -558,16 +563,16 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     assert.equal(sse2.status, 401, 'stream ticket must be one-time use')
 
     // 5f. Stop console plugin -> /__alice/safe-boot stays 200 and does NOT leak masterTok
-    const stopCon = await httpReq({ port, method: 'POST', path: '/__alice/plugins/console/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 0 } })
+    const stopCon = await httpReq({ port, method: 'POST', path: '/__alice/plugins/console/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 1 } })
     assert.equal(stopCon.status, 200)
     const sb = await httpReq({ port, path: '/__alice/safe-boot' })
     assert.equal(sb.status, 200)
     assert.equal(sb.text.includes(masterTok), false, 'safe-boot must NOT leak master ipcToken')
 
     // 5g. examples/plugin-header-guard pre-route hook: external plugins default stopped on rescan, then explicit start -> strip x-debug-trace, protect x-alice-*, inject non-protected custom header, clean unload
-    const rescan1 = await httpReq({ port, method: 'POST', path: '/__alice/plugins/rescan', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 1 } })
+    const rescan1 = await httpReq({ port, method: 'POST', path: '/__alice/plugins/rescan', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 2 } })
     assert.equal(rescan1.status, 200)
-    const startHg = await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/start', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 2 } })
+    const startHg = await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/start', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 3 } })
     assert.equal(startHg.status, 200)
     // Reload with both non-protected inject and protected x-alice-ext attempt
     const rl = await httpReq({
@@ -576,7 +581,7 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
       path: '/__alice/plugins/header-guard/reload',
       headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' },
       body: {
-        expectedRevision: 3,
+        expectedRevision: 4,
         config: {
           stripHeaders: ['x-debug-trace'],
           injectHeaders: { 'x-custom-ext': 'hg-ok', 'x-alice-ext': 'must-be-blocked' },
@@ -601,7 +606,7 @@ test('v23 Proxy E2E: healthz + safe-boot + client.js scoped token + CSRF + strea
     assert.equal(lastUpstreamHeaders['authorization'], 'Bearer original-auth')
 
     // Stop header-guard -> clean unload restores x-debug-trace passthrough
-    await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 4 } })
+    await httpReq({ port, method: 'POST', path: '/__alice/plugins/header-guard/stop', headers: { 'x-alice-token': masterTok, 'content-type': 'application/json' }, body: { expectedRevision: 5 } })
     await httpReq({
       port,
       method: 'POST',

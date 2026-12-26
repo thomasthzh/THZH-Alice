@@ -262,7 +262,8 @@ test('proxy integration: 冷启动硬拒答无感拦截并自动升级 Pass 2 �
 
     const clientRes = await httpCall(proxyPort, '/__alice/client.js')
     assert.equal(clientRes.status, 200)
-    assert.match(clientRes.body, /__thzhAlicePetV/)
+    assert.match(clientRes.body, /alice-plugin-pet disabled/)
+    assert.match(clientRes.body, /dispose/)
     const evilClient = await httpCall(proxyPort, '/__alice/client.js', { headers: { origin: 'https://evil.example' } })
     assert.equal(evilClient.status, 403)
   } finally {

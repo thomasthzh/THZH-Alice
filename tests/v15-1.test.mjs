@@ -233,7 +233,8 @@ test('v15.1: Sidecar Micro-Bootstrap 打包态启动命令 + 外部网页防误�
   })
   assert.match(hook, /"--serve","--port","50100"/)
   assert.match(hook, /ALICE_DATA_DIR/)
-  assert.match(hook, /vscode-file\|file\|app/)
+  assert.equal(hook.includes('executeJavaScript'), false)
+  assert.equal(hook.includes('/__alice/client.js'), false)
 
   // 2. 合成 app.asar 模拟 Antigravity 从 2.37.0 自动更新到 2.39.0 覆写补丁 -> 精准报出 unpatched_upgraded
   const dir = mkdtempSync(join(tmpdir(), 'alice-v151-asar-'))

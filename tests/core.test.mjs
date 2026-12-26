@@ -280,10 +280,10 @@ test('install: 规则锚点区块无损注入、幂等性、回滚还原及 <4KB
   new Script(hook, { filename: 'alice-hook-check.js' })
   assert.ok(Buffer.byteLength(hook, 'utf8') < 4096, 'Micro-Bootstrap 必须严格小于 4KB')
   assert.ok(hook.includes('127.0.0.1:50123'))
-  assert.ok(hook.includes('/__alice/client.js'))
-  assert.ok(hook.includes('WeakSet'))
-  assert.ok(hook.includes('wc.getType() !== "window"'))
-  assert.ok(!hook.includes('did-frame-finish-load'), '不得向子 iframe 重复注入')
+  assert.ok(hook.includes('/__alice/alive'))
+  assert.ok(!hook.includes('/__alice/client.js'), '不得再向 Antigravity 注入悬浮球客户端脚本')
+  assert.ok(!hook.includes('executeJavaScript'), '不得再向 Antigravity 渲染器执行 JS')
+  assert.ok(!hook.includes('web-contents-created'), '不得再监听 Antigravity web-contents-created')
 })
 
 test('v13 核心引擎: Astra 6.2 解压/低熵剥离/Pass2断链/三通道SSE + 外科TOML编辑 + Agent聚焦服务分类', () => {
