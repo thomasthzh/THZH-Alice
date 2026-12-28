@@ -13,6 +13,7 @@ export function createPetPlugin(runtimeDeps = {}) {
     description: 'Antigravity IDE Shadow DOM 悬浮球 HUD 与 Q 版爱丽丝快捷抽屉（纯 GUI 插件，可热开关零报错）',
     category: 'gui',
     version: '19.0.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#f472b6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="7" width="14" height="11" rx="4"/><path d="M9 7L7 4M15 7l2-3M9.5 12.5h.01M14.5 12.5h.01M10 15.5h4"/></svg>',
     inject: ['ui'],
     provides: ['petSurface'],
     apply(ctx) {

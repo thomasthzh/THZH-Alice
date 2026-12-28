@@ -368,6 +368,7 @@ export function createClashMihomoPlugin(runtimeDeps = {}) {
     description: '免配置直连 Clash Verge Named Pipe 控制器 · 支持为 Antigravity / Codex / DSH / Claude / MiniMax 分别指定独立代理节点与一键测速',
     category: 'core',
     version: '21.0.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>',
     inject: { required: ['ui'], optional: ['http'] },
     provides: ['mihomo'],
     reportProxyFailure,

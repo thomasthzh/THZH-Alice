@@ -9,6 +9,7 @@ export function createOpsPlugin(runtimeDeps = {}) {
     description: 'Vibe 开发端口可视化地图、PID 聚合多端口树、0.0.0.0 LAN 暴露预警与安全两步终止',
     category: 'feature',
     version: '24.0.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1" fill="#fbbf24"/><circle cx="7" cy="17" r="1" fill="#fbbf24"/></svg>',
     inject: { required: ['ui'], optional: ['http'] },
     provides: ['ops'],
     apply(ctx) {

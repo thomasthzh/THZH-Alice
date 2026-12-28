@@ -5,18 +5,19 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { atomicWriteJson, safeLoadJson } from '../state-store.mjs'
 import { isValidPluginId, verifyPluginFilesIntegrity } from './marketplace-client.mjs'
+import { validatePluginIconBuffer, validatePluginIconPath } from './plugin-icon.mjs'
 import { pinnedHttpsGet } from '../net/pinned-https.mjs'
 
 const MAX_PLUGIN_FILES = 64
 const MAX_PLUGIN_BYTES = 5 * 1024 * 1024
 const SHA256_64_RE = /^[0-9a-f]{64}$/i
 const WIN32_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
-const ALLOWED_EXT_RE = /\.(?:mjs|js|json|md|txt)$/i
+const ALLOWED_EXT_RE = /\.(?:mjs|js|json|md|txt|svg|png)$/i
 
 const isInsideReal = (baseReal, targetReal) => {
   const rel = relative(baseReal, targetReal)
@@ -88,6 +89,7 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
       version: String(ptr.version || '0.0.0'),
       digest: String(ptr.digest || ''),
       entry: String(ptr.entry || 'index.mjs'),
+      icon: String(ptr.icon || ''),
       enabled: Boolean(ptr.enabled),
       trustLevel: String(ptr.trustLevel || 'official'),
       history: Array.isArray(ptr.history) ? ptr.history.slice(-8) : [],
@@ -138,14 +140,20 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
 
     let totalBytes = 0
     const parsedSpecs = []
+    const parsedSpecsMap = new Map()
+    const seenLower = new Set()
     for (const spec of files) {
       const check = validateSafeArchiveRelPath(spec?.path)
       if (!check.ok) return { ok: false, status: 400, error: check.error }
+      const lk = spec.path.toLowerCase()
+      if (seenLower.has(lk)) return { ok: false, status: 400, error: `duplicate-path:${spec.path}` }
+      seenLower.add(lk)
       const raw = filesMap[spec.path]
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf8')
       totalBytes += buf.byteLength
       if (totalBytes > MAX_PLUGIN_BYTES) return { ok: false, status: 413, error: `plugin-too-large:>${MAX_PLUGIN_BYTES}` }
       parsedSpecs.push({ path: spec.path, parts: check.parts, buf })
+      parsedSpecsMap.set(spec.path, buf)
     }
 
     const integrity = verifyPluginFilesIntegrity(pluginEntry, filesMap)
@@ -153,6 +161,21 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
     const entryRel = String(pluginEntry.source?.entry || 'index.mjs').replace(/\\/g, '/').replace(/^\.\//, '')
     const entryCheck = validateSafeArchiveRelPath(entryRel)
     if (!entryCheck.ok) return { ok: false, status: 400, error: `unsafe-entry:${entryCheck.error}` }
+
+    // 强制插件图标标准 v1：严格基于 integrity.files 已验哈希 Map 校验
+    if (!parsedSpecsMap.has('alice-plugin.json')) return { ok: false, status: 400, error: 'missing-plugin-manifest' }
+    let manifestObj
+    try { manifestObj = JSON.parse(parsedSpecsMap.get('alice-plugin.json').toString('utf8')) } catch { return { ok: false, status: 400, error: 'invalid-plugin-manifest' } }
+    const iconRelRaw = typeof manifestObj?.icon === 'string' ? manifestObj.icon.trim() : ''
+    if (!iconRelRaw) return { ok: false, status: 400, error: 'missing-plugin-icon' }
+    if (!pluginEntry.icon || String(pluginEntry.icon).trim() !== iconRelRaw) return { ok: false, status: 400, error: 'plugin-icon-manifest-mismatch' }
+    const iconPathCheck = validatePluginIconPath(iconRelRaw)
+    if (!iconPathCheck.ok) return { ok: false, status: 400, error: `invalid-plugin-icon:${iconPathCheck.error}` }
+    const iconBuf = parsedSpecsMap.get(iconPathCheck.relPath)
+    if (!iconBuf) return { ok: false, status: 400, error: 'missing-plugin-icon-file' }
+    const iconCheck = validatePluginIconBuffer(iconPathCheck.relPath, iconBuf)
+    if (!iconCheck.ok) return { ok: false, status: 400, error: `invalid-plugin-icon:${iconCheck.error}` }
+    const iconRel = iconCheck.relPath
 
     const { id, version = '0.0.0', trustLevel } = pluginEntry
     const digest = integrity.digest
@@ -163,7 +186,9 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
       const baseReal = realpathSync.native(basePluginsDir)
       assertNoSymlinkChain(baseReal, ['versions', id])
       if (!existsSync(targetDir)) {
-        const stageDir = join(idVersionsDir, `.stage-${digest.slice(0, 12)}-${process.pid}-${Date.now()}`)
+        const stageName = `.stage-${digest.slice(0, 12)}-${process.pid}-${randomBytes(4).toString('hex')}`
+        const stageDir = join(idVersionsDir, stageName)
+        assertNoSymlinkChain(baseReal, ['versions', id, stageName])
         mkdirSync(stageDir, { recursive: true })
         try {
           const stageReal = realpathSync.native(stageDir)
@@ -182,18 +207,22 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
           try { rmSync(stageDir, { recursive: true, force: true }) } catch {}
           throw err
         }
+      } else {
+        assertNoSymlinkChain(baseReal, ['versions', id, digest])
       }
+      assertNoSymlinkChain(baseReal, ['pointers', id])
       const prevPtr = readPointer(id)
       const history = prevPtr?.digest && prevPtr.digest !== digest
         ? [...(prevPtr.history || []), { digest: prevPtr.digest, version: prevPtr.version, at: Date.now() }]
         : (prevPtr?.history || [])
-      const ptr = writePointer(id, { id, version: String(version), digest, entry: entryRel, enabled: false, trustLevel, history })
+      const ptr = writePointer(id, { id, version: String(version), digest, entry: entryRel, icon: iconRel, enabled: false, trustLevel, history })
       await pluginLoader?.rescanExternal?.()
-      const job = makeJob('install', id, { digest, version: ptr.version, enabled: false })
-      log(`MARKET-INSTALLED id=${id} version=${ptr.version} digest=${digest.slice(0, 12)} enabled=false`)
-      return { ok: true, id, version: ptr.version, digest, enabled: false, fileCount: parsedSpecs.length, jobId: job.jobId }
+      const job = makeJob('install', id, { digest, version: ptr.version, icon: iconRel, enabled: false })
+      log(`MARKET-INSTALLED id=${id} version=${ptr.version} digest=${digest.slice(0, 12)} icon=${iconRel} enabled=false`)
+      return { ok: true, id, version: ptr.version, digest, icon: iconRel, enabled: false, fileCount: parsedSpecs.length, jobId: job.jobId }
     } catch (err) {
-      return { ok: false, status: 400, error: `install-failed:${err?.message || err}` }
+      const msg = String(err?.message || err?.code || 'io-error').replace(/(?:[A-Za-z]:\\|\/(?:Users|home|var|tmp)\/)[^\s"'`,;)]+/g, '<path>')
+      return { ok: false, status: 400, error: `install-failed:${msg}` }
     }
   }
 
@@ -225,6 +254,11 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
     const chosen = targetDigest ? String(targetDigest).trim() : (ptr.history?.[ptr.history.length - 1]?.digest || '')
     if (!SHA256_64_RE.test(chosen)) return { ok: false, status: 404, error: 'no-rollback-target' }
     if (!existsSync(join(versionsRoot, id, chosen))) return { ok: false, status: 404, error: 'rollback-version-missing' }
+    try {
+      const baseReal = realpathSync.native(basePluginsDir)
+      assertNoSymlinkChain(baseReal, ['versions', id, chosen])
+      assertNoSymlinkChain(baseReal, ['pointers', id])
+    } catch { return { ok: false, status: 400, error: 'symlink-or-junction-blocked' } }
     const histRec = (ptr.history || []).find((h) => h.digest === chosen)
     const nextPtr = writePointer(id, {
       ...ptr,
@@ -260,7 +294,11 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
     if (opts?.filesMap && typeof opts.filesMap === 'object') {
       return installPlugin({ pluginEntry: match, filesMap: opts.filesMap, allowedTrustLevels: opts.allowedTrustLevels })
     }
-    const baseUrl = String(match.source?.baseUrl || opts?.baseUrl || '').replace(/\/+$/, '')
+    let baseUrl = String(match.source?.baseUrl || opts?.baseUrl || '').replace(/\/+$/, '')
+    if (!baseUrl && match.source?.type === 'in-repo' && match.source?.repo === 'thomasthzh/THZH-Alice-Marketplace' && /^plugins\/[a-z0-9][a-z0-9-]{0,63}$/.test(String(match.source?.path || ''))) {
+      const ref = /^[0-9a-f]{40}$/i.test(String(opts?.commitSha || match.source?.commitSha || '')) ? (opts?.commitSha || match.source.commitSha) : 'main'
+      baseUrl = `https://raw.githubusercontent.com/thomasthzh/THZH-Alice-Marketplace/${ref}/${match.source.path}`
+    }
     if (!baseUrl) return { ok: false, status: 400, error: 'missing-plugin-source-url' }
     const filesMap = {}
     for (const spec of match.integrity?.files || []) {
@@ -274,8 +312,42 @@ export function createMarketInstaller({ stateDir, pluginsDir, pluginLoader = nul
     return installPlugin({ pluginEntry: match, filesMap, allowedTrustLevels: opts?.allowedTrustLevels })
   }
 
+  let catalogIconCache = { mtimeMs: -1, size: -1, map: new Map() }
+  const getCatalogIcon = (id) => {
+    const pid = String(id || '').trim()
+    if (!isValidPluginId(pid) || !catalogFile || !existsSync(catalogFile)) return null
+    let st
+    try { st = statSync(catalogFile) } catch { return null }
+    if (st.mtimeMs !== catalogIconCache.mtimeMs || st.size !== catalogIconCache.size) {
+      const cached = safeLoadJson(catalogFile, { plugins: [] }) || {}
+      const nextMap = new Map()
+      if (Array.isArray(cached.plugins)) {
+        for (const entry of cached.plugins) {
+          if (!entry || !isValidPluginId(String(entry.id || ''))) continue
+          if (nextMap.size >= 256) break
+          const uri = typeof entry.iconDataUri === 'string' ? entry.iconDataUri.trim() : ''
+          const m = uri.match(/^data:(image\/(?:svg\+xml|png));base64,([A-Za-z0-9+/]*={0,2})$/)
+          if (!m || m[2].length > 96 * 1024 || m[2].length % 4 !== 0) continue
+          const iconRel = typeof entry.icon === 'string' && entry.icon.trim()
+            ? entry.icon.trim()
+            : (m[1] === 'image/png' ? 'icon.png' : 'icon.svg')
+          const pCheck = validatePluginIconPath(iconRel)
+          if (!pCheck.ok) continue
+          if (m[1] !== (pCheck.ext === '.png' ? 'image/png' : 'image/svg+xml')) continue
+          const buf = Buffer.from(m[2], 'base64')
+          if (buf.toString('base64') !== m[2]) continue
+          const bCheck = validatePluginIconBuffer(iconRel, buf)
+          if (!bCheck.ok) continue
+          nextMap.set(entry.id, { buf, mime: bCheck.mime, sha256: createHash('sha256').update(buf).digest('hex') })
+        }
+      }
+      catalogIconCache = { mtimeMs: st.mtimeMs, size: st.size, map: nextMap }
+    }
+    return catalogIconCache.map.get(pid) || null
+  }
+
   return {
-    listCatalog, installPlugin, installById, enablePlugin, disablePlugin, rollbackPlugin, uninstallPlugin,
+    listCatalog, getCatalogIcon, installPlugin, installById, enablePlugin, disablePlugin, rollbackPlugin, uninstallPlugin,
     getJob: (jobId) => jobs.get(String(jobId || '')) || null,
     readSeqState, recordSeqState,
     verifyDigestOfText: (buf) => createHash('sha256').update(buf).digest('hex'),

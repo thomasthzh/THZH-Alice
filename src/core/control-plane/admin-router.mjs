@@ -50,7 +50,7 @@ import { buildStandaloneConsoleHtml } from '../../standalone-html.mjs'
 import { getUiBundleAssets } from '../../ui/bundle.mjs'
 import { createRevisionStore, extractExpectedRevision, extractIdempotencyKey } from '../../state-store.mjs'
 import { DEFAULT_MAX_ADMIN_BODY_BYTES, readBoundedBody } from '../../transport/body-limits.mjs'
-import { CONSOLE_CSP_HEADER, guardAdminRequest, isAllowedOrigin, isLoopbackRemote, sendJson } from './security-guard.mjs'
+import { CONSOLE_CSP_HEADER, guardAdminRequest, isAllowedAdminHost, isAllowedOrigin, isLoopbackRemote, sendJson } from './security-guard.mjs'
 import { computeTelemetryAnalytics } from './telemetry-math.mjs'
 import { createMarketRouter } from './market-router.mjs'
 import { createTaskRouter } from './task-router.mjs'
@@ -190,6 +190,48 @@ export function createAdminRouter(deps) {
         return true
       }
 
+      const marketIconM = reqPathOnly.match(/^\/__alice\/marketplace\/icon\/([a-z0-9][a-z0-9._-]{0,63})$/)
+      if (marketIconM && req.method === 'GET') {
+        if (!isAllowedAdminHost(req?.headers?.host, allowTs) || req?.headers?.['sec-fetch-site'] === 'cross-site') { sendJson(req, res, 403, { ok: false, error: 'forbidden-host' }, allowTs); return true }
+        const icon = marketInstallerRef?.getCatalogIcon?.(marketIconM[1])
+        if (!icon || !icon.buf) { res.writeHead(404, { 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'cross-origin-resource-policy': 'same-origin' }); res.end(); return true }
+        const etag = `"${icon.sha256 ? icon.sha256.slice(0, 16) : 'v1'}"`
+        const baseHeaders = {
+          'content-type': icon.mime,
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'same-origin',
+          'cache-control': 'private, max-age=3600',
+          etag,
+        }
+        if (String(req.headers['if-none-match'] || '').trim() === etag) { res.writeHead(304, baseHeaders); res.end(); return true }
+        baseHeaders['content-length'] = icon.buf.length
+        res.writeHead(200, baseHeaders)
+        res.end(icon.buf)
+        return true
+      }
+
+      const pluginIconM = reqPathOnly.match(/^\/__alice\/plugins\/([a-z0-9][a-z0-9._-]{0,63})\/icon$/)
+      if (pluginIconM && req.method === 'GET') {
+        if (!isAllowedAdminHost(req?.headers?.host, allowTs) || req?.headers?.['sec-fetch-site'] === 'cross-site') { sendJson(req, res, 403, { ok: false, error: 'forbidden-host' }, allowTs); return true }
+        const icon = pluginLoader?.getPluginIcon?.(pluginIconM[1])
+        if (!icon || !icon.buf) { res.writeHead(404, { 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'cross-origin-resource-policy': 'same-origin' }); res.end(); return true }
+        const etag = `"${icon.hash || 'v1'}"`
+        const baseHeaders = {
+          'content-type': icon.mime,
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'same-origin',
+          'cache-control': 'private, max-age=3600',
+          etag,
+        }
+        if (String(req.headers['if-none-match'] || '').trim() === etag) { res.writeHead(304, baseHeaders); res.end(); return true }
+        baseHeaders['content-length'] = icon.buf.length
+        res.writeHead(200, baseHeaders)
+        res.end(icon.buf)
+        return true
+      }
+
       if (reqPathOnly === '/__alice/client.js' && req.method === 'GET') {
         const guard = guardAdminRequest(req, { allowTailscale: allowTs, allowCrossSiteScriptLoad: true })
         if (!guard.ok) { sendJson(req, res, guard.status, { ok: false, error: guard.error }, allowTs); return true }
@@ -208,7 +250,7 @@ export function createAdminRouter(deps) {
           }
           res.writeHead(200, headers)
           res.end(cachedClientJs.code)
-        } catch (e) { res.writeHead(500); res.end(`/* ${e.message} */`) }
+        } catch { res.writeHead(500); res.end('/* ui-bundle-unavailable */') }
         return true
       }
 
@@ -364,13 +406,13 @@ export function createAdminRouter(deps) {
 
       if (reqPathOnly === '/__alice/plugins/ui-manifest' && req.method === 'GET') {
         const manifest = uiRegistry.getManifest(kernel.revision)
-        if (String(req.headers['if-none-match'] || '').trim() === manifest.etag) {
-          res.writeHead(304, { etag: manifest.etag, 'cache-control': 'no-cache' }); res.end(); return true
-        }
         const origin = req.headers.origin || ''
-        const h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache', etag: manifest.etag }
+        const h = { 'cache-control': 'no-cache', etag: manifest.etag, vary: 'Origin' }
         if (origin && isAllowedOrigin(origin, allowTs)) h['access-control-allow-origin'] = origin
-        res.writeHead(200, h); res.end(JSON.stringify(manifest)); return true
+        if (String(req.headers['if-none-match'] || '').trim() === manifest.etag) {
+          res.writeHead(304, h); res.end(); return true
+        }
+        res.writeHead(200, { ...h, 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(manifest)); return true
       }
 
       if (reqPathOnly === '/__alice/plugins/rescan' && req.method === 'POST') {

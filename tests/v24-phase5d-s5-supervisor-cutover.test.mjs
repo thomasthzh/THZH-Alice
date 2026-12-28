@@ -89,15 +89,15 @@ function slowChunkedUpload(port, path, chunks, delayMs = 20) {
   })
 }
 
-test('S5-1: single-source version 24.0.0 & /__alice/healthz identity contract (<256B)', async () => {
+test('S5-1: single-source version 24.1.0 & /__alice/healthz identity contract (<256B)', async () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   const tauri = JSON.parse(readFileSync(join(ROOT, 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'))
   const cargo = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'Cargo.toml'), 'utf8')
 
-  assert.equal(ALICE_VERSION, '24.0.0')
-  assert.equal(pkg.version, '24.0.0')
-  assert.equal(tauri.version, '24.0.0')
-  assert.match(cargo, /^version\s*=\s*"24\.0\.0"/m)
+  assert.equal(ALICE_VERSION, '24.1.0')
+  assert.equal(pkg.version, '24.1.0')
+  assert.equal(tauri.version, '24.1.0')
+  assert.match(cargo, /^version\s*=\s*"24\.1\.0"/m)
   assert.equal(/光之剑|武装舱|穿甲|v21\.0|v23\.1/.test(pkg.description), false)
   assert.equal(/光之剑|武装舱|穿甲|v21\.0|v23\.1/.test(cargo), false)
 
@@ -122,7 +122,7 @@ test('S5-1: single-source version 24.0.0 & /__alice/healthz identity contract (<
     const json = JSON.parse(hz.text)
     assert.equal(json.ok, true)
     assert.equal(json.service, 'thzh-alice')
-    assert.equal(json.version, '24.0.0')
+    assert.equal(json.version, '24.1.0')
     assert.equal(typeof json.commitSha, 'string')
     assert.match(json.bundleSha256, /^[0-9a-f]{64}$/)
   } finally {

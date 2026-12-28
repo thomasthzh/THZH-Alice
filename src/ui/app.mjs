@@ -13,6 +13,7 @@ import { createTelemetryView } from './views/telemetry.mjs'
 import { createArmoryView } from './views/armory.mjs'
 import { createMatrixView } from './views/matrix.mjs'
 import { createCommandPalette } from './views/palette.mjs'
+import { createPluginTabPanel, getDynamicTabs, reconcileDynamicNav } from './plugin-ui.mjs'
 
 const TAB_META = {
   tasks: ['会话工作台', '本地 Agent 对话、待决策确认与变更检查'],
@@ -48,6 +49,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const initialTab = TAB_META[hashTab] ? hashTab : 'tasks'
 
   const store = createAliceStore({ layout, initialTab })
+  if (layout === 'console' && hashTab && !TAB_META[hashTab]) store.state.pendingHashTab = hashTab
   const transport = createAliceTransport({ apiBase, token, store })
   const actions = createActionRegistry()
 
@@ -102,7 +104,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       dataset: { nav: n.id },
     }, ico, el('span', { class: 'al-nav-label' }, n.label), pill)
   })
-  const navEl = el('nav', { class: 'al-nav', 'aria-label': '控制台导航' }, navBtnEls)
+  const navDynEl = el('div', { class: 'al-nav-dyn' })
+  const navEl = el('nav', { class: 'al-nav', 'aria-label': '控制台导航' }, navBtnEls, navDynEl)
   const searchIco = svgEl('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>')
 
   const sideDot = el('span', { class: 'al-hud-dot', dataset: { sideDot: '1' } })
@@ -194,7 +197,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     title: n.label,
     dataset: { nav: n.id },
   }, layout === 'compact' ? n.shortLabel : n.label))
-  const tabListEl = el('div', { class: 'al-tabs', role: 'tablist', 'aria-label': '功能视图切换' }, tabBtns)
+  const tabDynEl = el('div', { class: 'al-tabs-dyn' })
+  const tabListEl = el('div', { class: 'al-tabs', role: 'tablist', 'aria-label': '功能视图切换' }, tabBtns, tabDynEl)
 
   let isPinned = false
   const pinBtn = layout === 'compact'
@@ -265,11 +269,14 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   body.appendChild(offlineBanner)
 
   const views = {}
+  const dynTabMap = new Map()
+  let lastDynSig = ''
   const ensureView = (id) => {
     if (views[id]) return views[id]
     const factory = VIEW_FACTORIES[id]
-    if (!factory) return null
-    const v = factory({ store, transport, actions })
+    const dynDef = !factory ? dynTabMap.get(id) : null
+    if (!factory && !dynDef) return null
+    const v = factory ? factory({ store, transport, actions }) : createPluginTabPanel(dynDef, { store, transport })
     v.el.id = `al-panel-${id}`
     v.el.setAttribute('role', 'tabpanel')
     v.el.setAttribute('aria-labelledby', `al-tab-${id}`)
@@ -290,14 +297,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   const palette = createCommandPalette({ store, transport, actions })
   const sonner = typeof createSonnerToaster === 'function'
     ? createSonnerToaster()
-    : (() => {
-      const fb = el('div', { class: 'al-toast', role: 'status' })
-      return {
-        el: fb,
-        push(msg) { fb.textContent = String(msg || ''); fb.classList.toggle('is-show', Boolean(msg)) },
-        dispose() { try { fb.remove() } catch {} },
-      }
-    })()
+    : { el: el('div', { class: 'al-toast', role: 'status' }), push(m) { this.el.textContent = String(m || ''); this.el.classList.toggle('is-show', Boolean(m)) }, dispose() { try { this.el.remove() } catch {} } }
   let lastToastSeq = 0
 
   if (hud) root.append(hud, shell, palette.el, sonner.el)
@@ -332,26 +332,23 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     run: () => transport.refreshActiveTab(true),
   })
 
-  root.querySelectorAll('[data-nav]').forEach((btn) => {
-    btn.addEventListener('click', () => activateTab(btn.dataset.nav))
-  })
+  const onNavClick = (e) => { const b = e.target?.closest?.('[data-nav]'); if (b) activateTab(b.dataset.nav) }
+  navEl.addEventListener('click', onNavClick)
+  tabListEl.addEventListener('click', onNavClick)
   tabListEl.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return
-    const idx = tabBtns.indexOf(getDeepActiveElement(root))
+    const curBtns = Array.from(tabListEl.querySelectorAll('.al-tab-btn'))
+    const idx = curBtns.indexOf(getDeepActiveElement(root))
     if (idx < 0) return
     let nextIdx = -1
-    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length
-    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % curBtns.length
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + curBtns.length) % curBtns.length
     else if (e.key === 'Home') nextIdx = 0
-    else if (e.key === 'End') nextIdx = tabBtns.length - 1
-    if (nextIdx >= 0) {
-      e.preventDefault()
-      tabBtns[nextIdx].focus()
-      activateTab(tabBtns[nextIdx].dataset.nav)
-    }
+    else if (e.key === 'End') nextIdx = curBtns.length - 1
+    if (nextIdx >= 0) { e.preventDefault(); curBtns[nextIdx].focus(); activateTab(curBtns[nextIdx].dataset.nav) }
   })
 
-  const handleEscapeStack = () => {
+    const handleEscapeStack = () => {
     const u = store.state.ui
     if (u.paletteOpen) { store.setUi({ paletteOpen: false, paletteQuery: '', paletteActiveIdx: 0 }, 'palette'); return true }
     if (u.t3NewThreadOpen) { store.setUi({ t3NewThreadOpen: false }, 'tasks'); return true }
@@ -391,19 +388,9 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
   }
   window.addEventListener('keydown', onKeyDown, true)
 
-  const onVisibilityChange = () => {
-    root.classList.toggle('is-hidden', Boolean(typeof document !== 'undefined' && document.hidden))
-  }
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    onVisibilityChange()
-  }
-
-  const onDocMouseDown = (e) => {
-    if (layout !== 'compact' || isPinned || !store.state.ui.open || store.state.ui.paletteOpen) return
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : []
-    if (!path.includes(root)) store.setOpen(false)
-  }
+  const onVisibilityChange = () => root.classList.toggle('is-hidden', Boolean(typeof document !== 'undefined' && document.hidden))
+  if (typeof document !== 'undefined') { document.addEventListener('visibilitychange', onVisibilityChange); onVisibilityChange() }
+  const onDocMouseDown = (e) => { if (layout === 'compact' && !isPinned && store.state.ui.open && !store.state.ui.paletteOpen && !(typeof e.composedPath === 'function' ? e.composedPath() : []).includes(root)) store.setOpen(false) }
   if (layout === 'compact') document.addEventListener('mousedown', onDocMouseDown)
 
   const renderNow = () => {
@@ -411,7 +398,7 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     const u = s.ui
     const al = s.alive || {}
     const td = al.today || {}
-    const curPort = Number(al.port || effectivePort || 0)
+    const curPort = Number(effectivePort || al.port || 0)
     const curPortLabel = curPort > 0 ? `:${curPort}` : 'local'
 
     if (root.getAttribute('data-theme') !== u.resolvedTheme) {
@@ -419,13 +406,23 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
       root.classList.toggle('thzh-light', u.resolvedTheme === 'light')
       if (layout === 'console') {
         document.documentElement.setAttribute('data-theme', u.resolvedTheme)
-        document.documentElement.style.backgroundColor = u.resolvedTheme === 'light' ? '#ffffff' : '#131314'
+        document.documentElement.style.colorScheme = u.resolvedTheme === 'light' ? 'light' : 'dark'
+        document.documentElement.style.backgroundColor = u.resolvedTheme === 'light' ? '#f4f7fc' : '#07090f'
       }
     }
     root.querySelectorAll('[data-theme-btn]').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.themeBtn === u.themeMode)
     })
 
+    const dynTabs = getDynamicTabs(s.pluginsSnap?.manifest)
+    const dynSig = dynTabs.map((t) => `${t.id}:${t.label}:${t.owner}`).join('|')
+    if (dynSig !== lastDynSig) {
+      lastDynSig = dynSig
+      const nextIds = new Set(dynTabs.map((t) => t.id))
+      for (const oldId of [...dynTabMap.keys()]) if (!nextIds.has(oldId)) { try { views[oldId]?.dispose?.(); views[oldId]?.el?.remove?.() } catch {} delete views[oldId]; dynTabMap.delete(oldId) }
+      for (const t of dynTabs) dynTabMap.set(t.id, t)
+      reconcileDynamicNav({ navDynEl, tabDynEl, dynamicTabs: dynTabs, layout, root, sideMorph, tabMorph })
+    }
     shell.classList.toggle('is-open', u.open)
     root.querySelectorAll('[data-nav]').forEach((b) => {
       const active = b.dataset.nav === u.tab
@@ -440,7 +437,8 @@ export function mountAliceApp({ mountTarget, layout = 'compact', apiBase = '', t
     ensureView(u.tab)
     for (const [id, v] of Object.entries(views)) v.el.style.display = id === u.tab ? '' : 'none'
 
-    const meta = TAB_META[u.tab] || TAB_META.tasks
+    const dynMeta = dynTabMap.get(u.tab)
+    const meta = TAB_META[u.tab] || (dynMeta ? [dynMeta.title || dynMeta.label, dynMeta.subtitle || ''] : TAB_META.tasks)
     setText(hTitleEl, meta[0])
     setText(hSubEl, meta[1])
     setText(sideSubEl, `v${al.version || version} · ${curPortLabel}`)

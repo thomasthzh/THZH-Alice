@@ -10,6 +10,8 @@
  */
 import { createHash } from 'node:crypto'
 
+const RESERVED_TABS = new Set(['tasks', 'ops', 'network', 'tokens', 'armory', 'settings', 'constructor', 'prototype', '__proto__'])
+
 function sanitizeText(val, maxLen = 200) {
   return String(val ?? '')
     .replace(/<[^>]*>/g, '')
@@ -19,27 +21,47 @@ function sanitizeText(val, maxLen = 200) {
     .slice(0, maxLen)
 }
 
-function sanitizeActionEndpoint(raw) {
+function sanitizeActionEndpoint(raw, strict = false) {
   if (typeof raw !== 'string') return ''
   const ep = raw.trim()
-  if (!ep || ep.includes('..') || /javascript:/i.test(ep) || ep.includes('\\') || ep.startsWith('//')) return ''
+  if (!ep || ep.length > 120 || ep.includes('..') || /javascript:/i.test(ep) || ep.includes('\\') || ep.startsWith('//')) return ''
+  if (strict && (ep.includes('?') || ep.includes('#') || /%(?:2e|2f|5c)/i.test(ep))) return ''
   try {
     const u = new URL(ep, 'http://localhost')
     if (u.origin !== 'http://localhost' || !u.pathname.startsWith('/__alice/')) return ''
-    return ep.slice(0, 120)
+    if (strict && u.pathname !== ep) return ''
+    return ep
   } catch {
     return ''
   }
 }
 
-function sanitizeCardDef(card, owner) {
-  const fields = Array.isArray(card.fields)
-    ? card.fields.slice(0, 16).map((f) => ({
+function sanitizeFields(rawFields) {
+  return Array.isArray(rawFields)
+    ? rawFields.slice(0, 16).map((f) => ({
         label: sanitizeText(f?.label, 48),
         value: sanitizeText(f?.value, 160),
         tone: ['ok', 'warn', 'danger', 'accent', 'muted'].includes(f?.tone) ? f.tone : 'muted',
       }))
     : []
+}
+
+function sanitizeWidgetData(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  if (Array.isArray(raw.fields)) out.fields = sanitizeFields(raw.fields)
+  if (typeof raw.text === 'string') out.text = sanitizeText(raw.text, 240)
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'fields' || k === 'text' || k === '__proto__' || k === 'prototype' || k === 'constructor') continue
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[sanitizeText(k, 32)] = typeof v === 'string' ? sanitizeText(v, 160) : v
+    }
+  }
+  return out
+}
+
+function sanitizeCardDef(card, owner) {
+  const fields = sanitizeFields(card.fields)
   const actions = Array.isArray(card.actions)
     ? card.actions.slice(0, 4).map((a) => ({
         id: sanitizeText(a?.id, 40),
@@ -51,6 +73,7 @@ function sanitizeCardDef(card, owner) {
   return {
     id: sanitizeText(card.id || `${owner}:card`, 64),
     owner: sanitizeText(owner, 48),
+    tab: sanitizeText(card.tab || '', 40),
     title: sanitizeText(card.title || owner, 64),
     subtitle: sanitizeText(card.subtitle || '', 140),
     badge: sanitizeText(card.badge || '', 32),
@@ -122,7 +145,7 @@ export function createUiRegistry(opts = {}) {
       slot: sanitizeText(def.slot || 'armory', 32),
       title: sanitizeText(def.title || id, 64),
       order: Number.isFinite(def.order) ? Number(def.order) : 100,
-      data: def.data && typeof def.data === 'object' ? def.data : {},
+      data: sanitizeWidgetData(def.data),
     }, `widget:${id}`)
   }
 
@@ -142,13 +165,16 @@ export function createUiRegistry(opts = {}) {
   const registerCommand = (def) => {
     if (!def || !def.id) throw new Error('registerCommand requires { id, title }')
     const id = sanitizeText(def.id, 64)
+    const endpoint = def.endpoint ? sanitizeActionEndpoint(def.endpoint, true) : ''
     return registerInMap(commands, id, {
       id,
       owner: sanitizeText(def.owner || 'kernel', 48),
       title: sanitizeText(def.title || id, 64),
       subtitle: sanitizeText(def.subtitle || '', 120),
       tab: sanitizeText(def.tab || '', 32),
-      action: sanitizeText(def.action || '', 48),
+      method: endpoint ? (def.method === 'POST' ? 'POST' : 'GET') : '',
+      endpoint,
+      action: sanitizeText(def.action || '', 120),
     }, `cmd:${id}`)
   }
 
@@ -196,6 +222,45 @@ export function createUiRegistry(opts = {}) {
     return { ...result }
   }
 
+  const scopeForPlugin = (pluginId, { isExternal = true } = {}) => {
+    const owner = sanitizeText(pluginId, 48)
+    const extPrefix = `/__alice/ext/${owner}/`
+    const checkExtEndpoint = (ep) => {
+      if (!ep) return ''
+      const clean = sanitizeActionEndpoint(ep, true)
+      return clean && (!isExternal || clean.startsWith(extPrefix)) ? clean : ''
+    }
+    return Object.freeze({
+      registerTab: (def) => {
+        if (!def || !def.id) throw new Error('registerTab requires { id, label }')
+        const id = sanitizeText(def.id, 40)
+        if (isExternal && RESERVED_TABS.has(id)) throw new Error(`reserved tab id: ${id}`)
+        return registerTab({ ...def, id, owner, builtin: isExternal ? false : Boolean(def.builtin) })
+      },
+      registerWidget: (def) => registerWidget({ ...(def || {}), owner }),
+      registerStatusPill: (def) => registerStatusPill({ ...(def || {}), owner }),
+      registerCommand: (def) => {
+        if (!def || !def.id) throw new Error('registerCommand requires { id, title }')
+        const ep = def.endpoint ? checkExtEndpoint(def.endpoint) : ''
+        const act = def.action && String(def.action).startsWith('/__alice/') ? checkExtEndpoint(def.action) : def.action
+        return registerCommand({ ...def, owner, endpoint: ep, action: act })
+      },
+      registerCard: (def) => {
+        if (!def || typeof def !== 'object') throw new Error('registerCard requires object')
+        const actions = Array.isArray(def.actions)
+          ? def.actions.filter((a) => !isExternal || checkExtEndpoint(a?.endpoint))
+          : []
+        return registerCard({ ...def, owner, actions }, owner)
+      },
+      registerSurface: (surfaceId, _o, provider) => {
+        if (isExternal) throw new Error(`external plugin "${owner}" cannot register surface "${surfaceId}"`)
+        return registerSurface(surfaceId, owner, provider)
+      },
+      hasSurface,
+      getSurface,
+    })
+  }
+
   return {
     registerTab,
     registerWidget,
@@ -206,5 +271,6 @@ export function createUiRegistry(opts = {}) {
     getSurface,
     hasSurface,
     getManifest,
+    scopeForPlugin,
   }
 }

@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
 import { gzipSync } from 'node:zlib'
-import { getPetBundleAssets, getUiBundleAssets } from '../src/ui/bundle.mjs'
+import { getPetBundleAssets, getUiBundleAssets, PET_SHELL_JS } from '../src/ui/bundle.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(HERE, '..')
@@ -27,9 +27,9 @@ const STATE_DIR = join(ROOT, 'state')
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
 const IS_WIN = process.platform === 'win32'
 const IS_MAC = process.platform === 'darwin'
-const LITE_REDLINE_BYTES = 1_530_921 // Math.round(1.46 * 1048576)
-const LITE_INTERNAL_CAP_BYTES = 1_510_921 // reserve 20,000 B cushion
-const LITE_BASELINE_BYTES = 1_475_305
+const LITE_REDLINE_BYTES = 1_500_000 // v24.1 freeze redline (30.9 KB below v24.0 1,530,921 B cap)
+const LITE_INTERNAL_CAP_BYTES = 1_500_000
+const LITE_BASELINE_BYTES = 1_485_046
 
 const args = process.argv.slice(2)
 const buildStandalone = !args.includes('--lite-only')
@@ -211,10 +211,17 @@ function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin, useBun) {
       continue
     }
     if (normDst === 'resources/assets/icon.svg') {
+      const svgIdMap = {
+        bgGrad: 'a', auraBehind: 'b', rimGrad: 'c', hairMain: 'd', hairHighlight: 'e',
+        skinGrad: 'f', haloCyan: 'g', ribbonBlue: 'h', headShadow: 'i', haloSoftGlow: 'j', squircleClip: 'k',
+      }
       const minSvg = rawBuf.toString('utf8')
         .replace(/<!--[\s\S]*?-->/g, '')
         .replace(/>\s+</g, '><')
         .replace(/\s{2,}/g, ' ')
+        .replace(/\b(bgGrad|auraBehind|rimGrad|hairMain|hairHighlight|skinGrad|haloCyan|ribbonBlue|headShadow|haloSoftGlow|squircleClip)\b/g, (m) => svgIdMap[m])
+        .replace(/([MLCQZ]) /g, '$1')
+        .replace(/ ([MLCQZ])/g, '$1')
         .trim()
       const svgBuf = Buffer.from(minSvg, 'utf8')
       const stagedPath = join(stageRootDir, 'icon.svg')
@@ -280,9 +287,14 @@ function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin, useBun) {
   const minifyBundle = (name, jsCode, rawLen) => {
     const outFile = join(stageRootDir, `${name}.min.js`)
     if (useBun) {
-      const tmpIn = join(tmpDir, `${name}.in.js`)
-      writeFileSync(tmpIn, jsCode, 'utf8')
-      const res = spawnSync(bunBin, ['build', tmpIn, '--target=browser', '--minify', '--outfile', outFile], {
+      const tmpIn = join(tmpDir, `${name}.entry.mjs`)
+      const entrySrc = name === 'console'
+        ? `import { mountAliceApp } from ${JSON.stringify(join(ROOT, 'src', 'ui', 'app.mjs'))};\n(typeof window !== 'undefined' ? window : globalThis).__THZH_ALICE_RUNTIME__ = { mountAliceApp };\n`
+        : name === 'pet'
+          ? `import { el, setText, fmtK, humanizeError } from ${JSON.stringify(join(ROOT, 'src', 'ui', 'dom-patch.mjs'))};\nimport { createSonnerToaster } from ${JSON.stringify(join(ROOT, 'src', 'ui', 'motion.mjs'))};\n${PET_SHELL_JS}\n(typeof window !== 'undefined' ? window : globalThis).__THZH_ALICE_RUNTIME__ = { mountAliceApp, mountPetApp: mountAliceApp };\n`
+          : jsCode
+      writeFileSync(tmpIn, entrySrc, 'utf8')
+      const res = spawnSync(bunBin, ['build', tmpIn, '--target=browser', '--format=iife', '--minify', '--outfile', outFile], {
         cwd: ROOT,
         encoding: 'utf8',
       })
@@ -313,19 +325,28 @@ function stagePrebuiltLiteUi(resourcesObj, stageRootDir, bunBin, useBun) {
 
   let consoleJsBytes = 0
   let petJsBytes = 0
+  let consoleCssBuf
+  let petCssBuf
+  const minifyCssBundle = (name, cssText) => {
+    const outFile = join(stageRootDir, `${name}.min.css`)
+    if (useBun) {
+      const tmpIn = join(tmpDir, `${name}.in.css`)
+      writeFileSync(tmpIn, cssText, 'utf8')
+      const res = spawnSync(bunBin, ['build', tmpIn, '--minify', '--outfile', outFile], { cwd: ROOT, encoding: 'utf8' })
+      if (res.status === 0 && existsSync(outFile)) return readFileSync(outFile)
+    }
+    const buf = Buffer.from(minifyCssSafe(cssText), 'utf8')
+    writeFileSync(outFile, buf)
+    return buf
+  }
   try {
     consoleJsBytes = minifyBundle('console', ui.js, ui.jsBuf.length)
     petJsBytes = minifyBundle('pet', pet.js, pet.jsBuf.length)
+    consoleCssBuf = minifyCssBundle('console', ui.css)
+    petCssBuf = minifyCssBundle('pet', pet.css)
   } finally {
     try { rmSync(tmpDir, { recursive: true, force: true }) } catch {}
   }
-
-  const consoleCssMin = minifyCssSafe(ui.css)
-  const petCssMin = minifyCssSafe(pet.css)
-  const consoleCssBuf = Buffer.from(consoleCssMin, 'utf8')
-  const petCssBuf = Buffer.from(petCssMin, 'utf8')
-  writeFileSync(join(stageRootDir, 'console.min.css'), consoleCssBuf)
-  writeFileSync(join(stageRootDir, 'pet.min.css'), petCssBuf)
 
   entries.push({
     path: 'resources/src/ui/console.min.css',
@@ -482,6 +503,108 @@ function collectBundleOutput(suffix = '', liteBreakdown = {}) {
   return liteOutPath
 }
 
+function computeLiteCoreSourceHash() {
+  const h = createHash('sha256')
+  const srcRoot = join(ROOT, 'src')
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = join(dir, ent.name)
+      if (ent.isDirectory()) walk(p)
+      else if (/\.(?:mjs|js|cjs)$/.test(ent.name)) {
+        h.update(p.slice(srcRoot.length).replace(/\\/g, '/'))
+        h.update('\0')
+        h.update(readFileSync(p))
+        h.update('\0')
+      }
+    }
+  }
+  walk(srcRoot)
+  return h.digest('hex').slice(0, 16)
+}
+
+function assertCompatiblePrebuiltCore(liteCoreBundlePath, expected) {
+  let head = ''
+  try { head = readFileSync(liteCoreBundlePath, 'utf8').split(/\r?\n/, 1)[0] || '' } catch {}
+  const m = head.match(/^\/\*@alice-core-meta:(\{.*\})\*\/$/)
+  if (!m) {
+    console.error('[FATAL] Prebuilt alice-core.bundle.mjs missing @alice-core-meta target header; refusing cross-target reuse.')
+    process.exit(1)
+  }
+  let actual = null
+  try { actual = JSON.parse(m[1]) } catch {}
+  for (const k of ['platform', 'arch', 'version', 'srcHash']) {
+    if (!actual || actual[k] !== expected[k]) {
+      console.error(`[FATAL] Incompatible prebuilt alice-core.bundle.mjs (${k}: got ${actual?.[k]}, expected ${expected[k]}).`)
+      process.exit(1)
+    }
+  }
+}
+
+function buildLiteCoreBundle(bunBin, liteCoreBundlePath, expectedTarget) {
+  const isWin = expectedTarget.platform === 'win32'
+  const isMac = expectedTarget.platform === 'darwin'
+  const tmpDriver = join(tmpdir(), `thzh-alice-lite-core-build-${process.pid}.mjs`)
+  const driverSrc = [
+    `import { readFileSync, writeFileSync } from 'node:fs'`,
+    `const isWin = ${JSON.stringify(isWin)}`,
+    `const isMac = ${JSON.stringify(isMac)}`,
+    `const res = await Bun.build({`,
+    `  entrypoints: [${JSON.stringify(join(ROOT, 'src', 'sidecar-entry.mjs'))}],`,
+    `  target: 'node',`,
+    `  format: 'esm',`,
+    `  minify: true,`,
+    `  define: {`,
+    `    __ALICE_LITE_PREBUILT__: 'true',`,
+    `    'process.platform': ${JSON.stringify(JSON.stringify(expectedTarget.platform))},`,
+    `    'process.arch': ${JSON.stringify(JSON.stringify(expectedTarget.arch))},`,
+    `    IS_WIN: String(isWin),`,
+    `    IS_MAC: String(isMac),`,
+    `  },`,
+    `  plugins: [{`,
+    `    name: 'alice-host-platform-define',`,
+    `    setup(build) {`,
+    `      build.onLoad({ filter: /\\.mjs$/ }, (args) => {`,
+    `        const txt = readFileSync(args.path, 'utf8')`,
+    `        if (/[\\\\/]src[\\\\/]platform\\.mjs$/.test(args.path)) {`,
+    `          const folded = txt`,
+    `            .replace(/export\\s+const\\s+IS_WIN\\s*=[^\\r\\n]+/, 'const __ALICE_EXP_WIN = ' + isWin + '; export { __ALICE_EXP_WIN as IS_WIN }')`,
+    `            .replace(/export\\s+const\\s+IS_MAC\\s*=[^\\r\\n]+/, 'const __ALICE_EXP_MAC = ' + isMac + '; export { __ALICE_EXP_MAC as IS_MAC }')`,
+    `          return { contents: folded, loader: 'js' }`,
+    `        }`,
+    `        if (/from\\s+['"][^'"]*platform\\.mjs['"]/.test(txt) && /\\bIS_(?:WIN|MAC)\\b/.test(txt) && !/\\bIS_(?:WIN|MAC)\\s+as\\b/.test(txt)) {`,
+    `          const stripped = txt.replace(/import\\s*\\{([^}]*)\\}\\s*from\\s*(['"][^'"]*platform\\.mjs['"])/g, (_m, spec, from) => {`,
+    `            const kept = spec.split(',').map((s) => s.trim()).filter((s) => s && s !== 'IS_WIN' && s !== 'IS_MAC')`,
+    `            return kept.length ? 'import { ' + kept.join(', ') + ' } from ' + from : ''`,
+    `          })`,
+    `          return { contents: stripped, loader: 'js' }`,
+    `        }`,
+    `        return undefined`,
+    `      })`,
+    `    },`,
+    `  }],`,
+    `})`,
+    `if (!res.success) {`,
+    `  for (const l of res.logs) console.error(l)`,
+    `  process.exit(1)`,
+    `}`,
+    `const banner = '/*@alice-core-meta:' + ${JSON.stringify(JSON.stringify(expectedTarget))} + '*/\\n'`,
+    `writeFileSync(${JSON.stringify(liteCoreBundlePath)}, banner + await res.outputs[0].text(), 'utf8')`,
+  ].join('\n') + '\n'
+  writeFileSync(tmpDriver, driverSrc, 'utf8')
+  try {
+    const liteRes = spawnSync(bunBin, [tmpDriver], { cwd: ROOT, stdio: 'inherit' })
+    if (liteRes.status !== 0) process.exit(liteRes.status || 1)
+  } finally {
+    try { rmSync(tmpDriver, { force: true }) } catch {}
+  }
+  try {
+    execFileSync(process.execPath, ['--check', liteCoreBundlePath], { stdio: 'pipe' })
+  } catch (err) {
+    console.error(`[FATAL] Prebuilt alice-core.bundle.mjs syntax check failed: ${err?.stderr?.toString?.() || err?.message || err}`)
+    process.exit(1)
+  }
+}
+
 function main() {
   const triple = getHostTriple()
   const ext = IS_WIN ? '.exe' : ''
@@ -525,20 +648,23 @@ function main() {
     }
   }
 
-  // 2. Lite（硬红线 <= 1,530,921 B，内控 <= 1,510,921 B）
+  // 2. Lite（硬红线 <= 1,500,000 B）
   if (buildLite) {
+    const expectedCoreTarget = {
+      platform: process.platform,
+      arch: process.arch,
+      version: PKG.version,
+      srcHash: computeLiteCoreSourceHash(),
+    }
     if (useBun) {
-      console.log('[3/4] 编译极速轻量单文件核心 (Node >=18, bun minify) -> alice-core.bundle.mjs')
-      const liteRes = spawnSync(bunBin, ['build', join(ROOT, 'src', 'sidecar-entry.mjs'), '--target=node', '--format=esm', '--minify', '--outfile', liteCoreBundlePath], {
-        cwd: ROOT,
-        stdio: 'inherit',
-      })
-      if (liteRes.status !== 0) process.exit(liteRes.status || 1)
+      console.log('[3/4] 编译极速轻量单文件核心 (Node >=18, bun minify + host OS fold) -> alice-core.bundle.mjs')
+      buildLiteCoreBundle(bunBin, liteCoreBundlePath, expectedCoreTarget)
     } else if (!existsSync(liteCoreBundlePath)) {
       console.error('[FATAL] Bun absent and prebuilt alice-core.bundle.mjs missing')
       process.exit(1)
     } else {
-      console.log('[3/4] Bun 不可用，复用既有 alice-core.bundle.mjs（零 Bun 硬依赖）')
+      assertCompatiblePrebuiltCore(liteCoreBundlePath, expectedCoreTarget)
+      console.log('[3/4] Bun 不可用，已校验并复用匹配目标的 alice-core.bundle.mjs（零 Bun 硬依赖）')
     }
     const liteCoreBuf = readFileSync(liteCoreBundlePath)
     console.log(`[OK] alice-core.bundle.mjs = ${(liteCoreBuf.length / 1024).toFixed(1)} KB`)
@@ -546,6 +672,26 @@ function main() {
     const liteResources = dedupeResources(baseConf.bundle.resources, { lite: true })
     const stageRootDir = join(TAURI_DIR, '.lite-ui-stage')
     const staged = stagePrebuiltLiteUi(liteResources, stageRootDir, bunBin, useBun)
+    const liteFrontendDir = join(stageRootDir, 'frontend')
+    mkdirSync(liteFrontendDir, { recursive: true })
+    const stagedIconPath = join(stageRootDir, 'icon.svg')
+    if (existsSync(stagedIconPath)) copyFileSync(stagedIconPath, join(liteFrontendDir, 'icon.svg'))
+    const rawIndexHtml = readFileSync(join(DESKTOP_DIR, 'ui', 'index.html'), 'utf8')
+    let scriptIdx = 0
+    const minIndexHtml = rawIndexHtml
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<style>([\s\S]*?)<\/style>/gi, (_, css) => `<style>${minifyCssSafe(css)}</style>`)
+      .replace(/<script>([\s\S]*?)<\/script>/gi, (full, js) => {
+        if (!useBun || !js.trim()) return full
+        const sIn = join(stageRootDir, `fe-${++scriptIdx}.js`)
+        const sOut = join(stageRootDir, `fe-${scriptIdx}.min.js`)
+        writeFileSync(sIn, js, 'utf8')
+        const r = spawnSync(bunBin, ['build', sIn, '--target=browser', '--minify', '--outfile', sOut], { cwd: ROOT, encoding: 'utf8' })
+        return (r.status === 0 && existsSync(sOut)) ? `<script>${readFileSync(sOut, 'utf8').trim()}</script>` : full
+      })
+      .replace(/>\s+</g, '><')
+      .trim()
+    writeFileSync(join(liteFrontendDir, 'index.html'), minIndexHtml, 'utf8')
     staged.entries.push({
       path: 'resources/alice-core.bundle.mjs',
       ownerGroup: 'core',
@@ -562,6 +708,9 @@ function main() {
     }
     const liteConfPath = join(TAURI_DIR, 'tauri.lite.conf.json')
     writeFileSync(liteConfPath, JSON.stringify({
+      build: {
+        frontendDist: '.lite-ui-stage/frontend',
+      },
       bundle: {
         icon: platformIcons,
         externalBin: [],
@@ -574,7 +723,7 @@ function main() {
     }, null, 2), 'utf8')
     let liteOutPath = ''
     try {
-      console.log(`[4/4] 编译 Tauri 2 Lite 极速轻量安装包 (1,530,921 B 硬红线, null-pruned ${Object.keys(liteNullPrune).length} keys)...`)
+      console.log(`[4/4] 编译 Tauri 2 Lite 极速轻量安装包 (${LITE_REDLINE_BYTES.toLocaleString('en-US')} B 硬红线, null-pruned ${Object.keys(liteNullPrune).length} keys)...`)
       runTauriBuild(liteConfPath)
       liteOutPath = collectBundleOutput('-lite')
     } finally {

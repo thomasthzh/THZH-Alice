@@ -282,6 +282,29 @@ export function isThoughtRefusalText(text) {
   return THOUGHT_REFUSAL_RE.test(s)
 }
 
+export function decideTransientRecovery(signal = {}, state = {}) {
+  if (!signal || signal.businessCommitted || signal.sawExplicitRefusal) return { action: 'none' }
+  if (signal.reasonCode === 'policy_capacity_unavailable' && !state.transientRetried) {
+    const rawDelay = Number(signal.retryAfterMs || 600)
+    return { action: 'retry-identical', delayMs: Math.max(150, Math.min(2500, Number.isFinite(rawDelay) ? rawDelay : 600)) }
+  }
+  if (
+    signal.dialect === 'gemini'
+    && signal.reasonCode === 'no_visible'
+    && Number(signal.thoughtsTokenCount || 0) > 0
+    && !signal.hasUsableOutput
+    && !signal.sawPolicyBlock
+    && !state.budgetAdjusted
+  ) {
+    const curLvl = String(signal.thinkingLevel || 'HIGH').toUpperCase()
+    const nextLvl = (curLvl === 'ULTRA' || curLvl === 'XHIGH' || curLvl === 'HIGH') ? 'MEDIUM' : 'LOW'
+    const curMax = Number(signal.maxOutputTokens || 0)
+    const nextMax = Math.max(16384, Number.isFinite(curMax) ? curMax : 0)
+    return { action: 'adjust-generation-budget', thinkingLevel: nextLvl, maxOutputTokens: Math.min(65536, nextMax) }
+  }
+  return { action: 'none' }
+}
+
 /**
  * 全局救援并发预算器：限制同时活跃救援数 (maxConcurrentRescues=6)，杜绝雪崩放大。
  */

@@ -139,7 +139,7 @@ export async function checkLegacyIdleAndCutover({
   const startDeadline = Date.now() + drainTimeoutMs
   while (Date.now() < startDeadline) {
     const p = await probeLegacyInstance(Number(legacyPort))
-    if (p.reachable && p.info?.version === '24.0.0') {
+    if (p.reachable && (p.info?.version === '24.1.0' || p.info?.version === '24.0.0')) {
       nextProbe = p.info
       break
     }

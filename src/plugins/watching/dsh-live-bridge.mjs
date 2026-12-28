@@ -86,70 +86,7 @@ export function generateWatchingDshCordisPatch(hostPort = 47821) {
 
 export function generateWatchingDshSource(hostPort = 47821) {
   const p = Number(hostPort) || 47821
-  return `/**
- * ${ALICE_WATCHING_DSH_ID} v${ALICE_WATCHING_DSH_VERSION} — Zero-Host-Mutation Live Bridge for AliceIsWatching v2.0
- *
- * Bridges live DSH session events & approvals to loopback Go Host v2.0 (127.0.0.1:${p}).
- * Explicitly distinguishes send / steer / queue / interrupt / approve semantics.
- */
-export const name = '${ALICE_WATCHING_DSH_ID}'
-export const inject = { optional: ['sessionController', 'logger'] }
-
-export function apply(ctx, config = {}) {
-  if (config.enabled === false) return
-  const hostPort = Number(config.hostPort || ${p}) || ${p}
-  const bridgeUrl = \`http://127.0.0.1:\${hostPort}/v2/internal/dsh-bridge\`
-  const disposers = []
-  let active = true
-
-  const postEvent = (eventType, payload) => {
-    if (!active) return
-    try {
-      fetch(bridgeUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ eventType, payload, tsMs: Date.now() }),
-        signal: AbortSignal.timeout(1500),
-      }).catch(() => {})
-    } catch {}
-  }
-
-  const safeOff = (fn) => { if (typeof fn === 'function') disposers.push(fn) }
-
-  try {
-    safeOff(ctx.on('session/event', (session, event) => {
-      const sid = String(session?.id || session?.sessionId || '')
-      if (!sid) return
-      postEvent('session_event', {
-        sessionId: sid,
-        type: String(event?.type || ''),
-        turnId: String(event?.turnId || ''),
-        sourceEventId: String(event?.id || ''),
-      })
-    }, { global: true }))
-  } catch {}
-
-  try {
-    safeOff(ctx.on('approval/request', (request, next) => {
-      const sid = String(request?.agent?.session?.id || '')
-      postEvent('approval_request', {
-        sessionId: sid,
-        approvalId: String(request?.id || ''),
-        title: String(request?.title || request?.toolName || 'DSH Approval').slice(0, 200),
-      })
-      return typeof next === 'function' ? next() : undefined
-    }, { global: true }))
-  } catch {}
-
-  ctx.on?.('dispose', () => {
-    active = false
-    for (let i = disposers.length - 1; i >= 0; i--) {
-      try { disposers[i]() } catch {}
-    }
-    disposers.length = 0
-  })
-}
-`
+  return `export const name='${ALICE_WATCHING_DSH_ID}';export const inject={optional:['sessionController','logger']};export function apply(ctx,config={}){if(config.enabled===false)return;const u=\`http://127.0.0.1:\${Number(config.hostPort||${p})||${p}}/v2/internal/dsh-bridge\`,ds=[];let a=true;const post=(t,pl)=>{if(!a)return;try{fetch(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({eventType:t,payload:pl,tsMs:Date.now()}),signal:AbortSignal.timeout(1500)}).catch(()=>{})}catch{}},off=(f)=>{if(typeof f==='function')ds.push(f)},G={global:true};try{off(ctx.on('session/event',(s,e)=>{const sid=String(s?.id||s?.sessionId||'');if(sid)post('session_event',{sessionId:sid,type:String(e?.type||''),turnId:String(e?.turnId||''),sourceEventId:String(e?.id||'')})},G))}catch{}try{off(ctx.on('approval/request',(r,nx)=>{post('approval_request',{sessionId:String(r?.agent?.session?.id||''),approvalId:String(r?.id||''),title:String(r?.title||r?.toolName||'DSH Approval').slice(0,200)});return typeof nx==='function'?nx():undefined},G))}catch{}ctx.on?.('dispose',()=>{a=false;for(let i=ds.length-1;i>=0;i--)try{ds[i]()}catch{}ds.length=0})}`
 }
 
 export function stripWatchingDshPatchBlock(text = '') {

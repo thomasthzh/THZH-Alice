@@ -704,7 +704,7 @@ test('v25 official #10 wiring + Marketplace alice-watching graceful yield + 65th
 
   try {
     // Copy real Marketplace plugin files (including art-assets.mjs!) into isolated temp plugins dir
-    for (const fname of ['alice-plugin.json', 'index.mjs', 'README.md', 'art-assets.mjs']) {
+    for (const fname of ['alice-plugin.json', 'index.mjs', 'icon.svg', 'README.md', 'art-assets.mjs']) {
       writeFileSync(join(extPluginDir, fname), readFileSync(join(MARKETPLACE_PLUGIN_DIR, fname), 'utf8'), 'utf8')
     }
 

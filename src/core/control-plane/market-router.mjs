@@ -6,6 +6,7 @@
  *  2. 所有 POST 变更路由强制 revisionStore.commit('market', expectedRevision) -> 428/400/409；
  *  3. 响应严禁吐出任何本机绝对路径 PII；禁用/回滚/卸载均经由 marketInstaller 事务回执。
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OFFICIAL_MARKETPLACE_KEYS, verifyRegistryEnvelope } from '../../kernel/marketplace-client.mjs'
@@ -43,6 +44,22 @@ export function createMarketRouter(deps) {
             } catch {}
           }
         }
+        const sanitizedPlugins = plugins.map((p) => {
+          if (!p || typeof p !== 'object') return p
+          const { iconDataUri, ...rest } = p
+          let sha12 = ''
+          if (typeof iconDataUri === 'string' && iconDataUri.length > 0) {
+            sha12 = createHash('sha256').update(iconDataUri).digest('hex').slice(0, 12)
+          } else if (typeof p.integrity?.digest === 'string' && /^[0-9a-f]{1,64}$/i.test(p.integrity.digest)) {
+            sha12 = p.integrity.digest.slice(0, 12)
+          }
+          const hasIcon = Boolean(typeof iconDataUri === 'string' && /^data:image\/(?:svg\+xml|png);base64,/i.test(iconDataUri))
+          return {
+            ...rest,
+            hasIcon,
+            iconUrl: hasIcon ? `/__alice/marketplace/icon/${encodeURIComponent(p.id)}${sha12 ? `?v=${sha12}` : ''}` : '',
+          }
+        })
         sendJson(req, res, 200, {
           ok: true,
           revision: revisionStore.getRevision('market'),
@@ -55,7 +72,7 @@ export function createMarketRouter(deps) {
             redirectsAllowed: 0,
             failClosed: true,
           },
-          plugins,
+          plugins: sanitizedPlugins,
           cachedAt,
         }, allowTs)
         return true
@@ -116,7 +133,7 @@ export function createMarketRouter(deps) {
         const idempotencyKey = extractIdempotencyKey(req, bodyObj)
         const pluginId = String(bodyObj.id || '').trim()
         const cas = await revisionStore.commit('market', expectedRevision, async () => {
-          if (action === 'install') return installer.installById ? installer.installById(pluginId, bodyObj.version || '', { pluginEntry: bodyObj.pluginEntry, filesMap: bodyObj.filesMap, baseUrl: bodyObj.baseUrl }) : installer.installPlugin(bodyObj)
+          if (action === 'install') return installer.installById ? installer.installById(pluginId, bodyObj.version || '', {}) : installer.installPlugin(bodyObj)
           if (action === 'enable') return installer.enablePlugin(pluginId)
           if (action === 'disable') return installer.disablePlugin(pluginId)
           if (action === 'uninstall') return installer.uninstallPlugin(pluginId)
@@ -129,7 +146,7 @@ export function createMarketRouter(deps) {
         const result = cas.data || { ok: false, error: 'empty-installer-result' }
         if (result.ok) {
           say?.(`MARKET-${action.toUpperCase()} id=${pluginId} rev=${cas.revision}`)
-          broadcastSse?.('plugins_changed', { revision: cas.revision, action, id: pluginId })
+          broadcastSse?.('plugins_changed', { kind: 'market', revision: cas.revision, action, id: pluginId })
         }
         sendJson(req, res, result.ok ? 200 : (result.status || 400), {
           ...result,

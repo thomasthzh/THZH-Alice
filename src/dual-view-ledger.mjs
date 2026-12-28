@@ -296,5 +296,41 @@ export function createDualViewLedger(opts = {}) {
     evictions,
   })
 
-  return { record, restoreToWire, detectSessionCodecContext, hasCanonicalText, getStats }
+  const scopes = new Map() // `${principal}::${session}` -> Set<primaryKey>
+  const scopeKey = (p, s) => `${String(p || 'default')}::${String(s || 'default')}`
+  const disposeSession = (principalKey = 'default', sessionKey = 'default') => {
+    const sk = scopeKey(principalKey, sessionKey)
+    const keys = scopes.get(sk)
+    if (!keys) return 0
+    let removed = 0
+    for (const k of keys) {
+      const rec = map.get(k)
+      if (rec) { deleteEntry(k, rec); removed++ }
+    }
+    scopes.delete(sk)
+    return removed
+  }
+  const scope = (principalKey = 'default', sessionKey = 'default') => {
+    const sk = scopeKey(principalKey, sessionKey)
+    return {
+      record: (entry = {}) => {
+        const normCanon = normalizeForKey(entry.canonicalText)
+        const ok = record(entry)
+        if (ok && normCanon) {
+          let set = scopes.get(sk)
+          if (!set) { set = new Set(); scopes.set(sk, set) }
+          set.add(hashKey(normCanon))
+          const normUser = normalizeForKey(entry.userRawText)
+          if (normUser) set.add(hashKey(normUser))
+        }
+        return ok
+      },
+      restoreToWire,
+      detectSessionCodecContext,
+      hasCanonicalText,
+      dispose: () => disposeSession(principalKey, sessionKey),
+    }
+  }
+
+  return { record, restoreToWire, detectSessionCodecContext, hasCanonicalText, getStats, scope, disposeSession }
 }

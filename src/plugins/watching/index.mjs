@@ -178,6 +178,7 @@ export function createWatchingPlugin(runtimeDeps = {}) {
     description: 'Attach/Supervise 唯一 Go Host v2.0 网关、Tailscale Serve 只读体检、M 级物理像素对齐 SVG 配对码与三轴诚实原生状态面',
     category: 'feature',
     version: WATCHING_PLUGIN_VERSION,
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
     inject: { required: [], optional: ['ui', 'http', 'radar'] },
     provides: ['watching'],
 
@@ -382,7 +383,7 @@ export function createWatchingPlugin(runtimeDeps = {}) {
             title: 'AliceIsWatching v2.1 多端守护',
             subtitle: 'Attach/Supervise 唯一 Go Host 网关 · Tailscale Serve 体检 · 物理像素对齐 SVG 配对码与三轴状态面',
             order: 95,
-            builtin: true,
+            builtin: false,
           }))
         }
 

@@ -252,6 +252,7 @@ export function createDshBridgePlugin(runtimeDeps = {}) {
     description: '重写并取代脆弱的 dsh-pojia：零宿主源码破坏、<1.2KB 低熵 Cordis 内核 + :50100 代理 12 轨 FST 统一接入',
     category: 'core',
     version: ALICE_DSH_PLUGIN_VERSION,
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="12" r="3"/><path d="M9 12h6M6 9V6M18 15v3"/></svg>',
     inject: { required: ['swordAp', 'ui'], optional: ['http'] },
     provides: ['dshBridge'],
     getMetrics() {

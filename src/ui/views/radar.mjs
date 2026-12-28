@@ -26,16 +26,38 @@ function fmtErr(prefix, raw) {
   return `${prefix}：${h.title}（${h.cause}）`
 }
 
+function humanizeThreadTitle(raw, fallback = '未命名会话') {
+  const s = String(raw || '').trim()
+  if (!s) return fallback
+  if (s.startsWith('{') || s.startsWith('[')) {
+    const keyM = s.match(/"([a-zA-Z0-9_-]{2,28})"\s*:/)
+    if (keyM) return `配置 · ${keyM[1]}`
+    return '结构化 JSON 会话'
+  }
+  return s
+}
+
 function renderInlineNodes(raw) {
   const text = String(raw || '')
   const out = []
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g
+  const re = /(\[[^\]\n]+\]\((?:https?:|sidecar:)[^)\s]+\)|`[^`\n]+`|\*\*[^*\n]+\*\*)/g
   let last = 0
   let m
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) out.push(text.slice(last, m.index))
     const tok = m[0]
-    if (tok.startsWith('`') && tok.endsWith('`')) {
+    if (tok.startsWith('[')) {
+      const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
+      if (lm) {
+        const label = lm[1]
+        const href = lm[2]
+        if (/^https?:/i.test(href)) {
+          out.push(el('a', { class: 'al-t3-link', href, target: '_blank', rel: 'noopener noreferrer' }, label))
+        } else {
+          out.push(el('span', { class: 'al-t3-link al-mono', title: href }, label))
+        }
+      } else out.push(tok)
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
       out.push(el('code', { class: 'al-t3-icode' }, tok.slice(1, -1)))
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
       out.push(el('strong', {}, tok.slice(2, -2)))
@@ -181,7 +203,7 @@ export function createRadarView({ store, transport }) {
 
   const toolbar = el('div', { class: 'al-toolbar al-t3-toolbar' },
     filterRow,
-    el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, searchInput, archivedBtn, subagentBtn, summaryBadge, refreshBtn),
+    el('div', { class: 'al-t3-toolbar-right' }, searchInput, archivedBtn, subagentBtn, summaryBadge, refreshBtn),
   )
 
   // 三栏主工作区：左会话列表 / 中消息与输入框 / 右 Git Diff（空时自动折叠 <= 40px）
@@ -252,7 +274,13 @@ export function createRadarView({ store, transport }) {
       doSend()
     }
   })
-  const composerBar = el('div', { class: 'al-t3-composer' }, composerInput, sendBtn)
+  const composerBar = el('div', { class: 'al-t3-composer' },
+    composerInput,
+    el('div', { class: 'al-t3-composer-foot' },
+      el('span', { class: 'al-t3-composer-hint al-mono' }, 'Enter 发送 · Shift+Enter 换行'),
+      sendBtn,
+    ),
+  )
   const centerCol = el('section', { class: 'al-t3-center' }, threadHead, conflictBanner, messagesEl, composerBar)
 
   const rightBody = el('div', { class: 'al-t3-right-body' })
@@ -262,6 +290,7 @@ export function createRadarView({ store, transport }) {
   root.append(toolbar, attnStrip, split)
 
   let lastListSig = '', lastMsgSig = '', lastDiffSig = '', lastAttnSig = '', lastSelTaskForDraft = ''
+  let attnExpanded = false
 
   const selectThread = (tid) => {
     if (!tid) return
@@ -277,7 +306,7 @@ export function createRadarView({ store, transport }) {
 
   const renderAttentionBar = (state) => {
     const decisions = Array.isArray(state.tasksSnap?.decisions) ? state.tasksSnap.decisions : []
-    const sig = decisions.map((d) => `${d.decisionId}:${d.generation}:${d.taskId}`).join('|')
+    const sig = `${attnExpanded ? 1 : 0}|` + decisions.map((d) => `${d.decisionId}:${d.generation}:${d.taskId}`).join('|')
     if (sig === lastAttnSig) return
     lastAttnSig = sig
     if (!decisions.length) {
@@ -286,32 +315,36 @@ export function createRadarView({ store, transport }) {
       return
     }
     attnStrip.style.display = ''
-    attnStrip.replaceChildren(
-      el('strong', { style: { fontSize: '12px' } }, `待决策 (${decisions.length})`),
-      ...decisions.slice(0, 3).map((d) => el('div', { class: 'al-t3-attn-item' },
-        el('span', { class: 'al-t3-attn-title' }, d.title || d.taskId),
-        el('button', {
-          type: 'button', class: 'al-btn al-btn-primary al-btn-sm',
-          onClick: async () => {
-            const r = await transport.postAction(`/__alice/decisions/${encodeURIComponent(d.decisionId)}/resolve`, {
-              decisionId: d.decisionId, decision: 'approve', generation: Number(d.generation || 1),
-            })
-            store.showToast(r?.ok ? '已批准决策' : fmtErr('决策提交失败', r?.error || '可能已过期或冲突'))
-            transport.refreshTasks()
-          },
-        }, '批准'),
-        el('button', {
-          type: 'button', class: 'al-btn al-btn-sm',
-          onClick: async () => {
-            const r = await transport.postAction(`/__alice/decisions/${encodeURIComponent(d.decisionId)}/resolve`, {
-              decisionId: d.decisionId, decision: 'reject', generation: Number(d.generation || 1),
-            })
-            store.showToast(r?.ok ? '已拒绝决策' : fmtErr('决策提交失败', r?.error || '可能已过期或冲突'))
-            transport.refreshTasks()
-          },
-        }, '拒绝'),
-      )),
+    const resolveDecision = async (d, decision) => {
+      const r = await transport.postAction(`/__alice/decisions/${encodeURIComponent(d.decisionId)}/resolve`, {
+        decisionId: d.decisionId, decision, generation: Number(d.generation || 1),
+      })
+      store.showToast(r?.ok ? (decision === 'approve' ? '已批准决策' : '已拒绝决策') : fmtErr('决策提交失败', r?.error || '可能已过期或冲突'))
+      transport.refreshTasks()
+    }
+    const first = decisions[0]
+    const head = el('div', { class: 'al-t3-attn-hd' },
+      el('span', { class: 'al-t3-attn-badge' }, `待决策 ${decisions.length}`),
+      el('span', { class: 'al-t3-attn-preview' }, humanizeThreadTitle(first.title || first.taskId, first.taskId)),
+      el('div', { class: 'al-t3-attn-acts' },
+        el('button', { type: 'button', class: 'al-btn al-btn-primary al-btn-sm', onClick: () => resolveDecision(first, 'approve') }, '批准'),
+        el('button', { type: 'button', class: 'al-btn al-btn-sm', onClick: () => resolveDecision(first, 'reject') }, '拒绝'),
+        decisions.length > 1
+          ? el('button', {
+              type: 'button', class: 'al-btn al-btn-ghost al-btn-sm',
+              onClick: () => { attnExpanded = !attnExpanded; renderAttentionBar(state) },
+            }, attnExpanded ? '收起' : `展开 +${decisions.length - 1}`)
+          : null,
+      ),
     )
+    const rest = attnExpanded && decisions.length > 1
+      ? el('div', { class: 'al-t3-attn-list' }, decisions.slice(1, 5).map((d) => el('div', { class: 'al-t3-attn-item' },
+          el('span', { class: 'al-t3-attn-title' }, humanizeThreadTitle(d.title || d.taskId, d.taskId)),
+          el('button', { type: 'button', class: 'al-btn al-btn-primary al-btn-sm', onClick: () => resolveDecision(d, 'approve') }, '批准'),
+          el('button', { type: 'button', class: 'al-btn al-btn-sm', onClick: () => resolveDecision(d, 'reject') }, '拒绝'),
+        )))
+      : null
+    attnStrip.replaceChildren(head, ...(rest ? [rest] : []))
   }
 
   const renderThreadList = (state) => {
@@ -352,7 +385,7 @@ export function createRadarView({ store, transport }) {
         onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectThread(t.id) } },
       },
         el('div', { class: 'al-task-main' },
-          el('div', { class: 'al-task-title' }, t.pinned ? `★ ${t.title || t.id}` : (t.title || t.id)),
+          el('div', { class: 'al-task-title', title: t.title || t.id }, t.pinned ? `★ ${humanizeThreadTitle(t.title, t.id)}` : humanizeThreadTitle(t.title, t.id)),
           el('div', { class: 'al-task-meta' },
             createAgentIconEl(t.agent || 'other', 14),
             el('span', { class: 'al-muted' }, fmtAge(t.mtimeMs)),
@@ -377,7 +410,8 @@ export function createRadarView({ store, transport }) {
         composerInput.value = store.getDraft(`thread:${state.ui.selectedTaskId}`)
       }
     }
-    setText(threadHeadTitle, task ? (task.title || task.id) : '选择一个会话')
+    setText(threadHeadTitle, task ? humanizeThreadTitle(task.title, task.id) : '选择一个会话')
+    threadHeadTitle.title = task ? (task.title || task.id) : ''
     setText(threadHeadMeta, task ? `${task.agentLabel || task.agent || ''}${td.model ? ' · ' + td.model : ''}` : '')
 
     const sig = JSON.stringify([td.taskId, td.loading, td.error, td.rev, (td.messages || []).length, td.messages?.[(td.messages || []).length - 1]?.id])

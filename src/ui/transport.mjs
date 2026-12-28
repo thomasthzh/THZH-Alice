@@ -44,9 +44,12 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     }
     const ac = new AbortController()
     if (key) inflightControllers.set(key, ac)
+    const reqEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     try {
       const method = String(opts.method || 'GET').toUpperCase()
       const domain = method === 'POST' ? inferWriteDomain(path) : ''
+      const reqDomainSeq = domain ? (store.getDomainRevisionSeq?.(domain) ?? 0) : 0
       let bodyPayload = opts.body
       if (domain && bodyPayload && typeof bodyPayload === 'object' && !Array.isArray(bodyPayload)) {
         const next = { ...bodyPayload }
@@ -61,21 +64,33 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       const hasBody = bodyPayload !== undefined
       const res = await fetch(apiBase + path, {
         method,
-        headers: authHeaders(hasBody),
+        headers: { ...authHeaders(hasBody), ...(opts.headers || {}) },
         body: hasBody ? JSON.stringify(bodyPayload) : undefined,
         signal: ac.signal,
+        ...(opts.noRedirect ? { redirect: 'error' } : {}),
       })
+      if (opts.allow304 && res.status === 304) return { notModified: true, status: 304 }
       const data = await res.json().catch(() => ({ ok: false, error: 'invalid-json' }))
+      const respEp = String(data?.epoch || data?.sseEpoch || '')
+      const curEp = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
+      const writeStale = Boolean((respEp && curEp && respEp !== curEp) || (!respEp && curEp && (reqEpoch !== curEp || reqEpochGen !== epochGen)))
       if (res.status === 409) {
-        if (domain && Number.isInteger(Number(data?.currentRevision))) {
-          store.setDomainRevision?.(domain, Number(data.currentRevision))
+        if (writeStale && method !== 'GET') return { ok: false, conflict: true, stale: true, status: 409 }
+        if (!writeStale && domain && Number.isInteger(Number(data?.currentRevision))) {
+          const tagEp = respEp || curEp
+          store.setDomainRevision?.(domain, Number(data.currentRevision), { reset: true, expectedSeq: reqDomainSeq, ...(tagEp ? { epoch: tagEp } : {}) })
         }
         return { ok: false, conflict: true, status: 409, ...data }
       }
       if (!res.ok && data.ok === undefined) data.ok = false
-      if (domain && data?.ok && Number.isInteger(Number(data?.revision))) {
-        store.setDomainRevision?.(domain, Number(data.revision))
+      const nextDomainRev = domain === 'plugins'
+        ? data?.domainRevision
+        : (data?.domainRevision ?? data?.revision)
+      if (!writeStale && domain && data?.ok && Number.isInteger(Number(nextDomainRev))) {
+        const tagEp = respEp || curEp
+        store.setDomainRevision?.(domain, Number(nextDomainRev), tagEp ? { epoch: tagEp } : null)
       }
+      if (writeStale && method !== 'GET') return { ok: false, stale: true }
       return data
     } catch (e) {
       if (e?.name === 'AbortError') return { aborted: true }
@@ -85,7 +100,84 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     }
   }
 
+  let epochGen = 0
+  let stalePluginStreak = 0
+  const syncEpoch = (nextEpoch) => {
+    const next = String(nextEpoch || '')
+    if (!next) return false
+    const prevSse = store.state.sseEpoch || ''
+    const prevMan = store.state.manifestEpoch || ''
+    const firstEpochFromUntagged = !prevSse && !prevMan && !store.state.pluginsEpoch
+    const changed = Boolean((prevSse && prevSse !== next) || (prevMan && prevMan !== next))
+    const hasStalePlugins = Boolean(
+      store.state.pluginsSnap
+      && Array.isArray(store.state.pluginsSnap.plugins)
+      && store.state.pluginsSnap.plugins.length > 0
+      && store.state.pluginsEpoch !== next,
+    )
+    const hasStaleManifest = Boolean(store.state.pluginsSnap?.manifest && store.state.manifestEpoch !== next)
+    if (prevSse !== next) {
+      epochGen++
+      store.state.sseEpoch = next
+      store.state.sseSeq = 0
+    }
+    const resetDomains = () => {
+      for (const k of Object.keys(store.state.domain || {})) {
+        if (store.state.domain[k]?.epoch !== next) store.setDomainRevision?.(k, 0, { reset: true, epoch: '' })
+      }
+    }
+    if (changed || firstEpochFromUntagged) {
+      threadReqSeq++
+      changesReqSeq++
+      diffReqSeq++
+      artifactReqSeq++
+      threadSearchSeq++
+      threadFilesSeq++
+      threadCreatedSeq++
+      threadWorkGlobalSeq++
+      threadWorkPostSeq.clear()
+      threadWorkCommitSeq.clear()
+      store.resetThreadState?.()
+    }
+    if (changed || hasStalePlugins || hasStaleManifest) {
+      stalePluginStreak = 0
+      store.state.pluginsSnap = null
+      store.state.pluginsEpoch = ''
+      store.state.pluginsRevision = 0
+      store.state.manifestUiRevision = 0
+      store.state.manifestEtag = ''
+      store.state.manifestEpoch = next
+      resetDomains()
+      store.notify('plugins')
+    } else if (firstEpochFromUntagged) {
+      resetDomains()
+    }
+    return changed
+  }
+
+  const isStaleEpochResp = (d, reqEpoch, reqEpochGen) => {
+    const respEp = String(d?.epoch || d?.sseEpoch || '')
+    const curEp = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
+    return Boolean(
+      (respEp && curEp && respEp !== curEp)
+      || (!respEp && curEp && (reqEpoch !== curEp || reqEpochGen !== epochGen))
+      || (reqEpochGen !== epochGen && (!respEp || respEp !== curEp)),
+    )
+  }
+
+  const isStaleDomainSnap = (domain, d, reqEpoch, reqEpochGen) => {
+    if (isStaleEpochResp(d, reqEpoch, reqEpochGen)) return true
+    const rev = Number(d?.revision)
+    return Number.isInteger(rev) && rev < (store.getDomainRevision?.(domain) ?? 0)
+  }
+
+  let tasksReqSeq = 0
+  let opsReqSeq = 0
+  let marketReqSeq = 0
+
   const refreshAlive = async () => {
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     const d = await fetchJson('/__alice/alive', { cancelKey: 'alive' })
     if (d?.aborted) return d
     store.state.aliveLoaded = true
@@ -95,16 +187,31 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       store.notify('connection')
       return d
     }
+    if (
+      (d.sseEpoch && store.state.sseEpoch && d.sseEpoch !== store.state.sseEpoch && myEpochGen !== epochGen)
+      || (!d.sseEpoch && store.state.sseEpoch && (reqEpoch !== store.state.sseEpoch || myEpochGen !== epochGen))
+    ) {
+      return { stale: true }
+    }
     store.state.connected = true
     store.state.aliveError = ''
     store.state.alive = d
-    if (d.revisions) store.syncRevisions?.(d.revisions)
-    if (d.sseEpoch) store.state.sseEpoch = d.sseEpoch
+    const epochChanged = syncEpoch(d.sseEpoch)
+    if (d.revisions) store.syncRevisions?.(d.revisions, { reset: epochChanged, epoch: d.sseEpoch || d.epoch || store.state.sseEpoch || '' })
     store.notify('alive')
+    if (epochChanged) {
+      refreshPlugins(true)
+      refreshActiveTab(true)
+    } else if (d.sseEpoch && store.state.pluginsEpoch !== d.sseEpoch) {
+      refreshPlugins(true)
+    }
     return d
   }
 
-  const refreshTasks = async () => {
+  const refreshTasks = async ({ deferAutoSelect = false } = {}) => {
+    const mySeq = ++tasksReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     const u = store.state.ui
     const qs = new URLSearchParams()
     qs.set('limit', '80')
@@ -112,15 +219,16 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     if (u.taskShowSubagents) qs.set('subagents', '1')
     const d = await fetchJson('/__alice/tasks?' + qs.toString(), { cancelKey: 'tasks' })
     if (d?.aborted || !Array.isArray(d?.tasks)) return d
+    if (mySeq !== tasksReqSeq || isStaleDomainSnap('tasks', d, reqEpoch, myEpochGen)) return { stale: true }
     store.state.tasksSnap = d
-    if (d.revision !== undefined) store.setDomainRevision?.('tasks', d.revision, { epoch: d.epoch || '' })
+    if (d.revision !== undefined) store.setDomainRevision?.('tasks', d.revision, { epoch: d.epoch || store.state.sseEpoch || '' })
     const prevSel = u.selectedTaskId
-    if (!prevSel && d.tasks.length > 0) {
+    if (!deferAutoSelect && !prevSel && d.tasks.length > 0) {
       store.state.ui.selectedTaskId = d.tasks[0].id
     }
     store.notify('tasks')
     const curSel = store.state.ui.selectedTaskId
-    if (curSel && store.state.ui.taskViewMode !== 'vibe') {
+    if (!deferAutoSelect && curSel && store.state.ui.taskViewMode !== 'vibe') {
       if (store.state.threadData.taskId !== curSel) {
         loadThread(curSel)
         loadThreadChanges(curSel)
@@ -134,10 +242,29 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   let diffReqSeq = 0
   let artifactReqSeq = 0
   let threadSearchSeq = 0
+  let threadFilesSeq = 0
+  let threadCreatedSeq = 0
+  let threadWorkGlobalSeq = 0
+  const threadWorkPostSeq = new Map()
+  const threadWorkCommitSeq = new Map()
+  const bumpMap = (m, id) => { const s = (m.get(id) || 0) + 1; m.set(id, s); return s }
+  const commitThreadWork = (taskId, work) => {
+    threadWorkCommitSeq.set(taskId, ++threadWorkGlobalSeq)
+    store.state.threadWorks[taskId] = work
+    if (store.state.threadData.taskId === taskId) {
+      store.state.threadData = { ...store.state.threadData, work }
+    }
+    store.notify('thread')
+  }
+  const curEpochTag = () => store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
 
+  const threadUrl = (id, tail) => `/__alice/threads/${encodeURIComponent(id)}/${tail}`
   const loadThread = async (taskId, { appendOlder = false, silent = false } = {}) => {
     if (!taskId) return null
     const mySeq = ++threadReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
+    const myCommitSeq = threadWorkCommitSeq.get(taskId) || 0
     const cur = store.state.threadData
     const isSame = cur.taskId === taskId
     const before = appendOlder && isSame ? Number(cur.before || 0) : -1
@@ -165,10 +292,12 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     }
     const qs = new URLSearchParams({ limit: '36' })
     if (appendOlder && before > 0) qs.set('before', String(before))
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/messages?` + qs.toString(), {
+    const d = await fetchJson(threadUrl(taskId, 'messages?') + qs.toString(), {
       cancelKey: appendOlder ? 'thread-more' : 'thread-msg',
     })
-    if (d?.aborted || mySeq !== threadReqSeq) return d
+    if (d?.aborted) return d
+    if (isStaleEpochResp(d, reqEpoch, myEpochGen)) return { stale: true }
+    if (mySeq !== threadReqSeq) return d
     if (!d?.ok) {
       store.state.threadData = {
         ...store.state.threadData,
@@ -186,7 +315,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       const older = nextMsgs.filter((m) => !seen.has(String(m.id)))
       nextMsgs = [...older, ...cur.messages]
     }
-    if (d.work) {
+    if (d.work && (threadWorkCommitSeq.get(taskId) || 0) === myCommitSeq) {
       store.state.threadWorks[taskId] = d.work
     }
     store.state.threadData = {
@@ -204,7 +333,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       harness: d.harness || null,
       hint: String(d.hint || ''),
       error: '',
-      work: d.work || store.state.threadWorks[taskId] || null,
+      work: store.state.threadWorks[taskId] || null,
     }
     store.notify('thread')
     return d
@@ -213,6 +342,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   const loadThreadChanges = async (taskId, { silent = false } = {}) => {
     if (!taskId) return null
     const mySeq = ++changesReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
     if (!silent) {
       store.state.threadChanges = {
         ...store.state.threadChanges,
@@ -221,8 +352,10 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       }
       store.notify('thread')
     }
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/changes`, { cancelKey: 'thread-changes' })
-    if (d?.aborted || mySeq !== changesReqSeq) return d
+    const d = await fetchJson(threadUrl(taskId, 'changes'), { cancelKey: 'thread-changes' })
+    if (d?.aborted) return d
+    if (isStaleEpochResp(d, reqEpoch, myEpochGen)) return { stale: true }
+    if (mySeq !== changesReqSeq) return d
     store.state.threadChanges = {
       taskId,
       loading: false,
@@ -239,11 +372,15 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   const loadThreadDiff = async (taskId, file = '') => {
     if (!taskId) return null
     const mySeq = ++diffReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
     store.state.threadDiff = { taskId, file, loading: true, diff: '', error: '' }
     store.notify('thread')
     const qs = file ? ('?file=' + encodeURIComponent(file)) : ''
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/diff${qs}`, { cancelKey: 'thread-diff' })
-    if (d?.aborted || mySeq !== diffReqSeq) return d
+    const d = await fetchJson(threadUrl(taskId, `diff${qs}`), { cancelKey: 'thread-diff' })
+    if (d?.aborted) return d
+    if (isStaleEpochResp(d, reqEpoch, myEpochGen)) return { stale: true }
+    if (mySeq !== diffReqSeq) return d
     store.state.threadDiff = {
       taskId,
       file: d?.file || file || '(全部变更)',
@@ -258,10 +395,14 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   const loadThreadArtifact = async (taskId, name = '') => {
     if (!taskId || !name) return null
     const mySeq = ++artifactReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
     store.state.threadArtifact = { taskId, name, title: name, loading: true, content: '', checklist: null, error: '' }
     store.notify('thread')
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/artifact?name=${encodeURIComponent(name)}`, { cancelKey: 'thread-art' })
-    if (d?.aborted || mySeq !== artifactReqSeq) return d
+    const d = await fetchJson(threadUrl(taskId, `artifact?name=${encodeURIComponent(name)}`), { cancelKey: 'thread-art' })
+    if (d?.aborted) return d
+    if (isStaleEpochResp(d, reqEpoch, myEpochGen)) return { stale: true }
+    if (mySeq !== artifactReqSeq) return d
     store.state.threadArtifact = {
       taskId,
       name,
@@ -277,15 +418,20 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
 
   const fetchThreadFiles = async (taskId, q = '') => {
     if (!taskId) return { ok: true, files: [] }
+    const mySeq = ++threadFilesSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
     const qs = q ? ('?q=' + encodeURIComponent(q)) : ''
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/files${qs}`, { cancelKey: 'thread-files' })
-    if (d?.aborted) return { ok: true, files: [] }
+    const d = await fetchJson(threadUrl(taskId, `files${qs}`), { cancelKey: 'thread-files' })
+    if (d?.aborted || isStaleEpochResp(d, reqEpoch, myEpochGen) || mySeq !== threadFilesSeq) return { ok: false, stale: true, files: [] }
     return d?.ok ? d : { ok: false, files: [] }
   }
 
   const searchThreadContent = async (query = '', engine = 'all') => {
     const q = String(query || '').trim()
     const mySeq = ++threadSearchSeq
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
     if (q.length < 2) {
       store.state.threadSearch = { query: q, loading: false, hits: [] }
       store.notify('thread')
@@ -295,7 +441,9 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     store.notify('thread')
     const qs = new URLSearchParams({ q, engine: engine || 'all', limit: '24' })
     const d = await fetchJson('/__alice/threads/search?' + qs.toString(), { cancelKey: 'thread-search' })
-    if (d?.aborted || mySeq !== threadSearchSeq) return d
+    if (d?.aborted) return d
+    if (isStaleEpochResp(d, reqEpoch, myEpochGen)) return { stale: true }
+    if (mySeq !== threadSearchSeq) return d
     store.state.threadSearch = {
       query: q,
       loading: false,
@@ -305,40 +453,41 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
-  const sendThreadMessage = async (taskId, payload = {}) => {
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/send`, { method: 'POST', body: payload })
-    if (d?.work) {
-      store.state.threadWorks[taskId] = d.work
-      if (store.state.threadData.taskId === taskId) {
-        store.state.threadData = { ...store.state.threadData, work: d.work }
-      }
-      store.notify('thread')
+  const postThreadWork = async (taskId, tail, body) => {
+    const myPostSeq = bumpMap(threadWorkPostSeq, taskId)
+    const myCommitSeq = threadWorkCommitSeq.get(taskId) || 0
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
+    const d = await fetchJson(threadUrl(taskId, tail), { method: 'POST', body })
+    if (!d?.ok || d.stale || isStaleEpochResp(d, reqEpoch, myEpochGen)) {
+      return d?.stale ? d : (d?.ok ? { ok: false, stale: true } : d)
+    }
+    if (d.work && threadWorkPostSeq.get(taskId) === myPostSeq && (threadWorkCommitSeq.get(taskId) || 0) === myCommitSeq) {
+      commitThreadWork(taskId, d.work)
     }
     return d
   }
-
-  const actThreadWork = async (taskId, action = '') => {
-    const d = await fetchJson(`/__alice/threads/${encodeURIComponent(taskId)}/action`, { method: 'POST', body: { action } })
-    if (d?.work) {
-      store.state.threadWorks[taskId] = d.work
-      if (store.state.threadData.taskId === taskId) {
-        store.state.threadData = { ...store.state.threadData, work: d.work }
-      }
-      store.notify('thread')
-    }
-    return d
-  }
+  const sendThreadMessage = (taskId, payload = {}) => postThreadWork(taskId, 'send', payload)
+  const actThreadWork = (taskId, action = '') => postThreadWork(taskId, 'action', { action })
 
   const createNewCodexThread = async (payload = {}) => {
+    const myEpochGen = epochGen
+    const reqEpoch = curEpochTag()
+    const reqStartWorkSeq = threadWorkGlobalSeq
     const d = await fetchJson('/__alice/threads/new', { method: 'POST', body: payload })
-    if (d?.ok && d.tempTaskId && d.work) {
-      store.state.threadWorks[d.tempTaskId] = d.work
-      store.notify('thread')
+    if (!d?.ok || d.stale || isStaleEpochResp(d, reqEpoch, myEpochGen)) {
+      return d?.stale ? d : (d?.ok ? { ok: false, stale: true } : d)
+    }
+    if (d.tempTaskId && d.work && (threadWorkCommitSeq.get(d.tempTaskId) || 0) <= reqStartWorkSeq && !(threadWorkPostSeq.get(d.tempTaskId) > 0)) {
+      commitThreadWork(d.tempTaskId, d.work)
     }
     return d
   }
 
   const refreshOps = async (force = false) => {
+    const mySeq = ++opsReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     const u = store.state.ui
     const qs = new URLSearchParams()
     if (force) qs.set('force', '1')
@@ -346,6 +495,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     const d = await fetchJson('/__alice/ops?' + qs.toString(), { cancelKey: 'ops' })
     if (d?.aborted) return d
     if (d?.ok) {
+      if (mySeq !== opsReqSeq || isStaleDomainSnap('ops', d, reqEpoch, myEpochGen)) return { stale: true }
       store.state.opsSnap = {
         revision: d.revision || 0,
         services: d.services || [],
@@ -353,7 +503,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         internalHidden: Number(d.internalHidden || 0),
         ignoredPorts: d.ignoredPorts || [],
       }
-      store.setDomainRevision?.('ops', d.revision || 0)
+      store.setDomainRevision?.('ops', d.revision || 0, { epoch: d.epoch || store.state.sseEpoch || '' })
       store.notify('ops')
     }
     return d
@@ -401,76 +551,96 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     return d
   }
 
-  // v19.0 单飞 + dirty 尾追 + 单调 revision 守卫（绝不旧响应覆盖新插件状态，绝不触发 /alive 轮询！）
+  // v24.1 单飞 + 合并 dirty ('none' | 'manifest' | 'full') + 独立三修订号守卫
   let pluginsInFlight = false
-  let pluginsDirty = false
+  let pluginsDirty = 'none'
+  const schedulePluginRefresh = (mode = 'full') => {
+    if (mode === 'full' || pluginsDirty === 'none') pluginsDirty = mode
+    if (pluginsInFlight) return
+    queueMicrotask(() => {
+      if (disposed || pluginsInFlight || pluginsDirty === 'none') return
+      const next = pluginsDirty
+      pluginsDirty = 'none'
+      if (next === 'full') refreshPlugins(false)
+      else refreshUiManifest()
+    })
+  }
   const refreshPlugins = async (force = false) => {
     if (pluginsInFlight) {
-      pluginsDirty = true
+      pluginsDirty = 'full'
       return { deferred: true }
     }
     pluginsInFlight = true
-    pluginsDirty = false
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     try {
       const d = await fetchJson('/__alice/plugins', { cancelKey: force ? 'plugins-force' : '' })
       if (d?.aborted || !d?.ok) return d
-      const rev = Number(d.revision || 0)
-      if (!force && rev < store.state.pluginsRevision) return d
-      store.state.pluginsRevision = rev
-      store.setDomainRevision?.('plugins', rev)
-      if (d.revisions) store.syncRevisions?.(d.revisions)
-      store.state.pluginsSnap = d
-      store.notify('plugins')
+      const respEpoch = String(d.epoch || d.sseEpoch || '')
+      const curEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
+      if ((respEpoch && curEpoch && respEpoch !== curEpoch) || (!respEpoch && curEpoch && (reqEpoch !== curEpoch || myEpochGen !== epochGen))) {
+        stalePluginStreak++
+        if (stalePluginStreak <= 2) pluginsDirty = 'full'
+        return { stale: true }
+      }
+      stalePluginStreak = 0
+      const epochChanged = respEpoch && !store.state.sseEpoch ? syncEpoch(respEpoch) : false
+      const domRev = Number(d.domainRevision ?? d.revisions?.plugins)
+      if (Number.isInteger(domRev) && domRev >= 0) store.setDomainRevision?.('plugins', domRev)
+      if (d.revisions) store.syncRevisions?.(d.revisions, { reset: epochChanged, epoch: d.sseEpoch || d.epoch || store.state.sseEpoch || '' })
+      store.applyPluginSnapshot?.(d, d.manifest || null, respEpoch || curEpoch, force)
       return d
     } finally {
       pluginsInFlight = false
-      if (pluginsDirty && !disposed) {
-        pluginsDirty = false
-        queueMicrotask(() => refreshPlugins(false))
+      if (pluginsDirty !== 'none' && !disposed) {
+        const next = pluginsDirty
+        pluginsDirty = 'none'
+        queueMicrotask(() => (next === 'full' ? refreshPlugins(true) : refreshUiManifest()))
       }
     }
   }
 
   const refreshMarketCatalog = async () => {
+    const mySeq = ++marketReqSeq
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
     store.state.marketLoading = true
     store.notify('market')
     const d = await fetchJson('/__alice/marketplace/catalog', { cancelKey: 'market-catalog' })
     if (d?.aborted) return d
+    if (mySeq !== marketReqSeq) return { stale: true }
+    if (d?.ok && isStaleDomainSnap('market', d, reqEpoch, myEpochGen)) {
+      store.state.marketLoading = false
+      store.notify('market')
+      return { stale: true }
+    }
     store.state.marketLoading = false
     if (d?.ok) {
-      store.setDomainRevision?.('market', d.revision || 0)
+      store.setDomainRevision?.('market', d.revision || 0, { epoch: d.epoch || store.state.sseEpoch || '' })
       store.state.marketSnap = d
     }
     store.notify('market')
     return d
   }
-  const installMarketPlugin = (payload = {}) => fetchJson('/__alice/marketplace/install', { method: 'POST', body: payload })
-  const enableMarketPlugin = (id) => fetchJson('/__alice/marketplace/enable', { method: 'POST', body: { id } })
-  const disableMarketPlugin = (id) => fetchJson('/__alice/marketplace/disable', { method: 'POST', body: { id } })
-  const rollbackMarketPlugin = (id, targetDigest = '') => fetchJson('/__alice/marketplace/rollback', { method: 'POST', body: { id, targetDigest } })
-  const uninstallMarketPlugin = (id) => fetchJson('/__alice/marketplace/uninstall', { method: 'POST', body: { id } })
+  const mpPost = (ep, body) => fetchJson('/__alice/marketplace/' + ep, { method: 'POST', body })
+  const installMarketPlugin = (payload = {}) => mpPost('install', payload)
+  const enableMarketPlugin = (id) => mpPost('enable', { id })
+  const disableMarketPlugin = (id) => mpPost('disable', { id })
+  const rollbackMarketPlugin = (id, targetDigest = '') => mpPost('rollback', { id, targetDigest })
+  const uninstallMarketPlugin = (id) => mpPost('uninstall', { id })
 
-  const refreshLocalModels = async () => {
-    store.state.localModelsLoading = true
-    store.notify('localModels')
-    const d = await fetchJson('/__alice/local-models', { cancelKey: 'localModels' })
+  const loadSimpleSnap = async (ep, loadKey, snapKey, slice) => {
+    store.state[loadKey] = true
+    store.notify(slice)
+    const d = await fetchJson(ep, { cancelKey: slice })
     if (d?.aborted) return d
-    store.state.localModelsLoading = false
-    if (d?.ok) store.state.localModelsSnap = d
-    store.notify('localModels')
+    store.state[loadKey] = false
+    if (d?.ok) store.state[snapKey] = d
+    store.notify(slice)
     return d
   }
-
-  const refreshMcpHub = async () => {
-    store.state.mcpHubLoading = true
-    store.notify('mcpHub')
-    const d = await fetchJson('/__alice/mcp-hub', { cancelKey: 'mcpHub' })
-    if (d?.aborted) return d
-    store.state.mcpHubLoading = false
-    if (d?.ok) store.state.mcpHubSnap = d
-    store.notify('mcpHub')
-    return d
-  }
+  const refreshLocalModels = () => loadSimpleSnap('/__alice/local-models', 'localModelsLoading', 'localModelsSnap', 'localModels')
+  const refreshMcpHub = () => loadSimpleSnap('/__alice/mcp-hub', 'mcpHubLoading', 'mcpHubSnap', 'mcpHub')
 
   const refreshLogs = async () => {
     const d = await fetchJson('/__alice/logs', { cancelKey: 'logs' })
@@ -560,9 +730,13 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
 
   const acceptSeq = (payload) => {
     if (!payload) return true
-    if (payload.epoch && store.state.sseEpoch && payload.epoch !== store.state.sseEpoch) {
-      store.state.sseEpoch = payload.epoch
-      store.state.sseSeq = Number(payload.seq || 0)
+    if (payload.epoch && payload.epoch !== store.state.sseEpoch) {
+      const changed = syncEpoch(payload.epoch)
+      if (changed) store.state.sseSeq = Number(payload.seq || 0)
+      else if (Number(payload.seq || 0) > 0) store.state.sseSeq = Number(payload.seq || 0)
+      if (changed || store.state.pluginsEpoch !== payload.epoch) {
+        schedulePluginRefresh('full')
+      }
       return true
     }
     const seq = Number(payload.seq || 0)
@@ -577,12 +751,23 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
   }
 
   const refreshUiManifest = async () => {
-    const d = await fetchJson('/__alice/ui-manifest', { cancelKey: 'ui-manifest' })
-    if (d?.aborted || !d || d.ok === false || !Array.isArray(d.tabs)) return d
-    const cur = store.state.pluginsSnap
-    if (cur && typeof cur === 'object') {
-      store.state.pluginsSnap = { ...cur, manifest: d }
-      store.notify('plugins')
+    const myEpochGen = epochGen
+    const reqEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
+    const hdrs = store.state.manifestEtag ? { 'if-none-match': store.state.manifestEtag } : {}
+    const d = await fetchJson('/__alice/plugins/ui-manifest', { cancelKey: 'ui-manifest', headers: hdrs, allow304: true })
+    if (d?.aborted || d?.notModified || !d || d.ok === false || !Array.isArray(d.tabs)) return d
+    const respEpoch = String(d.epoch || d.sseEpoch || '')
+    const curEpoch = store.state.sseEpoch || store.state.manifestEpoch || store.state.pluginsEpoch || ''
+    if ((respEpoch && curEpoch && respEpoch !== curEpoch) || (!respEpoch && curEpoch && (reqEpoch !== curEpoch || myEpochGen !== epochGen))) {
+      stalePluginStreak++
+      if (stalePluginStreak <= 2) schedulePluginRefresh('full')
+      return { stale: true }
+    }
+    stalePluginStreak = 0
+    if (respEpoch && !store.state.sseEpoch) syncEpoch(respEpoch)
+    store.applyPluginSnapshot?.(null, d, respEpoch || curEpoch)
+    if (curEpoch && store.state.pluginsEpoch && store.state.pluginsEpoch !== curEpoch) {
+      schedulePluginRefresh('full')
     }
     return d
   }
@@ -623,8 +808,8 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
       if (disposed) return
       try {
         const d = JSON.parse(ev.data)
-        const epochChanged = store.state.sseEpoch && d.epoch && store.state.sseEpoch !== d.epoch
-        store.state.sseEpoch = d.epoch || store.state.sseEpoch
+        const epochChanged = syncEpoch(d.epoch)
+        const stalePlugins = Boolean(d.epoch && store.state.pluginsEpoch !== d.epoch)
         store.state.sseSeq = Number(d.seq || 0)
         store.state.connected = true
         store.state.aliveError = ''
@@ -634,7 +819,10 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
         store.notify('connection')
         if (epochChanged) {
           refreshAlive()
+          refreshPlugins(true)
           refreshActiveTab(true)
+        } else if (stalePlugins) {
+          refreshPlugins(true)
         }
       } catch {}
     })
@@ -679,20 +867,36 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           refreshLiveAgents(true)
           if (store.state.ui.tab === 'settings') refreshMcpHub()
         } else if (d.kind === 'thread_work' && d.taskId) {
-          store.state.threadWorks[d.taskId] = d.work
-          if (store.state.threadData.taskId === d.taskId) {
-            store.state.threadData = { ...store.state.threadData, work: d.work }
-            if (d.work?.state === 'done' || d.work?.state === 'stopped') {
-              loadThread(d.taskId, { silent: true })
-              loadThreadChanges(d.taskId, { silent: true })
-            }
+          commitThreadWork(d.taskId, d.work)
+          if (store.state.threadData.taskId === d.taskId && (d.work?.state === 'done' || d.work?.state === 'stopped')) {
+            loadThread(d.taskId, { silent: true })
+            loadThreadChanges(d.taskId, { silent: true })
           }
-          store.notify('thread')
         } else if (d.kind === 'thread_created' && d.taskId) {
-          refreshTasks().then(() => {
-            store.setUi({ selectedTaskId: d.taskId, t3NewThreadOpen: false }, 'tasks')
-            loadThread(d.taskId)
-            loadThreadChanges(d.taskId)
+          const myEpochGen = epochGen
+          const myCreatedSeq = ++threadCreatedSeq
+          const prevSel = store.state.ui.selectedTaskId
+          refreshTasks({ deferAutoSelect: !prevSel }).then((res) => {
+            if (
+              disposed
+              || myEpochGen !== epochGen
+              || myCreatedSeq !== threadCreatedSeq
+              || !res || res.aborted || res.stale
+              || !Array.isArray(res.tasks)
+            ) return
+            if (res.tasks.some((t) => t?.id === d.taskId)) {
+              if (store.state.ui.selectedTaskId !== prevSel && store.state.ui.selectedTaskId !== d.taskId) return
+              store.setUi({ selectedTaskId: d.taskId, t3NewThreadOpen: false }, 'tasks')
+              loadThread(d.taskId)
+              loadThreadChanges(d.taskId)
+            } else if (!store.state.ui.selectedTaskId && res.tasks.length > 0 && store.state.ui.selectedTaskId === prevSel) {
+              const fb = res.tasks[0].id
+              store.setUi({ selectedTaskId: fb }, 'tasks')
+              if (store.state.ui.taskViewMode !== 'vibe' && store.state.threadData.taskId !== fb) {
+                loadThread(fb)
+                loadThreadChanges(fb)
+              }
+            }
           })
         }
       } catch {}
@@ -782,13 +986,18 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
           try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose() } catch {}
           return
         }
-        if (d.manifest && store.state.pluginsSnap) {
-          store.state.pluginsSnap = { ...store.state.pluginsSnap, manifest: d.manifest }
-          store.notify('plugins')
+        if (d.manifest && Array.isArray(d.manifest.tabs)) {
+          store.applyPluginSnapshot?.(null, d.manifest, store.state.sseEpoch)
         }
         if (store.state.ui.open || store.state.pluginsSnap) {
-          refreshPlugins(false)
-          if (!d.manifest) refreshUiManifest()
+          if (d.kind === 'ui') {
+            if (!d.manifest) schedulePluginRefresh('manifest')
+          } else if (d.kind === 'market') {
+            schedulePluginRefresh('full')
+            if (store.state.marketSnap) refreshMarketCatalog()
+          } else {
+            schedulePluginRefresh('full')
+          }
         }
       } catch {}
     })
@@ -852,6 +1061,7 @@ export function createAliceTransport({ apiBase = '', token = '', store }) {
     await refreshAlive()
     if (store.state.ui.layout === 'console') {
       refreshLiveAgents(false)
+      if (store.state.ui.tab !== 'armory') refreshPlugins(false)
     }
     await refreshActiveTab(false)
   }

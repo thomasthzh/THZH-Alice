@@ -9,6 +9,7 @@ export function createTokscalePlugin(runtimeDeps = {}) {
     description: '10 类上下文构成拆解、Rust Tokscale 全机账单归集、缓存省费与燃烧率配额 Pacing',
     category: 'feature',
     version: '24.0.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V12M10 18V6M16 18v-9M20 18V9"/><path d="M3 18h18"/></svg>',
     inject: { required: ['ui'], optional: ['http'] },
     provides: ['tokscale'],
     apply(ctx) {

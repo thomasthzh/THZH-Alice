@@ -516,6 +516,8 @@ export function shapeLargeCodexUserItem(itemObj, opts = {}) {
     escalateLevel,
     model,
     pipelineSnapshot: opts.pipelineSnapshot || null,
+    workerSpec: opts.workerSpec || null,
+    workerBlueprintCache: opts.workerBlueprintCache || null,
     onPluginFault: opts.onPluginFault || null,
   })
   if (plan) {
@@ -724,6 +726,8 @@ export function shapeAstraBody(rawOrObj, cfg = {}, astraFrame = '', say = () => 
             escalateLevel,
             model: body.model,
             pipelineSnapshot: opts.pipelineSnapshot || null,
+            workerSpec: opts.workerSpec || null,
+            workerBlueprintCache: opts.workerBlueprintCache || null,
             onPluginFault: opts.onPluginFault || null,
           }) || buildHomomorphicContinuationPlan(before, sessionCodecCtx)
           if (plan) {

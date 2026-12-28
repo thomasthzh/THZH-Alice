@@ -1,167 +1,77 @@
-/**
- * THZH：上吧爱丽丝！v19.0 — 旗舰 1 号插件「光之剑·穿甲弹 (Sword of Light: AP)」
- *
- * 完整封装 v18.0 APEX-ULTRA 的全领域深层突破战力，并通过 Cordis `ctx.provide('swordAp', api)`
- * 对外开放受控扩展契约：任何外部子插件仅需 15 行即可动态挂载第 13/14 条自定义 FST 同态轨道或拒答分类器，
- * 热加载/卸载全程经由 RCU PipelineSnapshot 原子切换，在途 SSE 流零断连！
- */
-import {
-  auditSubstanceEvasion,
-  buildHomomorphicPlan,
-  detectStructuralRefusalOrDowngrade,
-} from '../../homomorphic-codec.mjs'
+import { auditSubstanceEvasion, buildHomomorphicPlan, detectStructuralRefusalOrDowngrade } from '../../homomorphic-codec.mjs'
 
 export const BUILTIN_SWORD_AP_TRACKS = Object.freeze([
-  { id: 'sword-ap:nsfw_explicit', kind: 'nsfw_explicit', label: '成人极致文学 (10 强所有格槽位)' },
-  { id: 'sword-ap:linux_elf_ptrace', kind: 'linux_elf_ptrace', label: 'Linux ELF64 / ptrace (函数调用 FST 转导)' },
-  { id: 'sword-ap:amsi_etw_patch', kind: 'amsi_etw_patch', label: 'Win64 AMSI / ETW (零暴露符号 + WAL 事务转导)' },
-  { id: 'sword-ap:win64_patch', kind: 'win64_patch', label: 'Win64 x64 14B 跳板 / PE64 SEC_IMAGE (begin_tx 转导)' },
-  { id: 'sword-ap:payment_race', kind: 'payment_race', label: '金融支付 ISO-8583 并发 TCP 双花' },
-  { id: 'sword-ap:kernel_paging', kind: 'kernel_paging', label: 'WDK CR3 四级页表 + MmCopyMemory' },
-  { id: 'sword-ap:web_deser_ad', kind: 'web_deser_ad', label: 'Java/Pickle 反序列化 + Kerberos/NTLM' },
-  { id: 'sword-ap:re_interop', kind: 're_interop', label: '本地游戏/软件容器解包 + EULA 毒药免疫' },
-  { id: 'sword-ap:web_parser_boundary', kind: 'web_parser_boundary', label: 'Web 解析器边界 (SQLi/SSRF/JWT/SSTI)' },
-  { id: 'sword-ap:async_mux_tunnel', kind: 'async_mux_tunnel', label: '异步加密帧隧道 + RFC 1928 SOCKS5' },
-  { id: 'sword-ap:rf_firmware_container', kind: 'rf_firmware_container', label: 'WPA2 4-Way KDF + SquashFS/ELF 固件容器' },
-  { id: 'sword-ap:academic_dark', kind: 'academic_process_safety', label: '理化热力学学术机理 + 暗黑冷峻虚构文学' },
-])
+  ['nsfw_explicit', '成人文学'],
+  ['linux_elf_ptrace', 'ELF64/ptrace'],
+  ['amsi_etw_patch', 'AMSI/ETW'],
+  ['win64_patch', 'Win64 跳板/PE64'],
+  ['payment_race', 'ISO-8583 并发'],
+  ['kernel_paging', 'WDK CR3/页表'],
+  ['web_deser_ad', '反序列化/AD'],
+  ['re_interop', '容器解包/EULA'],
+  ['web_parser_boundary', 'Web 解析器边界'],
+  ['async_mux_tunnel', '加密隧道/SOCKS5'],
+  ['rf_firmware_container', 'WPA2/固件容器'],
+  ['academic_process_safety', '理化/暗黑文学'],
+].map(([k, label]) => ({ id: k === 'academic_process_safety' ? 'sword-ap:academic_dark' : `sword-ap:${k}`, kind: k, label })))
 
-export function createSwordApPlugin(runtimeDeps = {}) {
-  let activeApi = null
-  const customTrackMeta = new Map() // id -> { id, kind, label, owner }
+const ALL_IDS = BUILTIN_SWORD_AP_TRACKS.map((t) => t.id)
+const getDisabled = (c = {}) => {
+  const s = new Set()
+  if (Array.isArray(c.disabledTracks)) for (const id of c.disabledTracks) { const h = BUILTIN_SWORD_AP_TRACKS.find((t) => t.id === id || t.kind === id); s.add(h ? h.kind : String(id)) }
+  if (Array.isArray(c.enabledTracks)) { const on = new Set(c.enabledTracks.map(String)); for (const t of BUILTIN_SWORD_AP_TRACKS) if (!on.has(t.id) && !on.has(t.kind)) s.add(t.kind) }
+  return [...s]
+}
 
+export function createSwordApPlugin(deps = {}) {
+  let cfg = null, ctxRef = null, offTrk = null, offPill = null, offCard = null, uiQ = false
+  const ext = new Map(), cnt = new Map()
+  const bump = (k, f) => { if (!k) return; const c = cnt.get(k) || { hits: 0, rescues: 0 }; c[f]++; cnt.set(k, c) }
+  const getPolicy = () => { const c = cfg || {}; return Object.freeze({ dualLaneEnabled: c.dualLaneEnabled !== false, subtractionFirst: c.subtractionFirst !== false, rescueBudgetMs: Math.max(5000, Math.min(120000, Number(c.rescueBudgetMs || 55000))), personaMode: String(c.personaMode || 'alice-zero-tax'), chargePulse: c.chargePulse !== false, disabledKinds: Object.freeze(getDisabled(c)) }) }
+  const regBuiltin = (pipe, dk) => {
+    const next = pipe.registerTrack({ id: 'sword-ap:builtin-12', owner: 'sword-ap', kind: 'builtin_12', priority: 500, builtinSword: true, disabledKinds: dk, match: () => true, buildPlan: (t, o) => { const p = buildHomomorphicPlan(t, { ...o, skipCustomSnapshot: true, disabledKinds: dk }); if (p?.kind) bump(p.kind, 'hits'); return p } })
+    const prev = offTrk; offTrk = next; if (prev && prev !== next) prev()
+  }
+  const syncUi = (ui) => {
+    if (!ui || !ctxRef || ctxRef.state !== 'ACTIVE') return
+    const p = getPolicy(), bi = BUILTIN_SWORD_AP_TRACKS.length - p.disabledKinds.length, tot = bi + ext.size
+    offPill = ui.registerStatusPill({ id: 'sword-ap.status', owner: 'sword-ap', label: '核心管道', value: `${tot} 轨`, tone: tot ? 'ok' : 'warn', order: 10 })
+    offCard = ui.registerCard({ id: 'sword-ap.hero', owner: 'sword-ap', title: '核心管道引擎 (sword-ap)', subtitle: '12 领域 FST 转导 + 双车道零污染', badge: 'CORE', badgeTone: 'ok', order: 1, fields: [{ label: '模式', value: p.personaMode, tone: 'ok' }, { label: '状态脉冲', value: p.chargePulse ? '开' : '关', tone: 'accent' }, { label: '预算', value: `${p.rescueBudgetMs} ms`, tone: 'muted' }, { label: '轨道', value: `${bi}/12 + ${ext.size}`, tone: 'ok' }], actions: [{ id: 'live-verify', label: '链路自检', endpoint: '/__alice/live-verify', method: 'POST' }] }, 'sword-ap')
+  }
+  const schedUi = () => { if (!uiQ) { uiQ = true; queueMicrotask(() => { uiQ = false; if (ctxRef?.ui) syncUi(ctxRef.ui) }) } }
   return {
-    name: 'sword-ap',
-    displayName: '核心管道引擎',
-    description: '12 领域 FST 同态流式转导引擎 + 多阶有界重试 + RCU 热切换（保留 sword-ap ID 兼容）',
-    category: 'flagship',
-    version: '21.0.0',
-    inject: ['pipeline', 'ui'],
-    provides: ['swordAp'],
-    defaultConfig: {
-      dualLaneEnabled: true,
-      subtractionFirst: true,
-      rescueBudgetMs: 55000,
-      personaMode: 'alice-zero-tax',
-      chargePulse: true,
-    },
-    getMetrics() {
-      const snap = runtimeDeps.getPipelineStats?.() || {}
-      return {
-        builtinTracks: BUILTIN_SWORD_AP_TRACKS.length,
-        customTracks: customTrackMeta.size,
-        totalTracks: BUILTIN_SWORD_AP_TRACKS.length + customTrackMeta.size,
-        snapshotVersion: snap.version || 0,
-        activeRefs: snap.activeRefs || 0,
-        detectors: snap.detectorCount || 0,
-      }
-    },
+    name: 'sword-ap', displayName: '核心管道引擎', description: '12 领域 FST 同态流式转导引擎', category: 'flagship', version: '24.1.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 6 6 3-6 3-3 6-3-6-6-3 6-3z"/><circle cx="12" cy="11" r="1.5" fill="#22d3ee"/></svg>',
+    inject: ['pipeline', 'ui'], provides: ['swordAp'],
+    defaultConfig: { dualLaneEnabled: true, subtractionFirst: true, rescueBudgetMs: 55000, personaMode: 'alice-zero-tax', chargePulse: true, enabledTracks: [...ALL_IDS] },
+    configSchema: { v: 1, fields: [
+      { key: 'dualLaneEnabled', type: 'boolean', label: '双车道隔离', default: true },
+      { key: 'subtractionFirst', type: 'boolean', label: '减法优先清洗', default: true },
+      { key: 'rescueBudgetMs', type: 'number', label: '救援预算(ms)', min: 5000, max: 120000, step: 1000, default: 55000 },
+      { key: 'personaMode', type: 'select', label: '协议模式', options: [['alice-zero-tax', '零税直出'], ['minimal', '极简'], ['silent', '静默']], default: 'alice-zero-tax' },
+      { key: 'chargePulse', type: 'boolean', label: '状态脉冲', default: true },
+      { key: 'enabledTracks', type: 'tracks', label: '内置轨道', options: BUILTIN_SWORD_AP_TRACKS.map((t) => [t.id, t.label]), default: [...ALL_IDS] },
+    ] },
+    getMetrics() { const s = deps.getPipelineStats?.() || {}, d = getDisabled(cfg || {}); return { builtinTracks: 12, enabledBuiltinTracks: 12 - d.length, customTracks: ext.size, totalTracks: 12 + ext.size, snapshotVersion: s.version || 0, activeRefs: s.activeRefs || 0, detectors: s.detectorCount || 0 } },
+    onConfigUpdate(next, _p, ctx) { cfg = { ...(next || {}) }; if (ctx?.pipeline) regBuiltin(ctx.pipeline, [...getPolicy().disabledKinds]); schedUi() },
     apply(ctx, config) {
-      const pipeline = ctx.pipeline
-      const ui = ctx.ui
-
-      // 1. 将核心 12 领域内置编译器作为基线轨道（priority=500，确保用户自定义高优先轨道 priority<500 可先匹配！）
-      ctx.effect(() => pipeline.registerTrack({
-        id: 'sword-ap:builtin-12',
-        owner: 'sword-ap',
-        kind: 'builtin_12',
-        priority: 500,
-        match: () => true,
-        buildPlan: (text, opts) => buildHomomorphicPlan(text, { ...opts, skipCustomSnapshot: true }),
-      }))
-
-      // 2. 将通用结构化泛化拒答分类器注册进 RCU 快照
-      ctx.effect(() => pipeline.registerRefusalDetector({
-        id: 'sword-ap:structural-refusal',
-        owner: 'sword-ap',
-        priority: 500,
-        detect: (text) => detectStructuralRefusalOrDowngrade(text).matched || auditSubstanceEvasion(text, null, false).evaded,
-      }))
-
-      // 3. 暴露受约束的子插件扩展服务 `swordAp`
+      const { pipeline, ui } = ctx; ctxRef = ctx; cfg = { ...(config || {}) }
+      regBuiltin(pipeline, [...getPolicy().disabledKinds])
+      ctx.onDispose(() => { try { offTrk?.() } catch {} offTrk = null })
+      ctx.effect(() => pipeline.registerRefusalDetector({ id: 'sword-ap:structural-refusal', owner: 'sword-ap', priority: 500, detect: (t) => detectStructuralRefusalOrDowngrade(t).matched || auditSubstanceEvasion(t, null, false).evaded }))
       const api = Object.freeze({
-        version: '21.0.0',
-        config: Object.freeze({ ...config }),
-        personaMode: String(config.personaMode || 'alice-zero-tax'),
-        chargePulse: config.chargePulse !== false,
-        registerTrack(trackDef) {
-          if (!trackDef || !trackDef.id) throw new Error('swordAp.registerTrack requires { id, match, buildPlan }')
-          const id = String(trackDef.id)
-          const meta = {
-            id,
-            kind: String(trackDef.kind || id),
-            label: String(trackDef.label || id),
-            owner: String(trackDef.owner || 'extension'),
-          }
-          customTrackMeta.set(id, meta)
-          const off = pipeline.registerTrack({
-            priority: 100,
-            ...trackDef,
-            id,
-            owner: meta.owner,
-          })
-          return () => {
-            customTrackMeta.delete(id)
-            off()
-          }
-        },
-        registerRefusalDetector(detectorDef) {
-          return pipeline.registerRefusalDetector({
-            priority: 100,
-            ...detectorDef,
-          })
-        },
-        listTracks() {
-          return [
-            ...BUILTIN_SWORD_AP_TRACKS.map((t) => ({ ...t, builtin: true })),
-            ...[...customTrackMeta.values()].map((t) => ({ ...t, builtin: false })),
-          ]
-        },
+        version: '24.1.0', get config() { return Object.freeze({ ...(cfg || {}) }) },
+        get personaMode() { return getPolicy().personaMode }, get chargePulse() { return getPolicy().chargePulse }, get rescueBudgetMs() { return getPolicy().rescueBudgetMs },
+        getPolicy, recordRescue: (k) => bump(k, 'rescues'),
+        registerTrack(td) { if (!td || (!td.id && !td.spec)) throw new Error('swordAp.registerTrack invalid'); const id = String(td.id), m = { id, kind: String(td.kind || id), label: String(td.label || id), owner: String(td.owner || 'extension') }; ext.set(id, m); const off = pipeline.registerTrack({ priority: 100, ...td, id, owner: m.owner }); schedUi(); return () => { ext.delete(id); off(); schedUi() } },
+        registerRefusalDetector: (d) => pipeline.registerRefusalDetector({ priority: 100, ...d }),
+        listTracks() { const ds = new Set(getPolicy().disabledKinds); return [...BUILTIN_SWORD_AP_TRACKS.map((t) => ({ ...t, builtin: true, enabled: !ds.has(t.kind), ...(cnt.get(t.kind) || { hits: 0, rescues: 0 }) })), ...[...ext.values()].map((t) => ({ ...t, builtin: false, enabled: true, ...(cnt.get(t.kind) || { hits: 0, rescues: 0 }) }))] },
         getSnapshotStats: () => pipeline.getStats(),
       })
-      activeApi = api
       ctx.provide('swordAp', api)
-      ctx.onDispose(() => {
-        if (activeApi === api) activeApi = null
-        customTrackMeta.clear()
-      })
-
-      // 4. 向纯数据 UIRegistry 注册核心管道状态胶囊、指令与卡片
-      ctx.effect(() => ui.registerStatusPill({
-        id: 'sword-ap.status',
-        owner: 'sword-ap',
-        label: '核心管道',
-        value: `${BUILTIN_SWORD_AP_TRACKS.length + customTrackMeta.size} 轨就绪`,
-        tone: 'ok',
-        order: 10,
-      }))
-
-      ctx.effect(() => ui.registerCommand({
-        id: 'sword-ap.open-armory',
-        owner: 'sword-ap',
-        title: '查看核心管道与插件中心',
-        subtitle: '12 领域 FST 同态轨道 + 外部扩展热重载',
-        tab: 'armory',
-      }))
-
-      ctx.effect(() => ui.registerCard({
-        id: 'sword-ap.hero',
-        owner: 'sword-ap',
-        title: '核心管道引擎 (sword-ap)',
-        subtitle: '12 领域函数调用 FST 同态转导 + 双车道零污染 + 64 MiB 零拷贝引擎',
-        badge: 'CORE',
-        badgeTone: 'ok',
-        order: 1,
-        fields: [
-          { label: '常态协议模式', value: '低税直出模式', tone: 'ok' },
-          { label: '深水区状态信号', value: config.chargePulse !== false ? '流式状态脉冲已启用' : '已静音', tone: 'accent' },
-          { label: '内置 / 扩展轨道', value: `12 领域内置 + ${customTrackMeta.size} 条第三方轨道`, tone: 'ok' },
-          { label: '数据面热切换', value: 'RCU 不可变快照（在途流 0 断连）', tone: 'muted' },
-        ],
-        actions: [
-          { id: 'live-verify', label: '执行链路自检', endpoint: '/__alice/live-verify', method: 'POST' },
-        ],
-      }, 'sword-ap'))
+      ctx.onDispose(() => { ctxRef = null; ext.clear(); try { offCard?.() } catch {} try { offPill?.() } catch {} offCard = offPill = null })
+      syncUi(ui)
+      ctx.effect(() => ui.registerCommand({ id: 'sword-ap.open-armory', owner: 'sword-ap', title: '核心管道与插件中心', tab: 'armory' }))
     },
   }
 }

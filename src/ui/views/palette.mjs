@@ -1,26 +1,10 @@
 /* THZH：上吧爱丽丝！v23.0 — 独立全局 Command Palette Modal（全 6 Tab + 动态插件命令 + 两步 kill 确认 + 焦点归还 + aria-activedescendant + IME 守卫） */
 import { copyTextSafe, el, getDeepActiveElement, humanizeError } from '../dom-patch.mjs'
+import { dispatchPluginAction } from '../plugin-ui.mjs'
 
 function formatPaletteErr(raw) {
   const h = humanizeError(raw)
   return `${h.title}：${h.cause}`
-}
-
-function isSafeAliceEndpoint(ep) {
-  if (typeof ep !== 'string') return false
-  const raw = ep.trim()
-  if (!raw || raw.startsWith('//') || !raw.startsWith('/__alice/')) return false
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) return false
-  try {
-    const parsed = new URL(raw, 'http://localhost')
-    if (parsed.origin !== 'http://localhost') return false
-    const decoded = decodeURIComponent(parsed.pathname)
-    if (raw.includes('..') || parsed.pathname.includes('..') || decoded.includes('..')) return false
-    if (!parsed.pathname.startsWith('/__alice/') || !decoded.startsWith('/__alice/')) return false
-    return true
-  } catch {
-    return false
-  }
 }
 
 export function createCommandPalette({ store, transport }) {
@@ -192,19 +176,22 @@ export function createCommandPalette({ store, transport }) {
       : []
     for (const ec of extCommands) {
       if (!ec || !ec.id || !ec.title) continue
-      const safeAction = isSafeAliceEndpoint(ec.action) ? ec.action.trim() : ''
+      const ep = ec.endpoint || (typeof ec.action === 'string' && ec.action.startsWith('/__alice/') ? ec.action : '')
       cmds.push({
         id: `ext-cmd-${ec.id}`,
         label: ec.title,
         hint: ec.subtitle || (ec.owner ? `插件 · ${ec.owner}` : '插件命令'),
         run: async () => {
-          if (ec.tab) {
-            goTab(ec.tab)
-          }
-          if (safeAction) {
-            const r = await transport.postAction(safeAction, {})
-            if (r?.ok) store.showToast(`${ec.title} 完成${r.summary ? '：' + r.summary : ''}`)
-            else store.showToast(`${ec.title} 失败 — ${formatPaletteErr(r?.error)}`)
+          if (ec.tab) goTab(ec.tab)
+          if (ec.action === 'refresh') {
+            transport.refreshActiveTab(true)
+          } else if (ep) {
+            await dispatchPluginAction({
+              owner: ec.owner || '',
+              action: { id: ec.id, label: ec.title, method: ec.method || 'POST', endpoint: ep },
+              store,
+              transport,
+            })
           } else if (ec.action) {
             store.showToast(`已拦截不安全的插件命令路径：${ec.id}`)
           }
@@ -425,12 +412,13 @@ export function createCommandPalette({ store, transport }) {
       const all = buildCommands(state)
       currentMatches = q ? all.filter((c) => (c.label + ' ' + c.hint).toLowerCase().includes(q)) : all
       const activeIdx = Math.min(state.ui.paletteActiveIdx || 0, Math.max(0, currentMatches.length - 1))
+      if (state.ui.paletteActiveIdx !== activeIdx) state.ui.paletteActiveIdx = activeIdx
 
       const activeOptId = currentMatches[activeIdx] ? `al-pal-opt-${activeIdx}` : ''
       if (activeOptId) input.setAttribute('aria-activedescendant', activeOptId)
       else input.removeAttribute('aria-activedescendant')
 
-      const sig = JSON.stringify([q, activeIdx, confirmKillKey, currentMatches.map((c) => c.id + ':' + c.label + ':' + (c.danger ? 1 : 0))])
+      const sig = JSON.stringify([q, activeIdx, confirmKillKey, currentMatches.map((c) => c.id + ':' + c.label + ':' + c.hint + ':' + (c.danger ? 1 : 0))])
       if (sig === lastRenderSig) return
       lastRenderSig = sig
 

@@ -454,6 +454,14 @@ async function main() {
     await page.close()
 
     // 2. IDE Shadow DOM real bottom-right Send button collision test (ZERO artificial margin!)
+    // Commit d7af485 disabled pet by default; explicitly enable it inside this isolated test instance.
+    const pInfo = JSON.parse((await sendReq(pPort, '/__alice/plugins', { headers: { 'x-alice-token': ipcToken } })).text)
+    const pStart = await sendReq(pPort, '/__alice/plugins/pet/start', {
+      method: 'POST',
+      headers: { 'x-alice-token': ipcToken },
+      body: { expectedRevision: Number(pInfo.domainRevision || 0) },
+    })
+    assert.equal(pStart.status, 200, `Failed to start pet for IDE Shadow DOM audit: ${pStart.text}`)
     const idePage = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })
     await idePage.setContent(`<!doctype html><html><body style="margin:0;height:100vh;background:#1e1e24;color:#eee;font-family:system-ui">
       <div style="padding:18px;border-bottom:1px solid #333">Mock IDE Workbench</div>

@@ -240,6 +240,7 @@ export default {
   displayName: '量子协议第13轨扩展',
   description: '外部热插拔测试轨道',
   version: '1.0.0',
+  icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
   inject: ['swordAp', 'ui'],
   apply(ctx) {
     ctx.effect(() => ctx.swordAp.registerTrack({

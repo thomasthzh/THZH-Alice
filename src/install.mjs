@@ -656,6 +656,7 @@ export async function runRollback(apply, opts = {}) {
   }
 }
 
+if (typeof __ALICE_LITE_PREBUILT__ === 'undefined' || !__ALICE_LITE_PREBUILT__) {
 const selfPath = fileURLToPath(import.meta.url)
 const isBundledRuntime = /(?:~|%7e)bun|\$bunfs/i.test(String(import.meta.url || '')) || basename(selfPath) !== 'install.mjs'
 const isCli = !isBundledRuntime && process.argv[1] && resolve(selfPath) === resolve(process.argv[1])
@@ -698,4 +699,5 @@ if (isCli) {
       process.exit(1)
     }
   }
+}
 }

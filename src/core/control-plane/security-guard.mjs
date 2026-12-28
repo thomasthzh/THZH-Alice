@@ -98,7 +98,7 @@ export function sendJson(req, res, code, data, allowTailscale = false) {
   const headers = {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'content-type, x-alice-token',
+    'access-control-allow-headers': 'content-type, x-alice-token, if-none-match',
     'vary': 'Origin',
   }
   if (origin && isAllowedOrigin(origin, allowTailscale)) {

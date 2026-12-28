@@ -31,8 +31,21 @@ function serializeCodecPlan(plan) {
     kind: plan.kind || '',
     decodePairs: plan.decodePairs,
     fewShotPairs: Array.isArray(plan.fewShotPairs) ? plan.fewShotPairs : [],
+    fstOptions: { cleanCjkSpaces: Boolean(plan.blueprint?.cleanCjkSpaces ?? plan.fstOptions?.cleanCjkSpaces ?? false) },
     hasRules: true,
   }
+}
+
+const _workerBpCache = new Map() // specVersion -> Map<trackId, blueprint>
+function getWorkerBpCache(workerSpec) {
+  if (!workerSpec || !workerSpec.version) return null
+  let hit = _workerBpCache.get(workerSpec.version)
+  if (!hit) {
+    hit = new Map()
+    _workerBpCache.set(workerSpec.version, hit)
+    while (_workerBpCache.size > 8) _workerBpCache.delete(_workerBpCache.keys().next().value)
+  }
+  return hit
 }
 
 export function attachBodyWorker(port = parentPort) {
@@ -42,7 +55,9 @@ export function attachBodyWorker(port = parentPort) {
       id, mode, rawBytes, rawChunks, totalBytes = 0, byteOffset = 0, byteLength,
       cfg, frame, astraFrame, escalate, escalateLevel, isResponses,
       modelOverride, downgradePersistentEffort, decoupleSession, cacheKeySuffix,
+      workerSpec,
     } = msg
+    const workerBlueprintCache = getWorkerBpCache(workerSpec)
     try {
       const buf = Array.isArray(rawChunks)
         ? Buffer.concat(
@@ -58,9 +73,13 @@ export function attachBodyWorker(port = parentPort) {
       if (mode === 'shape-astra') {
         const parsed = JSON.parse(buf.toString('utf8'))
         const logs = []
-        const outBuf = shapeAstraBody(parsed, cfg, frame, (s) => logs.push(s), { escalate, escalateLevel, isResponses })
+        let codecPlanSpec = null
+        const outBuf = shapeAstraBody(parsed, cfg, frame, (s) => logs.push(s), {
+          escalate, escalateLevel, isResponses, workerSpec: workerSpec || null, workerBlueprintCache,
+          onCodecPlan: (p) => { codecPlanSpec = serializeCodecPlan(p) },
+        })
         const out = prepareOutgoingBuffer(outBuf)
-        port.postMessage({ id, ok: true, outBytes: out.arrayBuffer, byteOffset: out.byteOffset, byteLength: out.byteLength, logs }, [out.arrayBuffer])
+        port.postMessage({ id, ok: true, outBytes: out.arrayBuffer, byteOffset: out.byteOffset, byteLength: out.byteLength, codecPlanSpec, logs }, [out.arrayBuffer])
         return
       }
       if (mode === 'patch-large-codex') {
@@ -70,7 +89,7 @@ export function attachBodyWorker(port = parentPort) {
         const patched = patchLargeCodexRequestBuffer(buf, {
           transformInstructions: (origIns) => shapeAstraInstructionsText(origIns, astraFrame || '', say),
           transformLastUserItem: (it, m) => {
-            const resU = shapeLargeCodexUserItem(it, { escalateLevel: escalateLevel || 0, model: m })
+            const resU = shapeLargeCodexUserItem(it, { escalateLevel: escalateLevel || 0, model: m, workerSpec: workerSpec || null, workerBlueprintCache })
             if (resU.codecPlan) codecPlanSpec = serializeCodecPlan(resU.codecPlan)
             return resU
           },

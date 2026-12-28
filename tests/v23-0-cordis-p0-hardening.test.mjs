@@ -221,13 +221,15 @@ test('v23 Cordis: inject.optional + sealed + provider stack + oscillation quaran
     const k2 = createAliceKernel()
     const loader = createPluginLoader({ kernel: k2, stateDir, pluginsDir })
 
+    const TEST_ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>'
     let disabledApplyCalls = 0
-    loader.registerBuiltin({ name: 'dis-feat', category: 'feature', apply() { disabledApplyCalls++ } }, { defaultEnabled: false })
-    loader.registerBuiltin({ name: 'flag-a', category: 'flagship', apply() {} })
-    loader.registerBuiltin({ name: 'core-a', category: 'core', apply() {} })
-    loader.registerBuiltin({ name: 'gui-a', category: 'gui', apply() {} })
+    loader.registerBuiltin({ name: 'dis-feat', icon: TEST_ICON, category: 'feature', apply() { disabledApplyCalls++ } }, { defaultEnabled: false })
+    loader.registerBuiltin({ name: 'flag-a', icon: TEST_ICON, category: 'flagship', apply() {} })
+    loader.registerBuiltin({ name: 'core-a', icon: TEST_ICON, category: 'core', apply() {} })
+    loader.registerBuiltin({ name: 'gui-a', icon: TEST_ICON, category: 'gui', apply() {} })
     loader.registerBuiltin({
       name: 'feat-secret',
+      icon: TEST_ICON,
       category: 'feature',
       defaultConfig: { apiKey: 'sk-super-secret', label: 'ok' },
       apply() {},
@@ -237,14 +239,17 @@ test('v23 Cordis: inject.optional + sealed + provider stack + oscillation quaran
     // Invalid manifest (missing entry / traversal) + cyclic manifest rejected before import()
     const badDir = join(pluginsDir, 'bad-manifest')
     mkdirSync(badDir, { recursive: true })
-    writeFileSync(join(badDir, 'alice-plugin.json'), JSON.stringify({ id: 'bad-manifest', version: '1.0.0', entry: '../escape.mjs' }))
+    writeFileSync(join(badDir, 'icon.svg'), TEST_ICON)
+    writeFileSync(join(badDir, 'alice-plugin.json'), JSON.stringify({ id: 'bad-manifest', version: '1.0.0', entry: '../escape.mjs', icon: 'icon.svg' }))
     const cycDir = join(pluginsDir, 'cyc-manifest')
     mkdirSync(cycDir, { recursive: true })
+    writeFileSync(join(cycDir, 'icon.svg'), TEST_ICON)
     writeFileSync(join(cycDir, 'index.mjs'), 'throw new Error("MUST_NOT_IMPORT_CYCLIC_MANIFEST")')
     writeFileSync(join(cycDir, 'alice-plugin.json'), JSON.stringify({
       id: 'cyc-manifest',
       version: '1.0.0',
       entry: './index.mjs',
+      icon: 'icon.svg',
       provides: ['selfSvc'],
       inject: ['selfSvc'],
     }))

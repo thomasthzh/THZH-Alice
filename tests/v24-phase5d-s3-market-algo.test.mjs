@@ -174,16 +174,18 @@ test('S3-3: MarketInstaller rejects unsafe paths, symlinks, file/size limits, an
     assert.equal(dis.enabled, false)
 
     const v1Digest = JSON.parse(readFileSync(join(pluginsDir, 'pointers', 'starter-template', 'current.json'), 'utf8')).digest
-    const v2Manifest = JSON.stringify({ id: 'starter-template', version: '2.0.0', entry: 'index.mjs' })
+    const v2Manifest = JSON.stringify({ id: 'starter-template', version: '2.0.0', entry: 'index.mjs', icon: 'icon.svg' })
+    const v2Icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>\n'
     const v2Code = 'export default { name: "starter-template", apply(ctx) { ctx.effect(() => () => {}) } }\n'
     const v2Files = [
       { path: 'alice-plugin.json', sha256: createHash('sha256').update(v2Manifest).digest('hex') },
+      { path: 'icon.svg', sha256: createHash('sha256').update(v2Icon).digest('hex') },
       { path: 'index.mjs', sha256: createHash('sha256').update(v2Code).digest('hex') },
     ].sort((a, b) => a.path.localeCompare(b.path))
     const v2Digest = createHash('sha256').update(v2Files.map((f) => `${f.path}:${f.sha256}\n`).join('')).digest('hex')
     const up = await installer.installPlugin({
-      pluginEntry: { id: 'starter-template', version: '2.0.0', trustLevel: 'official', source: { entry: 'index.mjs' }, integrity: { algorithm: 'sha256', digest: v2Digest, files: v2Files } },
-      filesMap: { 'alice-plugin.json': v2Manifest, 'index.mjs': v2Code },
+      pluginEntry: { id: 'starter-template', version: '2.0.0', trustLevel: 'official', icon: 'icon.svg', source: { entry: 'index.mjs' }, integrity: { algorithm: 'sha256', digest: v2Digest, files: v2Files } },
+      filesMap: { 'alice-plugin.json': v2Manifest, 'icon.svg': v2Icon, 'index.mjs': v2Code },
     })
     assert.equal(up.ok, true)
     const rb = await installer.rollbackPlugin('starter-template')

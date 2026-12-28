@@ -1,6 +1,39 @@
 /* THZH：上吧爱丽丝！v14 — 双宿共享组件样式（零强制优先级覆写 / 零模糊掉帧 / 原生双布局参数化） */
 *, *::before, *::after { box-sizing: border-box; }
 
+/* ==================== 0. 先锋极细无箭头自定义滚动条 (Dark/Light 自适应) ==================== */
+html, body { color-scheme: dark; }
+html[data-theme="light"] { color-scheme: light; }
+[data-alice-root] *,
+[data-alice-root] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+[data-alice-root] *::-webkit-scrollbar,
+[data-alice-root]::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+[data-alice-root] *::-webkit-scrollbar-track,
+[data-alice-root]::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-alice-root] *::-webkit-scrollbar-thumb,
+[data-alice-root]::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+  border-radius: 999px;
+}
+[data-alice-root] *::-webkit-scrollbar-thumb:hover,
+[data-alice-root]::-webkit-scrollbar-thumb:hover {
+  background: var(--sb-thumb-hi);
+}
+[data-alice-root] *::-webkit-scrollbar-corner,
+[data-alice-root] *::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 [data-alice-root] {
   font-family: var(--font-sans);
   font-size: var(--fs-md);
@@ -12,7 +45,6 @@
 }
 
 .al-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.al-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .al-hud.is-charging { border-color: var(--accent); }
 .al-hud-dot.charging { background: var(--warn); animation: alSwordPulse 0.85s ease-in-out 2; }
@@ -103,11 +135,14 @@
 [data-layout="console"] .al-hud { display: none; }
 [data-layout="console"] .al-shell {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
-  background: var(--bg-canvas);
+  background: radial-gradient(900px 420px at 78% -12%, rgba(34, 211, 238, 0.065), transparent 62%), var(--bg-canvas);
   overflow: hidden;
+}
+[data-layout="console"][data-theme="light"] .al-shell {
+  background: radial-gradient(900px 420px at 78% -12%, rgba(2, 132, 199, 0.07), transparent 62%), var(--bg-canvas);
 }
 [data-layout="console"] .al-compact-bar { display: none; }
 
@@ -159,7 +194,14 @@
   font-weight: 600;
 }
 .al-nav-btn.is-active::before {
-  display: none;
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
 }
 .al-nav-ico { width: 18px; height: 18px; flex-shrink: 0; }
 .al-nav-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -238,17 +280,18 @@
 }
 
 .al-header {
-  height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
-  gap: 16px; padding: 0 24px; border-bottom: 1px solid var(--border); background: var(--bg-canvas);
+  height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; padding: 0 20px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg-sidebar) 76%, transparent);
 }
 [data-layout="compact"] .al-header { display: none; }
-.al-h-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.al-h-title { margin: 0; font-size: 18px; font-weight: 500; color: var(--ink-1); white-space: nowrap; }
-.al-h-sub { font-size: var(--fs-sm); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.al-h-kpis { display: flex; align-items: center; gap: 12px; font-size: var(--fs-xs); color: var(--ink-3); flex-shrink: 0; }
+.al-h-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.al-h-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink-1); white-space: nowrap; }
+.al-h-sub { font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-h-kpis { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--ink-3); flex-shrink: 0; }
 .al-h-kpis > span {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 4px 10px; border-radius: var(--r-pill); background: var(--bg-elevated);
+  border: 1px solid var(--border);
 }
 .al-h-kpis b { color: var(--ink-1); font-weight: 600; }
 .al-h-kpis .is-ok b { color: var(--ok); }
@@ -874,15 +917,54 @@
   font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; color: var(--ink-1);
 }
 
-/* 底部悬浮 Composer */
+/* 底部先锋一体命令输入舱（内嵌右侧电光发送键） */
 .al-t3-composer {
-  position: relative; display: flex; flex-direction: column; gap: 8px;
-  margin: 0 14px 12px; padding: 10px 14px;
-  border-radius: 20px; border: 1px solid var(--border);
+  position: relative; display: flex; flex-direction: column; gap: 6px;
+  margin: 0 12px 12px; padding: 8px 10px 8px 12px;
+  border-radius: 14px; border: 1px solid var(--border);
   background: var(--bg-container, var(--bg-elevated)); flex-shrink: 0;
-  transition: border-color 150ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
-.al-t3-composer:focus-within { border-color: var(--border-focus); }
+.al-t3-composer:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.al-t3-composer-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.al-t3-composer-hint { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.al-t3-link {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
+  border-radius: 6px; background: var(--accent-soft); color: var(--accent);
+  font-size: 12px; text-decoration: none; border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.al-t3-link:hover { border-color: var(--accent); }
+.al-t3-toolbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; }
+.al-t3-toolbar-right .al-t3-search { width: 196px; flex: 1 1 150px; padding: 5px 11px; }
+.al-t3-attn-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-radius: var(--r-md);
+  background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  font-size: var(--fs-xs); color: var(--ink-1);
+}
+.al-t3-attn-badge { font-weight: 700; color: var(--warn); white-space: nowrap; flex-shrink: 0; }
+.al-t3-attn-preview { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.al-t3-attn-acts { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.al-t3-attn-list { display: flex; flex-direction: column; gap: 5px; }
+.al-t3-msg-user {
+  padding: 10px 12px; border-radius: var(--r-md);
+  background: var(--bg-elevated); border: 1px solid var(--border);
+}
+.al-t3-msg-assistant { padding: 4px 2px; }
+.al-plugin-ico {
+  width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+  display: grid; place-items: center; padding: 6px;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+}
+.al-plugin-ico img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.al-plugin-ico-lg { width: 40px; height: 40px; border-radius: 12px; padding: 7px; }
+.al-armory-item-head { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.al-armory-row-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
 
 .al-armory-rootcause {
   font-size: var(--fs-xs); padding: 8px 10px; border-radius: var(--r-sm);
@@ -1002,7 +1084,7 @@
 .al-armory-pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .al-armory-list { display: flex; flex-direction: column; gap: 8px; }
 .al-armory-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 14px; border-radius: var(--r-md);
   background: var(--bg-surface); border: 1px solid var(--border);
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -1010,6 +1092,7 @@
 .al-armory-row:hover { border-color: var(--border-hi); background: var(--bg-elevated); }
 .al-armory-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .al-armory-row-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--ink-3); }
+.al-armory-row-meta .al-armory-item-acts { margin-top: 0; padding-top: 0; }
 .al-armory-market-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .al-armory-market-item { min-width: 0; }
 .al-mp-trust-strip {
@@ -1061,7 +1144,11 @@
 }
 .al-t3-msg-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); color: var(--ink-3); }
 .al-t3-filters { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.al-t3-composer-input { width: 100%; min-width: 0; resize: none; min-height: 38px; max-height: 130px; }
+.al-t3-composer-input {
+  width: 100%; min-width: 0; resize: none; min-height: 36px; max-height: 120px;
+  border: none; background: transparent; padding: 2px 0;
+}
+.al-t3-composer-input:focus { outline: none; border-color: transparent; }
 
 @container aliceBody (max-width: 1040px) {
   .al-t3-grid { grid-template-columns: 232px minmax(0, 1fr); }
@@ -1078,6 +1165,17 @@
   .al-fl-form { grid-template-columns: minmax(0, 1fr); }
   .al-agent-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* v24.1 Declarative Plugin UI & configSchema Form */
+[data-alice-root] .al-nav-dyn { display: flex; flex-direction: column; gap: 2px; }
+[data-alice-root] .al-tabs-dyn { display: contents; }
+[data-alice-root] .al-plugin-panel, [data-alice-root] .al-plugin-contribs { display: flex; flex-direction: column; gap: 10px; }
+[data-alice-root] .al-plugin-block { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+[data-alice-root] .al-cfg-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+[data-alice-root] .al-cfg-in { width: 100%; box-sizing: border-box; }
+[data-alice-root] .al-cfg-tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 8px; }
+[data-alice-root] .al-cfg-track { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+[data-alice-root] .al-cfg-err { margin: 0; font-size: 12px; color: var(--danger); }
 
 /* ==================== 后台隐藏暂停 & Reduced Motion（文件末尾，层叠顺序优先） ==================== */
 [data-alice-root].is-hidden .al-hud-dot.charging,

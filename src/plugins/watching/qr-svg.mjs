@@ -337,34 +337,22 @@ function writeFormatInfo(modules, size, maskId) {
 function computePenalty(modules, size) {
   let score = 0
   // N1: 5+ consecutive same-colored modules in row or col
-  for (let r = 0; r < size; r++) {
-    let runColor = modules[r][0]
+  const checkRuns = (getVal) => {
+    let runColor = getVal(0)
     let runLen = 1
-    for (let c = 1; c < size; c++) {
-      if (modules[r][c] === runColor) {
-        runLen++
-      } else {
+    for (let i = 1; i < size; i++) {
+      const v = getVal(i)
+      if (v === runColor) runLen++
+      else {
         if (runLen >= 5) score += 3 + (runLen - 5)
-        runColor = modules[r][c]
+        runColor = v
         runLen = 1
       }
     }
     if (runLen >= 5) score += 3 + (runLen - 5)
   }
-  for (let c = 0; c < size; c++) {
-    let runColor = modules[0][c]
-    let runLen = 1
-    for (let r = 1; r < size; r++) {
-      if (modules[r][c] === runColor) {
-        runLen++
-      } else {
-        if (runLen >= 5) score += 3 + (runLen - 5)
-        runColor = modules[r][c]
-        runLen = 1
-      }
-    }
-    if (runLen >= 5) score += 3 + (runLen - 5)
-  }
+  for (let r = 0; r < size; r++) checkRuns((c) => modules[r][c])
+  for (let c = 0; c < size; c++) checkRuns((r) => modules[r][c])
   // N2: 2x2 blocks of same color
   for (let r = 0; r < size - 1; r++) {
     for (let c = 0; c < size - 1; c++) {

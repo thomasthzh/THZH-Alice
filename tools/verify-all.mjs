@@ -112,11 +112,12 @@ if (skipFlags.length > 0) {
     if (/\binfinite\b/.test(txt)) logGate(1, 'UI 零 infinite 动画', false, `${rel} 检测到 infinite`)
     if (/10\.5px|14\.5px/.test(txt)) logGate(1, 'UI 零非标字号', false, `${rel} 检测到 10.5px/14.5px`)
   }
-  // 4-file version sync === '24.0.0' & lib.rs zero dead_code
+  // 4-file single-source version sync & lib.rs zero dead_code
   const pkgJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
   const cargoToml = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'Cargo.toml'), 'utf8')
   const libRs = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'src', 'lib.rs'), 'utf8')
-  if (ALICE_VERSION !== '24.0.0' || pkgJson.version !== '24.0.0' || tauriConf.version !== '24.0.0' || !/^version\s*=\s*"24\.0\.0"/m.test(cargoToml)) {
+  const verRe = new RegExp(`^version\\s*=\\s*"${String(pkgJson.version).replace(/\./g, '\\.')}"`, 'm')
+  if (ALICE_VERSION !== pkgJson.version || tauriConf.version !== pkgJson.version || !verRe.test(cargoToml)) {
     logGate(1, '四处版本号单源一致', false, `proxy=${ALICE_VERSION} pkg=${pkgJson.version} tauri=${tauriConf.version}`)
   }
   if (/#\[allow\(dead_code\)\]/.test(libRs)) {
@@ -148,8 +149,8 @@ if (skipFlags.length > 0) {
       logGate(1, 'Lite 字节账本零 PII 审计', false, 'state/lite-size-ledger.json 含本机路径 PII')
     }
     const ledger = JSON.parse(ledgerRaw)
-    if (Number(ledger.installerBytes || 0) > 1_530_921) {
-      logGate(1, 'Lite 字节账本红线', false, `${ledger.installerBytes}B > 1,530,921B`)
+    if (Number(ledger.installerBytes || 0) > 1_500_000) {
+      logGate(1, 'Lite 字节账本红线', false, `${ledger.installerBytes}B > 1,500,000B`)
     }
     const seenPaths = new Set()
     for (const e of (ledger.entries || [])) {

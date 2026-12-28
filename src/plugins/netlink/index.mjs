@@ -8,6 +8,7 @@ export function createNetlinkPlugin(runtimeDeps = {}) {
     description: '免 TUN 拓扑诊断、账号地区锁 GEO-STRIP、坏代理直连回退与 Clash/Mihomo 节点联动',
     category: 'feature',
     version: '19.0.0',
+    icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>',
     inject: ['ui'],
     provides: ['netlink'],
     apply(ctx) {

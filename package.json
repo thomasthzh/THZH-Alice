@@ -1,6 +1,6 @@
 {
   "name": "thzh-alice",
-  "version": "24.0.0",
+  "version": "24.1.0",
   "private": true,
   "type": "module",
   "description": "THZH：上吧爱丽丝！v24.0 — 零依赖 Cordis 微内核 · 多 Agent 协议调度与代理网关 · 原生桌面控制台",

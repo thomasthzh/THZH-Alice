@@ -14,28 +14,7 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
   let savedTheme = 'dark'
   try { savedTheme = localStorage.getItem(THEME_KEY) || 'dark' } catch {}
 
-  const state = {
-    connected: false,
-    aliveLoaded: false,
-    aliveError: '',
-    sseHealthy: false,
-    sseEpoch: '',
-    sseSeq: 0,
-    alive: null,
-    stats: null,
-    tokscale: null,
-    tokscaleLoading: false,
-    networkSnap: null,
-    networkLoading: false,
-    mihomoSnap: null,
-    mihomoLoading: false,
-    mihomoPinging: false,
-    localModelsSnap: null,
-    localModelsLoading: false,
-    mcpHubSnap: null,
-    mcpHubLoading: false,
-    vibeProjects: [],
-    tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
+  const makeThreadSlices = () => ({
     threadData: {
       taskId: '',
       loading: false,
@@ -84,6 +63,30 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
       loading: false,
       hits: [],
     },
+  })
+  const state = {
+    connected: false,
+    aliveLoaded: false,
+    aliveError: '',
+    sseHealthy: false,
+    sseEpoch: '',
+    sseSeq: 0,
+    alive: null,
+    stats: null,
+    tokscale: null,
+    tokscaleLoading: false,
+    networkSnap: null,
+    networkLoading: false,
+    mihomoSnap: null,
+    mihomoLoading: false,
+    mihomoPinging: false,
+    localModelsSnap: null,
+    localModelsLoading: false,
+    mcpHubSnap: null,
+    mcpHubLoading: false,
+    vibeProjects: [],
+    tasksSnap: { revision: 0, tasks: [], workspaces: [], collisions: [], decisions: [], summary: { running: 0, asking: 0, done: 0, total: 0, engines: { antigravity: 0, codex: 0, minimax: 0, dsh: 0 } } },
+    ...makeThreadSlices(),
     opsSnap: { revision: 0, services: [], processGroups: [], internalHidden: 0, ignoredPorts: [] },
     agentsSnap: { ok: false, observedAt: 0, agents: [], failoverSlot: null, tailscaleHost: '', remoteTailscale: false, port: 50100, compatPort: 18899 },
     liveAgentsSnap: { ok: false, scannedAt: 0, agents: [], summary: { total: 0, installed: 0, running: 0, wired: 0, needsAction: 0 } },
@@ -100,6 +103,11 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     marketSnap: null,
     marketLoading: false,
     pluginsRevision: 0,
+    manifestUiRevision: 0,
+    manifestEtag: '',
+    manifestEpoch: '',
+    pluginsEpoch: '',
+    pendingHashTab: '',
     logs: [],
     ui: {
       layout,
@@ -206,6 +214,35 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     }
   } catch {}
 
+  const setDomainRevision = (name, rev, meta = null) => {
+    const slot = state.domain?.[name]
+    if (!slot) return 0
+    if (meta?.epoch && state.sseEpoch && meta.epoch !== state.sseEpoch && !meta?.reset) return slot.revision
+    if (meta?.expectedSeq !== undefined && Number(slot.seq || 0) !== meta.expectedSeq) return slot.revision
+    const next = Number(rev)
+    const hasMeta = Boolean(meta && typeof meta === 'object')
+    let accepted = false
+    if (Number.isInteger(next) && next >= 0) {
+      const sameTaggedEpoch = Boolean(meta?.epoch && slot.epoch && meta.epoch === slot.epoch)
+      const diffTaggedEpoch = Boolean(meta?.epoch && slot.epoch && meta.epoch !== slot.epoch)
+      const canDown = Boolean(meta?.reset) && (!sameTaggedEpoch || meta?.expectedSeq !== undefined) && (meta?.expectedSeq === undefined || Number(slot.seq || 0) === meta.expectedSeq)
+      if (canDown || (diffTaggedEpoch ? next > slot.revision : next >= slot.revision)) {
+        if (next !== slot.revision || canDown) slot.seq = Number(slot.seq || 0) + 1
+        slot.revision = next
+        accepted = true
+      }
+    }
+    if (accepted && hasMeta) {
+      const copy = { ...meta }
+      delete copy.reset
+      delete copy.revision
+      delete copy.expectedSeq
+      delete copy.seq
+      Object.assign(slot, copy)
+    }
+    return slot.revision
+  }
+
   return {
     state,
     subscribe(fn, slices = null) {
@@ -223,20 +260,87 @@ export function createAliceStore({ layout = 'compact', initialTab = 'tasks' } = 
     getDomainRevision(name) {
       return Number(state.domain?.[name]?.revision || 0)
     },
-    setDomainRevision(name, rev, meta = null) {
-      const slot = state.domain?.[name]
-      if (!slot) return 0
-      const next = Number(rev)
-      if (Number.isInteger(next) && next >= 0) slot.revision = next
-      if (meta && typeof meta === 'object') Object.assign(slot, meta)
-      return slot.revision
+    getDomainRevisionSeq(name) {
+      return Number(state.domain?.[name]?.seq || 0)
     },
-    syncRevisions(revsObj) {
-      if (!revsObj || typeof revsObj !== 'object') return
-      for (const [k, v] of Object.entries(revsObj)) {
-        if (state.domain[k] && Number.isInteger(Number(v)) && Number(v) >= 0) {
-          state.domain[k].revision = Number(v)
+    setDomainRevision,
+    resetThreadState() {
+      Object.assign(state, makeThreadSlices())
+      notify('thread')
+    },
+    applyPluginSnapshot(snapshot = null, manifest = null, epoch = '', force = false) {
+      const hasSnap = Boolean(snapshot && typeof snapshot === 'object')
+      const nextMan = manifest && Array.isArray(manifest.tabs)
+        ? manifest
+        : (snapshot?.manifest && Array.isArray(snapshot.manifest.tabs) ? snapshot.manifest : null)
+      if (!hasSnap && !nextMan) return false
+      const curEpoch = String(epoch || '')
+      const prevPluginsEpoch = state.pluginsEpoch || ''
+      const prevManifestEpoch = state.manifestEpoch || ''
+      const activeEpoch = state.sseEpoch || state.manifestEpoch || state.pluginsEpoch
+      if (activeEpoch && curEpoch !== activeEpoch && !force) {
+        return false
+      }
+      const effEpoch = curEpoch || activeEpoch || ''
+      const epochSwitched = Boolean(curEpoch && curEpoch !== prevManifestEpoch)
+      let nextPluginsRev = epochSwitched ? 0 : state.pluginsRevision
+      let nextPluginsEpoch = prevPluginsEpoch
+      let nextManRev = epochSwitched ? 0 : state.manifestUiRevision
+      let nextManEtag = epochSwitched ? '' : state.manifestEtag
+      let nextManEpoch = prevManifestEpoch || effEpoch
+      let changed = false
+      const prevSnap = (state.pluginsSnap && typeof state.pluginsSnap === 'object' && (!effEpoch || prevPluginsEpoch === effEpoch))
+        ? state.pluginsSnap
+        : null
+      const prevManifest = (state.pluginsSnap?.manifest && (!effEpoch || prevManifestEpoch === effEpoch))
+        ? state.pluginsSnap.manifest
+        : null
+      let nextSnap = prevSnap
+      if (hasSnap) {
+        const sRev = Number(snapshot.revision || 0)
+        if (!prevSnap || sRev >= nextPluginsRev) {
+          nextPluginsRev = sRev
+          if (effEpoch) nextPluginsEpoch = effEpoch
+          nextSnap = { ...snapshot, manifest: prevManifest }
+          changed = true
         }
+      }
+      if (nextMan) {
+        const uRev = Number(nextMan.uiRevision || 0)
+        if (!prevManifest || uRev >= nextManRev) {
+          nextManRev = uRev
+          if (typeof nextMan.etag === 'string' && nextMan.etag) nextManEtag = nextMan.etag
+          if (effEpoch) nextManEpoch = effEpoch
+          nextSnap = { ...(nextSnap || { plugins: [] }), manifest: nextMan }
+          changed = true
+        }
+      }
+      if (!changed) return false
+      state.pluginsRevision = nextPluginsRev
+      state.pluginsEpoch = nextPluginsEpoch
+      state.manifestUiRevision = nextManRev
+      state.manifestEtag = nextManEtag
+      state.manifestEpoch = nextManEpoch
+      state.pluginsSnap = nextSnap
+      let tabChanged = false
+      if (state.pendingHashTab && isAllowedTab(state.pendingHashTab)) {
+        state.ui.tab = state.pendingHashTab
+        state.pendingHashTab = ''
+        tabChanged = true
+      } else if (!BUILTIN_TABS.includes(state.ui.tab) && !isAllowedTab(state.ui.tab)) {
+        state.ui.tab = 'armory'
+        if (state.ui.layout === 'console') { try { history.replaceState(null, '', '#armory') } catch {} }
+        tabChanged = true
+      }
+      notify('plugins')
+      if (tabChanged) notify('tab')
+      return true
+    },
+    syncRevisions(revsObj, { reset = false, epoch = '' } = {}) {
+      if (!revsObj || typeof revsObj !== 'object') return
+      const meta = (reset || epoch) ? { ...(reset ? { reset: true } : {}), ...(epoch ? { epoch } : {}) } : null
+      for (const [k, v] of Object.entries(revsObj)) {
+        if (state.domain[k]) setDomainRevision(k, v, meta)
       }
     },
     setDraft(key, text) {

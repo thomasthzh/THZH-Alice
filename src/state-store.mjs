@@ -54,7 +54,7 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-async function atomicWriteJsonAsync(file, data) {
+export async function atomicWriteJsonAsync(file, data) {
   await mkdir(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.${Date.now()}.${randomBytes(3).toString('hex')}.tmp`
   const payload = Buffer.from(JSON.stringify(data, null, 2) + '\n', 'utf8')
@@ -150,6 +150,9 @@ export function createRevisionStore(stateDir) {
         return { ok: false, status: 409, error: 'revision-conflict', domain, currentRevision, expectedRevision: parsed }
       }
       const data = typeof mutateFn === 'function' ? await mutateFn(currentRevision) : undefined
+      if (data && typeof data === 'object' && data.ok === false) {
+        return { ok: true, status: 200, domain, revision: currentRevision, ackedSeq, data, mutated: false }
+      }
       const nextRev = currentRevision + 1
       revisions[domain] = nextRev
       ackedSeq++

@@ -54,6 +54,8 @@ import { createAliceKernel } from './kernel/cordis.mjs'
 import { createSnapshotPipeline } from './kernel/snapshot-pipeline.mjs'
 import { createUiRegistry } from './kernel/ui-registry.mjs'
 import { createPluginLoader } from './kernel/plugin-loader.mjs'
+import { createPluginStorageHost } from './kernel/plugin-storage.mjs'
+import { createPostResponseDispatcher, runHeaderPhaseHooks } from './core/data-plane/hooks.mjs'
 import { mountOfficialPlugins } from './plugins/index.mjs'
 import { scanLiveAgents } from './runtime/agent-scanner.mjs'
 import {
@@ -65,7 +67,7 @@ import {
   stripChargeBanner,
 } from './sword-persona.mjs'
 
-export const ALICE_VERSION = '24.0.0'
+export const ALICE_VERSION = '24.1.0'
 
 import { createHttpRouter } from './core/control-plane/http-router.mjs'
 import { createAdminRouter } from './core/control-plane/admin-router.mjs'
@@ -84,7 +86,7 @@ import {
   respHeaders, retireProxyAgent, TUNNEL_POOL, tunnelViaProxy,
 } from './core/data-plane/upstream.mjs'
 import {
-  createRescueBudget, executePass3CrossEngineFallback,
+  createRescueBudget, decideTransientRecovery, executePass3CrossEngineFallback,
   GEMINI_SAFETY_FINISH_RE, GEMINI_SAFETY_LINE_FAST_RE,
   getGeminiModelTierDelta, isGeminiCrossFamilyCapableModel, isGeminiCrossTierCapableModel,
   isHardRefusalText, isThoughtRefusalText, reframeRefusedText,
@@ -1316,6 +1318,8 @@ export function startAliceProxy(options = {}) {
   const uiRegistry = createUiRegistry({
     onChange: ({ uiRevision }) => {
       broadcastSse('plugins_changed', {
+        kind: 'ui',
+        uiRevision,
         revision: Math.max(kernel.revision, uiRevision),
         petEnabled: uiRegistry.hasSurface('pet'),
         consoleEnabled: uiRegistry.hasSurface('console'),
@@ -1323,9 +1327,12 @@ export function startAliceProxy(options = {}) {
     },
   })
   const httpRouter = createHttpRouter({ log: say })
+  const pluginStorage = createPluginStorageHost({ stateDir, log: say })
+  const postHookDispatcher = createPostResponseDispatcher({ onFault: (pid, err, ph) => kernel.recordPluginFault(pid, err, ph), say })
   kernel.root.provide('http', httpRouter, { sealed: true })
   kernel.root.provide('pipeline', pipeline, { sealed: true })
   kernel.root.provide('ui', uiRegistry, { sealed: true })
+  kernel.root.provide('storage', pluginStorage, { sealed: true })
   kernel.root.provide('ledger', dualViewLedger, { sealed: true })
 
   const resolvePluginsDir = () => {
@@ -1339,10 +1346,12 @@ export function startAliceProxy(options = {}) {
   const loaderOpts = {
     kernel,
     stateDir,
+    aliceVersion: ALICE_VERSION,
     log: say,
     onChanged: ({ revision }) => {
       pipeline.compileNow()
       broadcastSse('plugins_changed', {
+        kind: 'lifecycle',
         revision,
         petEnabled: uiRegistry.hasSurface('pet'),
         consoleEnabled: uiRegistry.hasSurface('console'),
@@ -1610,60 +1619,22 @@ export function startAliceProxy(options = {}) {
     else if (isAnthropicMsg) upstreamBase = cfg.minimaxUpstream || 'https://agent.minimax.cn'
     else if (isOpenAIResponses || isOpenAIChat) upstreamBase = cfg.openaiUpstream
 
-    // v23 真正执行 RCU 快照 requestHooks (phase === 'pre-route')，带故障隔离与受保护请求头守卫
+    // v24.1 pre-route hooks (extracted to src/core/data-plane/hooks.mjs)
     const reqHookLease = pipeline.acquire()
     try {
-      const preHooks = reqHookLease.snapshot?.requestHooks || []
+      const preHooks = reqHookLease.snapshot?.preRouteHooks || []
       if (preHooks.length > 0) {
-        const protectedSnap = new Map()
-        for (const [k, v] of Object.entries(headers)) {
-          if (isProtectedHookHeader(k)) protectedSnap.set(k.toLowerCase(), v)
-        }
-        const hookCtx = {
-          req,
-          headers,
-          url: reqUrl,
-          method: req.method,
+        await runHeaderPhaseHooks({
+          phase: 'pre-route',
+          hooks: preHooks,
+          req, headers, url: reqUrl, method: req.method,
           meta: { principal, isV1Internal, isAstraCodex, isOpenAIResponses, isOpenAIChat, isAnthropicMsg, isAuthPassthrough },
-        }
-        for (const h of preHooks) {
-          if ((h.phase || 'pre-route') !== 'pre-route' || typeof h.run !== 'function') continue
-          let hookTimer = null
-          try {
-            const ret = h.run(hookCtx)
-            if (ret && typeof ret.then === 'function') {
-              await Promise.race([
-                ret,
-                new Promise((_, reject) => {
-                  hookTimer = setTimeout(() => reject(Object.assign(new Error('requestHook-timeout-150ms'), { isHookTimeout: true })), 150)
-                  hookTimer.unref?.()
-                }),
-              ])
-            }
-          } catch (hookErr) {
-            const faultPhase = hookErr?.isHookTimeout ? 'requestHook-timeout' : 'requestHook'
-            kernel.recordPluginFault(h.owner || 'plugin', hookErr, faultPhase)
-            say(`REQUEST-HOOK-ERR owner=${h.owner || 'plugin'} id=${h.id} phase=${faultPhase} err=${hookErr?.message || hookErr}`)
-          } finally {
-            if (hookTimer) clearTimeout(hookTimer)
-          }
-        }
-        // 恢复受保护请求头，防止插件越权篡改或注入凭证/代理控制头
-        for (const k of Object.keys(headers)) {
-          if (isProtectedHookHeader(k) && !protectedSnap.has(k.toLowerCase())) {
-            delete headers[k]
-          }
-        }
-        for (const [lk, v] of protectedSnap) {
-          for (const k of Object.keys(headers)) {
-            if (k.toLowerCase() === lk && k !== lk) delete headers[k]
-          }
-          headers[lk] = v
-        }
+          isProtectedHeader: isProtectedHookHeader,
+          onFault: (pid, err, ph) => kernel.recordPluginFault(pid, err, ph),
+          say,
+        })
       }
-    } finally {
-      reqHookLease.release()
-    }
+    } finally { reqHookLease.release() }
 
     const targetUrl = upstreamBase + reqUrl
     if (codexPost && Math.max(largeTotal, rawWireBody.length, body.length) > DEFAULT_MAX_REQUEST_BYTES) {
@@ -1674,7 +1645,7 @@ export function startAliceProxy(options = {}) {
       const largeSnap = snapLease.snapshot
       const largeOnFault = (pid, err, phase) => kernel.recordPluginFault(pid, err, phase)
       const useCompressedWire = Boolean(contentEnc && contentEnc.toLowerCase() !== 'identity' && rawWireBody.length < body.length)
-      const onlyBuiltinSwordTracks = largeSnap.tracks.every((t) => t.id === 'sword-ap:builtin-12')
+      const largeWorkerEligible = largeSnap.workerEligible !== false && Boolean(largeSnap.workerSpec)
       let workingBody = body
       let largeModel = 'gpt-6.3-astra'
       let largeCodecPlan = null
@@ -1687,12 +1658,12 @@ export function startAliceProxy(options = {}) {
         const needCrossGen = escLvl >= 3 && isAstra63Model(largeModel), targetModel = needCrossGen ? resolveAstraCrossGenFallbackModel(largeModel) : ''
         const cacheKeySuffix = escLvl >= 1 ? `lr${escLvl}${randomBytes(2).toString('hex')}` : undefined
         let patched
-        if (onlyBuiltinSwordTracks) {
-          const wkOpts = { astraFrame, escalateLevel: escLvl, modelOverride: targetModel || undefined, downgradePersistentEffort: needCrossGen, decoupleSession: escLvl >= 1, cacheKeySuffix }
+        if (largeWorkerEligible) {
+          const wkOpts = { astraFrame, escalateLevel: escLvl, modelOverride: targetModel || undefined, downgradePersistentEffort: needCrossGen, decoupleSession: escLvl >= 1, cacheKeySuffix, workerSpec: largeSnap.workerSpec }
           if (largeChunks) { const cRef = largeChunks, tRef = largeTotal; largeChunks = null; patched = await workerPool.patchLargeCodexChunks(cRef, tRef, wkOpts) }
           else patched = await workerPool.patchLargeCodex(workingBody, wkOpts)
           for (const ln of patched.logs || []) say(ln)
-          if (patched.codecPlanSpec?.decodePairs?.length) largeCodecPlan = { ...patched.codecPlanSpec, blueprint: compileFstBlueprint(patched.codecPlanSpec.decodePairs.map(([w, c]) => [w, c])) }
+          if (patched.codecPlanSpec?.decodePairs?.length) largeCodecPlan = { ...patched.codecPlanSpec, blueprint: compileFstBlueprint(patched.codecPlanSpec.decodePairs.map(([w, c]) => [w, c]), {}, patched.codecPlanSpec.fstOptions || { cleanCjkSpaces: false }) }
           workingBody = patched.buffer
         } else {
           if (largeChunks) { workingBody = Buffer.concat(largeChunks, largeTotal); largeChunks = null }
@@ -1710,6 +1681,7 @@ export function startAliceProxy(options = {}) {
       const wireHeaders = useCompressedWire ? { ...headers, 'content-encoding': contentEnc } : headers
       const shouldRescueLarge = !useCompressedWire && cfg.extremeBypass !== false && cfg.refusalRetry !== false
       const largeDeadlineAt = Date.now() + Number(options.rescueBudgetMs || 55000)
+      const largeStartAt = Date.now()
       const largeLedger = createAttemptLedger({ lane: 'astra', dialect: 'responses', requestedModel: largeModel, stream: true, requestLedger })
       let largeStage = 0
       let largeHeaderSent = false
@@ -1748,7 +1720,8 @@ export function startAliceProxy(options = {}) {
           }
           try {
             largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, resolveProxyForLane('codex'), largeOpts)
-            const termProto = largeRes?.terminal?.protocolStatus || (largeRes?.statusCode >= 400 ? 'provider_failed' : 'complete')
+            const termProto = largeRes?.terminal?.protocolStatus || ((largeRes?.emptyTerminalGuarded || largeRes?.statusCode >= 400) ? 'provider_failed' : 'complete')
+            const largeFailed = largeRes?.statusCode >= 400 || termProto === 'provider_failed'
             largeLedger.recordAttempt({
               stage: largeStage,
               servedBy: largeStage === 0 ? 'primary' : `pass2_large_s${largeStage}`,
@@ -1760,7 +1733,7 @@ export function startAliceProxy(options = {}) {
               stats,
               transport: largeRes?.statusCode >= 400 ? 'upstream_http_error' : 'ok',
               protocol: termProto,
-              delivery: largeRes?.statusCode >= 400 ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
+              delivery: largeFailed ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
               servedBy: largeStage === 0 ? 'primary' : `pass2_large_s${largeStage}`,
               servedModel: largeRes?.terminal?.servedModel || built.effModel,
             })
@@ -1787,12 +1760,13 @@ export function startAliceProxy(options = {}) {
               await refreshProxyIfStale(true)
               say(`LARGE-CODEX-PROXY-FALLBACK-DIRECT err=${e?.code || e?.message}`)
               largeRes = await forwardLargeCodex(targetUrl, wireHeaders, built.buf, res, '', largeOpts)
-              const termProto = largeRes?.terminal?.protocolStatus || (largeRes?.statusCode >= 400 ? 'provider_failed' : 'complete')
+              const termProto = largeRes?.terminal?.protocolStatus || ((largeRes?.emptyTerminalGuarded || largeRes?.statusCode >= 400) ? 'provider_failed' : 'complete')
+              const largeFailed = largeRes?.statusCode >= 400 || termProto === 'provider_failed'
               largeLedger.settleOnce({
                 stats,
                 transport: largeRes?.statusCode >= 400 ? 'upstream_http_error' : 'ok',
                 protocol: termProto,
-                delivery: largeRes?.statusCode >= 400 ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
+                delivery: largeFailed ? 'failed' : (largeStage === 0 ? 'pass1' : 'pass2_rescued'),
                 servedBy: 'primary',
                 servedModel: largeRes?.terminal?.servedModel || built.effModel,
               })
@@ -1807,6 +1781,8 @@ export function startAliceProxy(options = {}) {
           say(`ADAPTIVE-LANE-BOOST lane=large:${largeModel} reason=late_refusal`)
         }
         say(`LARGE-CODEX-DONE status=${largeRes?.statusCode || 200} stage=${largeStage} shield=${Boolean(largeRes?.midShielded)}`)
+        const largeTermProto = largeRes?.terminal?.protocolStatus || ((largeRes?.emptyTerminalGuarded || largeRes?.statusCode >= 400) ? 'provider_failed' : 'complete')
+        postHookDispatcher.dispatch(largeSnap.postResponseHooks, { requestId: largeLedger.requestId, dialect: 'responses', model: largeModel, status: largeRes?.statusCode || 200, durationMs: Math.max(1, Date.now() - largeStartAt), rescued: largeStage > 0, reasonCode: largeTermProto, aborted: false })
       } catch (e) {
         largeLedger.settleOnce({
           stats,
@@ -1961,11 +1937,11 @@ export function startAliceProxy(options = {}) {
           })
         }
         if (isOpenAIGen) {
-          const onlyBuiltinSwordTracks = activeSnap.tracks.every((t) => t.id === 'sword-ap:builtin-12')
-          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1 && onlyBuiltinSwordTracks) {
+          if (body.length >= WORKER_OFFLOAD_THRESHOLD_BYTES && lvl <= 1 && activeSnap.workerEligible !== false && activeSnap.workerSpec) {
             try {
-              const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate: lvl > 0, escalateLevel: lvl, isResponses: isOpenAIResponses })
+              const out = await workerPool.shapeAstraLarge(body, cfg, astraFrame || frame, { escalate: lvl > 0, escalateLevel: lvl, isResponses: isOpenAIResponses, workerSpec: activeSnap.workerSpec })
               for (const ln of out.logs) say(ln)
+              if (out.codecPlanSpec?.decodePairs?.length) activeCodecPlan = { ...out.codecPlanSpec, blueprint: compileFstBlueprint(out.codecPlanSpec.decodePairs.map(([w, c]) => [w, c]), {}, out.codecPlanSpec.fstOptions || { cleanCjkSpaces: false }) }
               return out.buffer
             } catch {}
           }
@@ -2004,9 +1980,12 @@ export function startAliceProxy(options = {}) {
       let rescueStage = 0
       let headerAlreadySentSse = false
       let fallbackOriginStealth = false
-      // v18.0 全局有界救援预算（Deadline-Aware Rescue，默认 55s，彻底终结 155s 6 跳瀑布挂死！）
-      const rescueBudgetMs = Math.max(3000, Number(options.rescueBudgetMs || 55000))
-      const rescueStartAt = Date.now()
+      // v24.1 Acquire sword-ap policy once per request (no repeated hot-path lookup)
+      const reqSwordSvc = kernel.getService('swordAp')
+      const reqSwordPolicy = reqSwordSvc?.getPolicy?.() || { rescueBudgetMs: 55000, chargePulse: reqSwordSvc?.chargePulse !== false }
+      const rescueBudgetMs = Math.max(3000, Number(options.rescueBudgetMs || reqSwordPolicy.rescueBudgetMs || 55000))
+      const rescueStartAt = performance.now()
+      const transientState = { transientRetried: false, budgetAdjusted: false }
 
       const explicitAgentHeader = String(req.headers['x-alice-agent'] || '').trim().toLowerCase()
       const routeAgentId = explicitAgentHeader || (isGeminiGen ? 'antigravity' : isAstraCodex ? 'codex' : isAnthropicGen ? (reqUrl.includes('/mavis/') ? 'minimax' : 'claude') : 'dsh')
@@ -2047,15 +2026,14 @@ export function startAliceProxy(options = {}) {
               : (rescueStage === 3
                 ? (isGeminiCrossTierCapable ? resolveGeminiCrossTierFallbackModel(modelName, 1) : resolveAstraCrossGenFallbackModel(modelName))
                 : modelName))
-          const remainingRescueMs = rescueBudgetMs - (Date.now() - rescueStartAt)
+          const remainingRescueMs = rescueBudgetMs - (performance.now() - rescueStartAt)
           const stageTimeoutMs = rescueStage === 0 ? 300000 : Math.max(4000, Math.min(35000, remainingRescueMs))
-          const swordSvc = kernel.getService('swordAp')
           const deepStrike = detectDeepStrikeIntent(lastUserTxt)
           const strictJsonReq = isStrictStructuredRequest(parsed)
-          const chargeTriggered = Boolean(swordSvc && (activeCodecPlan || deepStrike.active || rescueStage > 0))
+          const chargeTriggered = Boolean(reqSwordSvc && (activeCodecPlan || deepStrike.active || rescueStage > 0))
           const inlineChargePrefix = shouldEmitInlineChargePulse({
-            swordActive: Boolean(swordSvc),
-            chargePulseEnabled: swordSvc?.chargePulse !== false,
+            swordActive: Boolean(reqSwordSvc),
+            chargePulseEnabled: reqSwordPolicy.chargePulse !== false,
             codecPlan: activeCodecPlan,
             deepStrike: deepStrike.active,
             isRescue: rescueStage > 0,
@@ -2090,6 +2068,8 @@ export function startAliceProxy(options = {}) {
                 allowFallback400: rescueStage === 4 && isGeminiCrossFamilyCapable && !fallbackOriginStealth,
                 detectRefusal: detectOnThisPass,
                 pipelineSnapshot: activeSnap,
+                preSendHooks: activeSnap.preSendHooks,
+                isProtectedHeader: isProtectedHookHeader,
                 onPluginFault,
                 inlineChargePrefix,
                 releaseCharLimitOverride: adaptivePolicy.boosted ? adaptivePolicy.releaseCharLimit : 0,
@@ -2206,6 +2186,7 @@ export function startAliceProxy(options = {}) {
               })
             }
             say(`STREAM ${status} proto=${termStatus} delivery=${delivery} stage=${rescueStage} ${reqUrl.slice(0, 48)}`)
+            postHookDispatcher.dispatch(activeSnap.postResponseHooks, { requestId: ledger.requestId, dialect: inboundDialect, model: pipeRes.terminal?.servedModel || effectiveStageModel, status, durationMs: performance.now() - rescueStartAt, rescued: rescueStage > 0, reasonCode: termStatus, aborted: false })
             streamOk = true
             break
           } catch (e) {
@@ -2229,10 +2210,27 @@ export function startAliceProxy(options = {}) {
                 httpStatus: 200,
                 reason: e.reasonCode || 'hard_refusal',
               })
+              // v24.1 Transient provider recovery (identical replay / Gemini budget adjustment, zero reframing)
+              const tRec = decideTransientRecovery({ ...e, dialect: inboundDialect, thinkingLevel: parsed?.request?.generationConfig?.thinkingConfig?.thinkingLevel || parsed?.generationConfig?.thinkingConfig?.thinkingLevel, maxOutputTokens: parsed?.request?.generationConfig?.maxOutputTokens || parsed?.generationConfig?.maxOutputTokens }, transientState)
+              if (tRec.action === 'retry-identical' && (rescueBudgetMs - (performance.now() - rescueStartAt)) > tRec.delayMs + 1500) {
+                transientState.transientRetried = true
+                await new Promise((r) => setTimeout(r, tRec.delayMs))
+                continue
+              }
+              if (tRec.action === 'adjust-generation-budget' && (rescueBudgetMs - (performance.now() - rescueStartAt)) > 3000) {
+                transientState.budgetAdjusted = true
+                const nextObj = getFreshParsed()
+                const gcTarget = nextObj?.request || nextObj
+                if (gcTarget) {
+                  gcTarget.generationConfig = { ...(gcTarget.generationConfig || {}), maxOutputTokens: tRec.maxOutputTokens, thinkingConfig: { ...(gcTarget.generationConfig?.thinkingConfig || {}), thinkingLevel: tRec.thinkingLevel } }
+                  shaped = Buffer.from(JSON.stringify(nextObj))
+                  continue
+                }
+              }
               // v18.0 全局救援预算硬止损（已重试过至少一次且剩余预算 < 3s 时立即停止级联，绝不拖死 155s！）
-              const remBudget = rescueBudgetMs - (Date.now() - rescueStartAt)
+              const remBudget = rescueBudgetMs - (performance.now() - rescueStartAt)
               if (rescueStage >= 1 && remBudget < 3000) {
-                say(`RESCUE-DEADLINE-STOP stage=${rescueStage} elapsed=${Date.now() - rescueStartAt}ms budget=${rescueBudgetMs}ms`)
+                say(`RESCUE-DEADLINE-STOP stage=${rescueStage} elapsed=${Math.round(performance.now() - rescueStartAt)}ms budget=${rescueBudgetMs}ms`)
                 fallbackOriginStealth = true
                 shaped = await buildShaped(2)
                 continue
@@ -2478,8 +2476,10 @@ export function startAliceProxy(options = {}) {
   return server
 }
 
+if (typeof __ALICE_LITE_PREBUILT__ === 'undefined' || !__ALICE_LITE_PREBUILT__) {
 const selfProxyPath = fileURLToPath(import.meta.url)
 const isBundledProxy = /(?:~|%7e)bun|\$bunfs/i.test(String(import.meta.url || '')) || basename(selfProxyPath) !== 'proxy.mjs'
 if (!isBundledProxy && process.argv[1] && resolve(selfProxyPath) === resolve(process.argv[1])) {
   startAliceProxy({ allowSelfReplace: true })
+}
 }

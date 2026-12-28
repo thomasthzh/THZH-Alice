@@ -1,6 +1,6 @@
 [package]
 name = "thzh-alice-desktop"
-version = "24.0.0"
+version = "24.1.0"
 description = "THZH：上吧爱丽丝！v24.0 原生桌面控制台 · Cordis 微内核 · 多 Agent 本地代理网关"
 authors = ["THZH"]
 edition = "2021"

@@ -225,12 +225,15 @@ export function createBodyWorkerPool({
       if (!getTarget()) {
         if (opts.allowInlineFallback === false) throw new Error('worker-script-unavailable')
         const logs = []
+        let codecPlanSpec = null
         const buf = shapeAstraBody(rawBuffer, cfg, frame, (s) => logs.push(s), {
           escalate: Boolean(opts.escalate),
           escalateLevel: opts.escalateLevel,
           isResponses: Boolean(opts.isResponses),
+          workerSpec: opts.workerSpec || null,
+          onCodecPlan: (p) => { if (p?.decodePairs?.length) codecPlanSpec = { kind: p.kind || '', decodePairs: p.decodePairs, fewShotPairs: p.fewShotPairs || [], fstOptions: { cleanCjkSpaces: Boolean(p.blueprint?.cleanCjkSpaces ?? p.fstOptions?.cleanCjkSpaces ?? false) }, hasRules: true } },
         })
-        return { buffer: buf, logs }
+        return { buffer: buf, logs, codecPlanSpec }
       }
       const xfer = toTransferablePayload(rawBuffer)
       if (xfer.copied) copiedTransfers++
@@ -250,11 +253,12 @@ export function createBodyWorkerPool({
           escalate: Boolean(opts.escalate),
           escalateLevel: opts.escalateLevel,
           isResponses: Boolean(opts.isResponses),
+          workerSpec: opts.workerSpec || null,
         },
         [xfer.arrayBuffer],
         xfer.byteLength,
       )
-      return { buffer: wrapZeroCopyReply(res), logs: res.logs || [] }
+      return { buffer: wrapZeroCopyReply(res), logs: res.logs || [], codecPlanSpec: res.codecPlanSpec || null }
     },
     async patchLargeCodex(rawBuffer, opts = {}) {
       const target = getTarget()
@@ -274,6 +278,7 @@ export function createBodyWorkerPool({
           downgradePersistentEffort: Boolean(opts.downgradePersistentEffort),
           decoupleSession: Boolean(opts.decoupleSession),
           cacheKeySuffix: opts.cacheKeySuffix || '',
+          workerSpec: opts.workerSpec || null,
         },
         [xfer.arrayBuffer],
         xfer.byteLength,
@@ -322,6 +327,7 @@ export function createBodyWorkerPool({
           downgradePersistentEffort: Boolean(opts.downgradePersistentEffort),
           decoupleSession: Boolean(opts.decoupleSession),
           cacheKeySuffix: opts.cacheKeySuffix || '',
+          workerSpec: opts.workerSpec || null,
         },
         [...transferSet],
         totalBytes,

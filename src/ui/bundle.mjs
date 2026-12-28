@@ -560,7 +560,7 @@ const PET_CSS = `
 @media (prefers-reduced-motion:reduce){[data-alice-root] *,[data-alice-root] *::before,[data-alice-root] *::after{animation-duration:0.01ms;transition-duration:0.01ms;}}
 `
 
-const PET_SHELL_JS = `
+export const PET_SHELL_JS = `
 /* THZH-Alice v23.0 — 独立轻量 Pet 悬浮球运行时（Zero Console View Bloat） */
 function resolvePetTheme(mode) {
   if (mode === 'light' || mode === 'dark') return mode
@@ -1064,43 +1064,36 @@ export function getUiBundleAssets() {
   const uiDir = getUiDir()
   const prebuiltJs = join(uiDir, 'console.min.js')
   const prebuiltCss = join(uiDir, 'console.min.css')
-  if (!existsSync(join(uiDir, 'app.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+  if (typeof __ALICE_LITE_PREBUILT__ !== 'undefined' && __ALICE_LITE_PREBUILT__) {
     const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-console'
     if (cachedBundle && cachedBundle.mtimeSig === mtimeSig) return cachedBundle
     cachedBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
     return cachedBundle
-  }
-  // 自动发现 src/ui/ 下新增的辅助模块（排除 bundle.mjs 与已在 JS_FILES 中排序的模块），杜绝跨版本热更缺模块黑屏！
-  const jsList = [...JS_FILES]
-  try {
-    const extras = readdirSync(uiDir)
-      .filter((f) => f.endsWith('.mjs') && f !== 'bundle.mjs' && !jsList.includes(f))
-      .sort()
-    if (extras.length) {
-      const appIdx = jsList.indexOf('app.mjs')
-      jsList.splice(appIdx >= 0 ? appIdx : jsList.length, 0, ...extras)
+  } else {
+    if (!existsSync(join(uiDir, 'app.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+      const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-console'
+      if (cachedBundle && cachedBundle.mtimeSig === mtimeSig) return cachedBundle
+      cachedBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
+      return cachedBundle
     }
-  } catch {}
-  const allFiles = [...CSS_FILES, ...jsList].map((f) => join(uiDir, f))
-  const mtimeSig = computeFileSig(allFiles)
-  if (cachedBundle && cachedBundle.mtimeSig === mtimeSig) {
+    const jsList = [...JS_FILES]
+    try {
+      const extras = readdirSync(uiDir).filter((f) => f.endsWith('.mjs') && f !== 'bundle.mjs' && !jsList.includes(f)).sort()
+      if (extras.length) {
+        const appIdx = jsList.indexOf('app.mjs')
+        jsList.splice(appIdx >= 0 ? appIdx : jsList.length, 0, ...extras)
+      }
+    } catch {}
+    const allFiles = [...CSS_FILES, ...jsList].map((f) => join(uiDir, f))
+    const mtimeSig = computeFileSig(allFiles)
+    if (cachedBundle && cachedBundle.mtimeSig === mtimeSig) return cachedBundle
+    const rawCss = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
+    const css = minifyCssSafe(rawCss)
+    const jsBody = jsList.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
+    const js = `/* THZH-Alice v23.0 Modular UI Runtime (zero-dep) */\n(function(global){\n  'use strict';\n${jsBody}\n  global.__THZH_ALICE_RUNTIME__ = { mountAliceApp };\n})(typeof window !== 'undefined' ? window : globalThis);\n`
+    cachedBundle = finalizeAssetRecord(mtimeSig, css, js)
     return cachedBundle
   }
-
-  const rawCss = CSS_FILES.map((f) => readFileSync(join(uiDir, f), 'utf8')).join('\n\n')
-  const css = minifyCssSafe(rawCss)
-  const jsBody = jsList.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
-
-  const js = `/* THZH-Alice v23.0 Modular UI Runtime (zero-dep) */
-(function(global){
-  'use strict';
-${jsBody}
-  global.__THZH_ALICE_RUNTIME__ = { mountAliceApp };
-})(typeof window !== 'undefined' ? window : globalThis);
-`
-
-  cachedBundle = finalizeAssetRecord(mtimeSig, css, js)
-  return cachedBundle
 }
 
 /**
@@ -1110,34 +1103,29 @@ export function getPetBundleAssets() {
   const uiDir = getUiDir()
   const prebuiltJs = join(uiDir, 'pet.min.js')
   const prebuiltCss = join(uiDir, 'pet.min.css')
-  if (!existsSync(join(uiDir, 'dom-patch.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+  if (typeof __ALICE_LITE_PREBUILT__ !== 'undefined' && __ALICE_LITE_PREBUILT__) {
     const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-pet'
     if (cachedPetBundle && cachedPetBundle.mtimeSig === mtimeSig) return cachedPetBundle
     cachedPetBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
     return cachedPetBundle
-  }
-  const cssFiles = [join(uiDir, 'tokens.css')]
-  const jsFiles = PET_JS_FILES.map((f) => join(uiDir, f))
-  const mtimeSig = computeFileSig([...cssFiles, ...jsFiles]) + `|pet-inline:${PET_CSS.length}:${PET_SHELL_JS.length}`
-  if (cachedPetBundle && cachedPetBundle.mtimeSig === mtimeSig) {
+  } else {
+    if (!existsSync(join(uiDir, 'dom-patch.mjs')) && existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+      const mtimeSig = computeFileSig([prebuiltCss, prebuiltJs]) + '|prebuilt-pet'
+      if (cachedPetBundle && cachedPetBundle.mtimeSig === mtimeSig) return cachedPetBundle
+      cachedPetBundle = finalizeAssetRecord(mtimeSig, readFileSync(prebuiltCss, 'utf8'), readFileSync(prebuiltJs, 'utf8'))
+      return cachedPetBundle
+    }
+    const cssFiles = [join(uiDir, 'tokens.css')]
+    const jsFiles = PET_JS_FILES.map((f) => join(uiDir, f))
+    const mtimeSig = computeFileSig([...cssFiles, ...jsFiles]) + `|pet-inline:${PET_CSS.length}:${PET_SHELL_JS.length}`
+    if (cachedPetBundle && cachedPetBundle.mtimeSig === mtimeSig) return cachedPetBundle
+    const rawCss = readFileSync(cssFiles[0], 'utf8') + '\n\n' + PET_CSS
+    const css = minifyCssSafe(rawCss)
+    const jsBody = PET_JS_FILES.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
+    const js = `/* THZH-Alice v23.0 Thin Pet Runtime (zero-dep, <25KB gz) */\n(function(global){\n  'use strict';\n${jsBody}\n${PET_SHELL_JS}\n  global.__THZH_ALICE_RUNTIME__ = { mountAliceApp: mountAliceApp, mountPetApp: mountAliceApp };\n})(typeof window !== 'undefined' ? window : globalThis);\n`
+    cachedPetBundle = finalizeAssetRecord(mtimeSig, css, js)
     return cachedPetBundle
   }
-
-  const rawCss = readFileSync(cssFiles[0], 'utf8') + '\n\n' + PET_CSS
-  const css = minifyCssSafe(rawCss)
-  const jsBody = PET_JS_FILES.map((f) => `/* src/ui/${f} */\n${stripModuleSyntax(readFileSync(join(uiDir, f), 'utf8'))}`).join('\n')
-
-  const js = `/* THZH-Alice v23.0 Thin Pet Runtime (zero-dep, <25KB gz) */
-(function(global){
-  'use strict';
-${jsBody}
-${PET_SHELL_JS}
-  global.__THZH_ALICE_RUNTIME__ = { mountAliceApp: mountAliceApp, mountPetApp: mountAliceApp };
-})(typeof window !== 'undefined' ? window : globalThis);
-`
-
-  cachedPetBundle = finalizeAssetRecord(mtimeSig, css, js)
-  return cachedPetBundle
 }
 
 /**
@@ -1150,63 +1138,5 @@ export function buildIdeOverlayScript(port = 50100, ipcToken = '', version = '23
   const safeVer = JSON.stringify(String(version || '23.0.0'))
   const p = Number(port || 50100)
 
-  return `/* thzh-alice-pet v23.0 */
-;(function(){
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  if (window.__THZH_STANDALONE__) return;
-  try { window.__THZH_ALICE__ && window.__THZH_ALICE__.dispose && window.__THZH_ALICE__.dispose(); } catch {}
-
-  ${bundle.js}
-
-  var CSS_TEXT = ${safeCss};
-  var host = document.getElementById('thzh-alice-shadow-host');
-  if (host) { try { host.remove(); } catch {} }
-  host = document.createElement('div');
-  host.id = 'thzh-alice-shadow-host';
-  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147482999;';
-  (document.body || document.documentElement).appendChild(host);
-
-  var shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
-  if (shadow !== host && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in shadow) {
-    try {
-      var sheet = new CSSStyleSheet();
-      sheet.replaceSync(CSS_TEXT);
-      shadow.adoptedStyleSheets = [sheet];
-    } catch {
-      var st = document.createElement('style');
-      st.textContent = CSS_TEXT;
-      shadow.appendChild(st);
-    }
-  } else {
-    var st2 = document.createElement('style');
-    st2.textContent = CSS_TEXT;
-    shadow.appendChild(st2);
-  }
-
-  var mountBox = document.createElement('div');
-  mountBox.style.cssText = 'pointer-events:auto;';
-  shadow.appendChild(mountBox);
-
-  var app = window.__THZH_ALICE_RUNTIME__.mountAliceApp({
-    mountTarget: mountBox,
-    layout: 'compact',
-    apiBase: 'http://127.0.0.1:${p}',
-    token: ${safeTok},
-    version: ${safeVer},
-    port: ${p},
-  });
-
-  window.__thzhAlicePetV14 = true;
-  window.__THZH_ALICE__ = {
-    version: ${safeVer},
-    app: app,
-    dispose: function() {
-      try { app.dispose(); } catch {}
-      try { host.remove(); } catch {}
-      delete window.__thzhAlicePetV14;
-      delete window.__THZH_ALICE__;
-    },
-  };
-})();
-`
+  return `/* thzh-alice-pet v23.0 */;(function(){if(typeof window==='undefined'||typeof document==='undefined'||window.__THZH_STANDALONE__)return;try{window.__THZH_ALICE__?.dispose?.()}catch{}${bundle.js}var C=${safeCss},d=document,h=d.getElementById('thzh-alice-shadow-host');try{h?.remove()}catch{}h=d.createElement('div');h.id='thzh-alice-shadow-host';h.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147482999;';(d.body||d.documentElement).appendChild(h);var s=h.attachShadow?h.attachShadow({mode:'open'}):h,addS=function(){var e=d.createElement('style');e.textContent=C;s.appendChild(e)};if(s!==h&&typeof CSSStyleSheet==='function'&&'adoptedStyleSheets' in s){try{var sh=new CSSStyleSheet();sh.replaceSync(C);s.adoptedStyleSheets=[sh]}catch{addS()}}else addS();var m=d.createElement('div');m.style.cssText='pointer-events:auto;';s.appendChild(m);var a=window.__THZH_ALICE_RUNTIME__.mountAliceApp({mountTarget:m,layout:'compact',apiBase:'http://127.0.0.1:${p}',token:${safeTok},version:${safeVer},port:${p}});window.__thzhAlicePetV14=true;window.__THZH_ALICE__={version:${safeVer},app:a,dispose:function(){try{a.dispose()}catch{}try{h.remove()}catch{}delete window.__thzhAlicePetV14;delete window.__THZH_ALICE__}}})();`
 }

@@ -29,28 +29,7 @@ function atomicWrite(filePath, content) {
 
 export function buildVergeScriptPatchBlock() {
   const specs = JSON.stringify(ALICE_AGENT_LISTENERS.map(({ agent, group, port }) => ({ agent, group, port })))
-  return [
-    SCRIPT_BLOCK_START,
-    'function __thzhAliceAttachAgentListeners(config) {',
-    '  if (!config || typeof config !== "object") return config;',
-    `  const specs = ${specs};`,
-    '  const realNodes = Array.isArray(config.proxies) ? config.proxies.map((p) => p && p.name).filter(Boolean) : [];',
-    '  const baseChoices = ["DIRECT", ...realNodes];',
-    '  config["proxy-groups"] = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];',
-    '  config.listeners = Array.isArray(config.listeners) ? config.listeners : [];',
-    '  for (const sp of specs) {',
-    '    if (!config["proxy-groups"].some((g) => g && g.name === sp.group)) {',
-    '      config["proxy-groups"].push({ name: sp.group, type: "select", proxies: baseChoices.slice() });',
-    '    }',
-    '    const lName = "alice-" + sp.agent;',
-    '    if (!config.listeners.some((l) => l && l.name === lName)) {',
-    '      config.listeners.push({ name: lName, type: "mixed", listen: "127.0.0.1", port: sp.port, proxy: sp.group });',
-    '    }',
-    '  }',
-    '  return config;',
-    '}',
-    SCRIPT_BLOCK_END,
-  ].join('\n')
+  return `${SCRIPT_BLOCK_START}\nfunction __thzhAliceAttachAgentListeners(config){if(!config||typeof config!=="object")return config;const b=["DIRECT",...(Array.isArray(config.proxies)?config.proxies.map(p=>p?.name).filter(Boolean):[])],pg=config["proxy-groups"]=Array.isArray(config["proxy-groups"])?config["proxy-groups"]:[],ls=config.listeners=Array.isArray(config.listeners)?config.listeners:[];for(const sp of ${specs}){if(!pg.some(g=>g?.name===sp.group))pg.push({name:sp.group,type:"select",proxies:b.slice()});const n="alice-"+sp.agent;if(!ls.some(l=>l?.name===n))ls.push({name:n,type:"mixed",listen:"127.0.0.1",port:sp.port,proxy:sp.group})}return config}\n${SCRIPT_BLOCK_END}`
 }
 
 export function stripVergeScriptPatch(raw = '') {

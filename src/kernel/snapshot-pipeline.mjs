@@ -8,6 +8,7 @@
  *    确保在途 SSE 流 0 断连、0 半帧切裂；编译失败自动保留旧快照不降级！
  */
 import { compileFstBlueprint } from '../streaming-fst.mjs'
+import { buildWorkerTrackSpec, compileDeclarativeTrack } from './track-spec.mjs'
 
 export function createSnapshotPipeline(opts = {}) {
   const onLog = typeof opts.log === 'function' ? opts.log : () => {}
@@ -28,6 +29,7 @@ export function createSnapshotPipeline(opts = {}) {
 
   const buildSnapshotData = () => {
     const sortedTracks = [...tracks.values()]
+      .filter((t) => t.enabled !== false)
       .sort((a, b) => (a.priority - b.priority) || a.id.localeCompare(b.id))
       .map((t) => {
         let blueprint = t.blueprint || null
@@ -43,6 +45,9 @@ export function createSnapshotPipeline(opts = {}) {
           buildPlan: t.buildPlan,
           decodePairs: Object.freeze([...(t.decodePairs || [])]),
           blueprint,
+          builtinSword: Boolean(t.builtinSword),
+          disabledKinds: t.disabledKinds ? Object.freeze([...t.disabledKinds]) : null,
+          workerSpecEntry: t.workerSpecEntry || null,
         })
       })
 
@@ -65,13 +70,24 @@ export function createSnapshotPipeline(opts = {}) {
         run: h.run,
       }))
 
+    const version = ++compileCount
+    const { workerEligible, workerSpec } = buildWorkerTrackSpec(version, sortedTracks)
+    const preRouteHooks = Object.freeze(sortedHooks.filter((h) => h.phase === 'pre-route'))
+    const preSendHooks = Object.freeze(sortedHooks.filter((h) => h.phase === 'pre-send'))
+    const postResponseHooks = Object.freeze(sortedHooks.filter((h) => h.phase === 'post-response'))
+
     return Object.freeze({
-      version: ++compileCount,
+      version,
       registrySeq,
       compiledAt: Date.now(),
       tracks: Object.freeze(sortedTracks),
       detectors: Object.freeze(sortedDetectors),
       requestHooks: Object.freeze(sortedHooks),
+      preRouteHooks,
+      preSendHooks,
+      postResponseHooks,
+      workerEligible,
+      workerSpec,
     })
   }
 
@@ -118,21 +134,31 @@ export function createSnapshotPipeline(opts = {}) {
   compileNow()
 
   const registerTrack = (entry) => {
-    if (!entry || !entry.id || typeof entry.match !== 'function' || typeof entry.buildPlan !== 'function') {
-      throw new Error('registerTrack requires { id, match(text, opts), buildPlan(text, opts) }')
+    if (!entry || !entry.id) {
+      throw new Error('registerTrack requires { id, spec } or { id, match, buildPlan }')
     }
     const id = String(entry.id)
+    let compiled = null
+    if (entry.spec) {
+      compiled = compileDeclarativeTrack(entry)
+    } else if (typeof entry.match !== 'function' || typeof entry.buildPlan !== 'function') {
+      throw new Error('registerTrack requires { id, match(text, opts), buildPlan(text, opts) }')
+    }
     const normalized = {
       id,
       owner: String(entry.owner || 'plugin'),
       kind: String(entry.kind || id),
       priority: Number.isFinite(entry.priority) ? Number(entry.priority) : 100,
-      match: entry.match,
-      buildPlan: entry.buildPlan,
-      decodePairs: Array.isArray(entry.decodePairs) ? entry.decodePairs : [],
+      match: compiled ? compiled.match : entry.match,
+      buildPlan: compiled ? compiled.buildPlan : entry.buildPlan,
+      decodePairs: compiled ? compiled.decodePairs : (Array.isArray(entry.decodePairs) ? entry.decodePairs : []),
       macros: entry.macros || null,
       fstOptions: entry.fstOptions || null,
-      blueprint: entry.blueprint || null,
+      blueprint: compiled ? compiled.blueprint : (entry.blueprint || null),
+      enabled: entry.enabled !== false,
+      builtinSword: Boolean(entry.builtinSword),
+      disabledKinds: Array.isArray(entry.disabledKinds) ? [...entry.disabledKinds] : null,
+      workerSpecEntry: compiled ? compiled.workerSpecEntry : null,
     }
     tracks.set(id, normalized)
     markDirty()

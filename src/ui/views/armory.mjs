@@ -1,5 +1,6 @@
 /* THZH：上吧爱丽丝！v24.0 — 插件中心（已安装 | 插件市场 双标签，零嵌套 .al-card，零 innerHTML，3 步真实安装） */
 import { copyTextSafe, el, humanizeError, setText } from '../dom-patch.mjs'
+import { createPluginConfigForm, pickOwnerStatusPill, renderPluginContributions } from '../plugin-ui.mjs'
 
 const STATE_LABEL = {
   active: ['运行中', 'is-ok'],
@@ -14,6 +15,19 @@ function fmtErr(prefix, raw) {
   return `${prefix}：${h.title}（${h.cause}）`
 }
 
+function makePluginIconBox(p, lg = false) {
+  const box = el('span', { class: `al-plugin-ico${lg ? ' al-plugin-ico-lg' : ''}`, 'aria-hidden': 'true' })
+  const url = String(p?.iconUrl || '').trim()
+  if (/^\/__alice\/(?:plugins\/[a-z0-9._-]+\/icon|marketplace\/icon\/[a-z0-9._-]+)(?:\?v=[0-9a-f]+)?$/i.test(url)) {
+    const img = el('img', { src: url, alt: '', loading: 'lazy', decoding: 'async' })
+    img.addEventListener('error', () => { box.textContent = String(p?.displayName || p?.id || '?').slice(0, 1).toUpperCase() }, { once: true })
+    box.appendChild(img)
+  } else {
+    box.textContent = String(p?.displayName || p?.id || '?').slice(0, 1).toUpperCase()
+  }
+  return box
+}
+
 export function createArmoryView({ store, transport }) {
   const root = el('section', { class: 'al-view al-armory-view' })
 
@@ -22,7 +36,9 @@ export function createArmoryView({ store, transport }) {
   let selectedDrawerId = ''
   let lastDrawerErr = ''
   let lastPluginsSig = ''
+  let lastDrawerSig = ''
   let lastMarketSig = ''
+  let activeCfgForm = null
   const busyIds = new Set()
   let lastPlugins = []
   let marketPlugins = []
@@ -50,10 +66,14 @@ export function createArmoryView({ store, transport }) {
 
   // 共享单列右侧详情抽屉（已安装插件）
   const drawerMask = el('div', { class: 'al-armory-drawer-mask is-hidden', 'aria-hidden': 'true' })
+  const drIconSlot = el('span', { class: 'al-plugin-ico-slot' })
   const drTitle = el('strong', { class: 'al-armory-drawer-title' }, '插件详情')
   const drState = el('span', { class: 'al-armory-badge' }, '')
   const drDesc = el('p', { class: 'al-armory-desc' }, '')
   const drMetaBox = el('div', { class: 'al-armory-drawer-kvs' })
+  const drStatusBox = el('div', { class: 'al-armory-drawer-kvs' })
+  const drConfigSlot = el('div', { class: 'al-plugin-contribs' })
+  const drContribBox = el('div', { class: 'al-plugin-contribs' })
   const drErrPre = el('pre', { class: 'al-armory-rootcause al-mono', style: { display: 'none' } }, '')
   const drToggleBtn = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, '启用')
   const drReloadBtn = el('button', { type: 'button', class: 'al-btn al-btn-sm' }, '重载')
@@ -63,31 +83,33 @@ export function createArmoryView({ store, transport }) {
     class: 'al-armory-drawer is-hidden', role: 'dialog', 'aria-modal': 'true', 'aria-label': '插件详情', tabindex: '-1',
   },
     el('div', { class: 'al-armory-drawer-hd' },
-      el('div', { class: 'al-armory-drawer-hd-left' }, drTitle, drState),
+      el('div', { class: 'al-armory-drawer-hd-left' }, drIconSlot, drTitle, drState),
       el('button', { type: 'button', class: 'al-btn al-btn-ghost al-btn-sm', 'aria-label': '关闭详情', onClick: () => closeDrawer() }, '×'),
     ),
     el('div', { class: 'al-armory-drawer-body' },
-      drDesc, drMetaBox, drErrPre,
+      drDesc, drMetaBox, drStatusBox, drConfigSlot, drContribBox, drErrPre,
       el('div', { class: 'al-armory-item-acts' }, drToggleBtn, drReloadBtn, drCopyErrBtn, drUninstallBtn),
     ),
   )
 
   // 共享单一安装确认弹窗（3 步安装：切市场 -> 选插件 -> 确认安装）
-  const modalMask = el('div', { class: 'al-armory-drawer-mask is-hidden', 'aria-hidden': 'true' })
+  const modalIconSlot = el('span', { class: 'al-plugin-ico-slot' })
   const modalTitle = el('strong', { class: 'al-armory-drawer-title' }, '确认安装插件')
   const modalMeta = el('div', { class: 'al-armory-drawer-kvs' })
   const modalConfirmBtn = el('button', { type: 'button', class: 'al-btn al-btn-primary al-btn-sm' }, '确认安装（默认禁用）')
   const modalEl = el('div', {
     class: 'al-armory-confirm-modal is-hidden', role: 'dialog', 'aria-modal': 'true', 'aria-label': '确认安装插件',
   },
-    el('div', { class: 'al-armory-drawer-hd' }, modalTitle,
-      el('button', { type: 'button', class: 'al-btn al-btn-ghost al-btn-sm', 'aria-label': '取消安装', onClick: () => closeInstallModal() }, '×'),
-    ),
-    modalMeta,
-    el('p', { class: 'al-armory-desc' }, '安装后默认处于禁用状态，不会自动执行代码。请在核对来源与 SHA-256 摘要后手动启用。'),
-    el('div', { class: 'al-armory-item-acts' },
-      el('button', { type: 'button', class: 'al-btn al-btn-sm', onClick: () => closeInstallModal() }, '取消'),
-      modalConfirmBtn,
+    el('div', { class: 'al-card' },
+      el('div', { class: 'al-armory-drawer-hd' }, el('div', { class: 'al-armory-drawer-hd-left' }, modalIconSlot, modalTitle),
+        el('button', { type: 'button', class: 'al-btn al-btn-ghost al-btn-sm', 'aria-label': '取消安装', onClick: () => closeInstallModal() }, '×'),
+      ),
+      modalMeta,
+      el('p', { class: 'al-armory-desc' }, '安装后默认处于禁用状态，不会自动执行代码。请在核对来源与 SHA-256 摘要后手动启用。'),
+      el('div', { class: 'al-armory-item-acts' },
+        el('button', { type: 'button', class: 'al-btn al-btn-sm', onClick: () => closeInstallModal() }, '取消'),
+        modalConfirmBtn,
+      ),
     ),
   )
 
@@ -110,14 +132,21 @@ export function createArmoryView({ store, transport }) {
 
   const closeDrawer = () => {
     selectedDrawerId = ''
+    lastDrawerSig = ''
+    activeCfgForm = null
+    drConfigSlot.replaceChildren()
+    drContribBox.replaceChildren()
+    drStatusBox.replaceChildren()
     drawerMask.classList.add('is-hidden')
     drawerEl.classList.add('is-hidden')
     drawerMask.setAttribute('aria-hidden', 'true')
   }
 
-  const openDrawer = (p) => {
+  const openDrawer = (p, forceForm = false) => {
+    const switchingPlugin = selectedDrawerId !== p.id
     selectedDrawerId = p.id
     const [stLbl, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState || '未知', 'is-muted']
+    drIconSlot.replaceChildren(makePluginIconBox(p, true))
     setText(drTitle, p.displayName || p.id)
     drState.className = `al-armory-badge ${stCls}`
     setText(drState, stLbl)
@@ -131,6 +160,15 @@ export function createArmoryView({ store, transport }) {
       makeKv('SHA-256', p.sha256 ? `${p.sha256.slice(0, 16)}...` : '--'),
       makeKv('热载修订', String(p.esmRev || 0)),
     )
+    const manifest = store.state.pluginsSnap?.manifest || null
+    const ownerPills = (Array.isArray(manifest?.statusPills) ? manifest.statusPills : []).filter((x) => x && x.owner === p.id)
+    drStatusBox.replaceChildren(...ownerPills.map((sp) => makeKv(sp.label || sp.id, sp.value || '--')))
+    if (switchingPlugin || forceForm || !activeCfgForm || activeCfgForm.pluginId !== p.id || !activeCfgForm.isDirty()) {
+      const nextForm = createPluginConfigForm({ plugin: p, store, transport, onSaved: () => { activeCfgForm = null } })
+      activeCfgForm = nextForm
+      drConfigSlot.replaceChildren(...(nextForm ? [nextForm.el] : []))
+    }
+    renderPluginContributions(drContribBox, { owner: p.id, manifest, store, transport })
     lastDrawerErr = String(p.lastError || p.fault?.lastError || '')
     drErrPre.style.display = lastDrawerErr ? '' : 'none'
     drCopyErrBtn.style.display = lastDrawerErr ? '' : 'none'
@@ -145,13 +183,12 @@ export function createArmoryView({ store, transport }) {
 
   const closeInstallModal = () => {
     marketInstallCandidate = null
-    modalMask.classList.add('is-hidden')
     modalEl.classList.add('is-hidden')
-    modalMask.setAttribute('aria-hidden', 'true')
   }
 
   const openInstallModal = (p) => {
     marketInstallCandidate = p
+    modalIconSlot.replaceChildren(makePluginIconBox(p, true))
     setText(modalTitle, `安装 ${p.displayName || p.id}`)
     const caps = Array.isArray(p.capabilities) && p.capabilities.length ? p.capabilities.join(', ') : '无额外能力'
     const digest = p.integrity?.digest ? `${p.integrity.digest.slice(0, 24)}...` : '--'
@@ -163,9 +200,7 @@ export function createArmoryView({ store, transport }) {
       makeKv('能力声明', caps),
       makeKv('SHA-256', digest),
     )
-    modalMask.classList.remove('is-hidden')
     modalEl.classList.remove('is-hidden')
-    modalMask.setAttribute('aria-hidden', 'false')
   }
 
   const runPluginAction = async (id, action) => {
@@ -187,7 +222,7 @@ export function createArmoryView({ store, transport }) {
   tabInstalledBtn.addEventListener('click', () => switchSubTab('installed'))
   tabMarketBtn.addEventListener('click', () => switchSubTab('market'))
   drawerMask.addEventListener('click', closeDrawer)
-  modalMask.addEventListener('click', closeInstallModal)
+  modalEl.addEventListener('click', (e) => { if (e.target === modalEl) closeInstallModal() })
 
   rescanBtn.addEventListener('click', async () => {
     rescanBtn.disabled = true
@@ -231,7 +266,7 @@ export function createArmoryView({ store, transport }) {
     if (!marketInstallCandidate) return
     const target = marketInstallCandidate
     modalConfirmBtn.disabled = true
-    const r = await transport.installMarketPlugin?.({ id: target.id, pluginEntry: target, version: target.version || '' })
+    const r = await transport.installMarketPlugin?.({ id: target.id, version: target.version || '' })
     modalConfirmBtn.disabled = false
     if (r?.ok) {
       closeInstallModal()
@@ -245,59 +280,84 @@ export function createArmoryView({ store, transport }) {
   const renderInstalled = (state) => {
     const snap = state.pluginsSnap
     const plugins = Array.isArray(snap?.plugins) ? snap.plugins : []
+    const manifest = snap?.manifest || null
+    const uiRev = Number(state.manifestUiRevision || 0)
     lastPlugins = plugins
-    const sig = plugins.map((p) => `${p.id}:${p.runtimeState}:${p.version}:${p.lastError ? 1 : 0}`).join('|')
-    if (sig === lastPluginsSig) return
-    lastPluginsSig = sig
+    const rowSig = `${uiRev}|` + plugins.map((p) => {
+      const pill = pickOwnerStatusPill(manifest, p.id)
+      return `${p.id}:${p.runtimeState}:${p.version}:${p.displayName || ''}:${p.iconUrl || ''}:${p.lastError ? 1 : 0}:${pill ? pill.value : ''}`
+    }).join('|')
+    if (rowSig !== lastPluginsSig) {
+      lastPluginsSig = rowSig
+      if (!plugins.length) {
+        installedEmpty.style.display = ''
+        installedList.replaceChildren()
+      } else {
+        installedEmpty.style.display = 'none'
+        const nodes = plugins.map((p) => {
+          const pid = p.id
+          const [stLbl, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState || '未知', 'is-muted']
+          const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
+          const ownerPill = pickOwnerStatusPill(manifest, pid)
+          const actBtn = el('button', {
+            type: 'button',
+            class: isRunning ? 'al-btn al-btn-sm' : 'al-btn al-btn-primary al-btn-sm',
+            onClick: (e) => {
+              e.stopPropagation()
+              const cur = lastPlugins.find((x) => x.id === pid)
+              if (cur) runPluginAction(pid, (cur.runtimeState === 'active' || cur.runtimeState === 'blocked') ? 'stop' : 'start')
+            },
+          }, isRunning ? '停用' : '启用')
+          const detailBtn = el('button', {
+            type: 'button',
+            class: 'al-btn al-btn-ghost al-btn-sm',
+            onClick: (e) => {
+              e.stopPropagation()
+              const cur = lastPlugins.find((x) => x.id === pid)
+              if (cur) openDrawer(cur, true)
+            },
+          }, '详情')
 
-    if (!plugins.length) {
-      installedEmpty.style.display = ''
-      installedList.replaceChildren()
-      return
+          // 严格 <= 2 枚胶囊/行：状态胶囊 + 至多 1 枚插件状态胶囊
+          return el('div', { class: 'al-armory-item al-armory-row', onClick: () => { const cur = lastPlugins.find((x) => x.id === pid); if (cur) openDrawer(cur, true) } },
+            el('div', { class: 'al-armory-row-left' },
+              makePluginIconBox(p, false),
+              el('div', { class: 'al-armory-row-main' },
+                el('div', { class: 'al-armory-item-title' },
+                  el('strong', {}, p.displayName || pid),
+                  el('span', { class: 'al-muted al-mono' }, `v${p.version || '0.0.0'}`),
+                ),
+                el('p', { class: 'al-armory-desc' }, p.description || pid),
+              ),
+            ),
+            el('div', { class: 'al-armory-row-meta' },
+              el('span', { class: `al-armory-badge ${stCls}` }, stLbl),
+              ownerPill ? el('span', { class: `al-armory-badge is-${ownerPill.tone || 'muted'}` }, ownerPill.value || ownerPill.label) : null,
+              el('div', { class: 'al-armory-item-acts' }, detailBtn, actBtn),
+            ),
+          )
+        })
+        installedList.replaceChildren(...nodes)
+      }
     }
-    installedEmpty.style.display = 'none'
-    const nodes = plugins.map((p) => {
-      const [stLbl, stCls] = STATE_LABEL[p.runtimeState] || [p.runtimeState || '未知', 'is-muted']
-      const isRunning = p.runtimeState === 'active' || p.runtimeState === 'blocked'
-      const actBtn = el('button', {
-        type: 'button',
-        class: isRunning ? 'al-btn al-btn-sm' : 'al-btn al-btn-primary al-btn-sm',
-        onClick: (e) => { e.stopPropagation(); runPluginAction(p.id, isRunning ? 'stop' : 'start') },
-      }, isRunning ? '停用' : '启用')
-      const detailBtn = el('button', {
-        type: 'button',
-        class: 'al-btn al-btn-ghost al-btn-sm',
-        onClick: (e) => { e.stopPropagation(); openDrawer(p) },
-      }, '详情')
-
-      // 严格 <= 2 枚胶囊/行：状态胶囊 + 来源标签
-      return el('div', { class: 'al-armory-item al-armory-row', onClick: () => openDrawer(p) },
-        el('div', { class: 'al-armory-row-main' },
-          el('div', { class: 'al-armory-item-title' },
-            el('strong', {}, p.displayName || p.id),
-            el('span', { class: 'al-muted al-mono' }, `v${p.version || '0.0.0'}`),
-          ),
-          el('p', { class: 'al-armory-desc' }, p.description || p.id),
-        ),
-        el('div', { class: 'al-armory-row-meta' },
-          el('span', { class: `al-armory-badge ${stCls}` }, stLbl),
-          el('div', { class: 'al-armory-item-acts' }, detailBtn, actBtn),
-        ),
-      )
-    })
-    installedList.replaceChildren(...nodes)
 
     if (selectedDrawerId) {
       const found = plugins.find((x) => x.id === selectedDrawerId)
-      if (found) openDrawer(found)
-      else closeDrawer()
+      if (!found) closeDrawer()
+      else {
+        const dSig = JSON.stringify([found.id, found.runtimeState, found.version, found.lastError, uiRev, found.config])
+        if (dSig !== lastDrawerSig) {
+          lastDrawerSig = dSig
+          openDrawer(found, false)
+        }
+      }
     }
   }
 
   const renderMarket = (state) => {
     const m = state.marketSnap
     const loading = Boolean(state.marketLoading)
-    const sig = JSON.stringify([loading, m?.revision, m?.pinnedKeyIds, (m?.plugins || []).map((p) => `${p.id}:${p.installed}:${p.enabled}:${p.version}`)])
+    const sig = JSON.stringify([loading, m?.revision, m?.pinnedKeyIds, (m?.plugins || []).map((p) => `${p.id}:${p.installed}:${p.enabled}:${p.version}:${p.iconUrl || ''}`)])
     if (sig === lastMarketSig) return
     lastMarketSig = sig
 
@@ -340,9 +400,12 @@ export function createArmoryView({ store, transport }) {
 
       return el('div', { class: 'al-armory-item al-armory-market-item' },
         el('div', { class: 'al-armory-item-top' },
-          el('div', { class: 'al-armory-item-title' },
-            el('strong', {}, p.displayName || p.id),
-            el('span', { class: 'al-muted al-mono' }, `v${p.version || '0.0.0'}`),
+          el('div', { class: 'al-armory-item-head' },
+            makePluginIconBox(p, false),
+            el('div', { class: 'al-armory-item-title' },
+              el('strong', {}, p.displayName || p.id),
+              el('span', { class: 'al-muted al-mono' }, `v${p.version || '0.0.0'}`),
+            ),
           ),
           el('span', { class: 'al-armory-badge is-ok' }, p.trustLevel || 'community'),
         ),
@@ -353,7 +416,7 @@ export function createArmoryView({ store, transport }) {
     marketGrid.replaceChildren(...cards)
   }
 
-  root.append(topBar, installedPane, marketPane, drawerMask, drawerEl, modalMask, modalEl)
+  root.append(topBar, installedPane, marketPane, drawerMask, drawerEl, modalEl)
 
   return {
     el: root,
